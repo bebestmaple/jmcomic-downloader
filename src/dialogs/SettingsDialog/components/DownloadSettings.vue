@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ref, watch } from 'vue'
 import { useStore } from '../../../store.ts'
-import { NCheckbox, NInput, NRadio, NRadioGroup, NTooltip, useMessage } from 'naive-ui'
+import { NCheckbox, NInput, NRadio, NRadioButton, NRadioGroup, NTooltip, useMessage } from 'naive-ui'
 
 const store = useStore()
 
@@ -12,6 +12,14 @@ const dirFmt = ref<string>(store.config?.dirFmt ?? '')
 watch([() => store.config?.apiDomainMode, () => store.config?.customApiDomain], () => {
   message.warning('切换线路后可能需要重新登录')
 })
+
+watch(
+  () => store.config?.dirNameNormalization,
+  (_, oldVal) => {
+    if (oldVal === undefined) return
+    message.warning('已下载的目录不会自动改名，切换后可能产生重复目录')
+  },
+)
 </script>
 
 <template>
@@ -115,6 +123,31 @@ watch([() => store.config?.apiDomainMode, () => store.config?.customApiDomain], 
           size="small"
           @blur="store.config.dirFmt = dirFmt"
           @keydown.enter="store.config.dirFmt = dirFmt" />
+      </template>
+    </n-tooltip>
+
+    <span class="font-bold mt-2">目录名简繁转换</span>
+    <n-tooltip placement="top" trigger="hover">
+      <div>对生成的下载目录名进行简繁中文转换</div>
+      <div class="mt-1">
+        <span class="rounded bg-gray-500 px-1 text-white">不转换</span>
+        <span class="ml-2">保持原样</span>
+      </div>
+      <div>
+        <span class="rounded bg-gray-500 px-1 text-white">简体</span>
+        <span class="ml-2">繁体字 → 简体字</span>
+      </div>
+      <div>
+        <span class="rounded bg-gray-500 px-1 text-white">繁体</span>
+        <span class="ml-2">简体字 → 繁体字</span>
+      </div>
+      <div class="text-orange mt-1">已下载的目录不会自动改名，切换后可能产生重复目录</div>
+      <template #trigger>
+        <n-radio-group v-model:value="store.config.dirNameNormalization" size="small">
+          <n-radio-button value="Disabled">不转换</n-radio-button>
+          <n-radio-button value="Simplified">简体</n-radio-button>
+          <n-radio-button value="Traditional">繁体</n-radio-button>
+        </n-radio-group>
       </template>
     </n-tooltip>
 

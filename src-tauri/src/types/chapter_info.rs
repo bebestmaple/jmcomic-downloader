@@ -170,6 +170,7 @@ impl ChapterInfo {
         for fmt in dir_fmt_parts {
             let dir_name = strfmt(fmt, &vars).wrap_err("格式化目录名失败")?;
             let dir_name = utils::filename_filter(&dir_name);
+            let dir_name = utils::normalize_dir_name(app, &dir_name);
             if !dir_name.is_empty() {
                 dir_names.push(dir_name);
             }
