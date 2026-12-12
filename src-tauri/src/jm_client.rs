@@ -311,18 +311,8 @@ impl JmClient {
         ))
     }
 
-    // 空关键词搜索：把 /promote 各分区的推荐漫画打平成搜索结果
-    async fn get_promote_search_resp(&self, page: i64) -> eyre::Result<SearchResp> {
-        // 每页数量和前端保持一致，只返回第一页，避免出现无法翻页的分页条
-        const PAGE_SIZE: usize = 80;
-        if page > 1 {
-            return Ok(SearchResp::SearchRespData(SearchRespData {
-                search_query: String::new(),
-                total: 0,
-                content: Vec::new(),
-            }));
-        }
-
+    // 空关键词搜索：/promote 不支持分页，把各分区的推荐漫画打平后整页返回
+    async fn get_promote_search_resp(&self, _page: i64) -> eyre::Result<SearchResp> {
         let ts = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
         // 发送获取推荐列表请求
         let http_resp = self.jm_get(ApiPath::Promote, None, ts).await?;
@@ -359,7 +349,6 @@ impl JmClient {
             .into_iter()
             .flat_map(|section| section.content)
             .filter(|comic| seen_ids.insert(comic.id.clone()))
-            .take(PAGE_SIZE)
             .map(ComicInSearchRespData::from)
             .collect::<Vec<_>>();
         let total = content.len() as i64;

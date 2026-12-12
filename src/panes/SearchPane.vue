@@ -22,10 +22,12 @@ const searchInput = ref<string>('')
 const searching = ref<boolean>(false)
 const sortSelected = ref<SearchSort>('Latest')
 const searchPage = ref<number>(1)
+// 空关键词走 /promote 推荐接口，该接口不支持分页，结果整页展示
+const isBrowseResult = ref<boolean>(false)
 
 const searchPageCount = computed(() => {
   const PAGE_SIZE = 80
-  if (store.searchResult === undefined) {
+  if (isBrowseResult.value || store.searchResult === undefined) {
     return 0
   }
   const total = store.searchResult.total
@@ -55,6 +57,7 @@ async function search(keyword: string, page: number, sort: SearchSort) {
   const searchResultVariant = result.data
   if ('SearchResult' in searchResultVariant) {
     const respData = searchResultVariant.SearchResult
+    isBrowseResult.value = trimmedKeyword === ''
     if (respData.content.length === 0) {
       message.warning('什么都没有搜到，请尝试其他关键词')
       searching.value = false
@@ -64,6 +67,7 @@ async function search(keyword: string, page: number, sort: SearchSort) {
     console.log(respData)
   } else if ('Comic' in searchResultVariant) {
     const comic = searchResultVariant.Comic
+    isBrowseResult.value = false
     store.pickedComic = comic
     console.log(comic)
     store.currentTabName = 'chapter'

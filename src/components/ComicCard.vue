@@ -53,6 +53,7 @@ async function showComicDownloadDirInFileManager() {
         class="w-24 object-cover mr-4 cursor-pointer transition-transform duration-200 hover:scale-106"
         :src="`https://cdn-msp3.18comic.vip/media/albums/${comicId}_3x4.jpg`"
         alt=""
+        loading="lazy"
         referrerpolicy="no-referrer"
         @click="pickComic" />
       <div class="flex flex-col w-full justify-between">
