@@ -120,7 +120,7 @@ impl DownloadImgTask {
                 .downloaded_img_count
                 .fetch_add(1, Ordering::Relaxed);
 
-            self.download_task.emit_download_task_update_event();
+            self.download_task.emit_download_task_progress_event();
 
             tracing::trace!("图片已存在，跳过下载");
             return;
@@ -173,7 +173,7 @@ impl DownloadImgTask {
             .downloaded_img_count
             .fetch_add(1, Ordering::Relaxed);
 
-        self.download_task.emit_download_task_update_event();
+        self.download_task.emit_download_task_progress_event();
 
         let img_download_interval_sec = self.app.get_config().read().img_download_interval_sec;
         sleep(Duration::from_secs(img_download_interval_sec)).await;

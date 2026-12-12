@@ -1,10 +1,10 @@
 use std::{
     path::{Path, PathBuf},
     sync::{
-        atomic::{AtomicU32, Ordering},
+        atomic::{AtomicU32, AtomicU64, Ordering},
         Arc,
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use eyre::{eyre, OptionExt, WrapErr};
@@ -36,7 +36,18 @@ pub struct DownloadTask {
     pub delete_sender: watch::Sender<()>,
     pub downloaded_img_count: Arc<AtomicU32>,
     pub total_img_count: Arc<AtomicU32>,
+    /// 上一次发送进度事件时距离任务创建的时间（毫秒），用于合并高频的图片进度事件
+    last_progress_emit_ms: AtomicU64,
+    /// 任务创建时间，作为进度事件节流的单调时钟基准
+    created_at: Instant,
 }
+
+/// 进度事件的最小发送间隔。
+///
+/// 每张图片都会让计数增加，如果每张图片都发一次事件，长章节会在短时间内产生大量事件，
+/// 前端逐条处理并重渲染进度条的速度跟不上时，界面进度就会明显落后于磁盘。
+/// 合并到每 `PROGRESS_EMIT_INTERVAL_MS` 毫秒最多一次后，进度条依然平滑（每秒至少 4 次）。
+const PROGRESS_EMIT_INTERVAL_MS: u64 = 250;
 
 impl DownloadTask {
     #[instrument(
@@ -71,6 +82,8 @@ impl DownloadTask {
             delete_sender,
             downloaded_img_count: Arc::new(AtomicU32::new(0)),
             total_img_count: Arc::new(AtomicU32::new(0)),
+            last_progress_emit_ms: AtomicU64::new(0),
+            created_at: Instant::now(),
         });
 
         tauri::async_runtime::spawn(task.clone().process());
@@ -137,6 +150,12 @@ impl DownloadTask {
     async fn download_chapter(self: &Arc<Self>) {
         let chapter_id = self.chapter_info.chapter_id;
 
+        // 每次开始下载章节时重置计数：失败后重新下载时，旧代码会在已有计数上再次累加总图片数，
+        // 导致进度分母翻倍、进度永远到不了 100%
+        self.downloaded_img_count.store(0, Ordering::Relaxed);
+        self.total_img_count.store(0, Ordering::Relaxed);
+        self.last_progress_emit_ms.store(0, Ordering::Relaxed);
+
         if let Err(err) = self.comic.save_comic_metadata() {
             let err_title = "保存元数据失败";
             let message = err.to_message();
@@ -169,6 +188,9 @@ impl DownloadTask {
         #[allow(clippy::cast_possible_truncation)]
         self.total_img_count
             .fetch_add(urls_with_block_num.len() as u32, Ordering::Relaxed);
+
+        // 尽快把本章的总图片数发给前端，避免第一张图片下载完成前界面一直显示 0/0
+        self.emit_download_task_update_event();
 
         let Some(temp_download_dir) = self.create_temp_download_dir() else {
             return;
@@ -503,6 +525,30 @@ impl DownloadTask {
             total_img_count: self.total_img_count.load(Ordering::Relaxed),
         }
         .emit(&self.app);
+    }
+
+    /// 发送图片进度事件。
+    ///
+    /// 与 [`Self::emit_download_task_update_event`] 的区别是这里会按时间窗口合并事件：
+    /// 除“最后一张图片下载完成”外，两次发送之间至少间隔 [`PROGRESS_EMIT_INTERVAL_MS`]。
+    /// 这样即使一章有几百张图片，前端也只需要处理有限的进度事件。
+    pub fn emit_download_task_progress_event(&self) {
+        let downloaded_img_count = self.downloaded_img_count.load(Ordering::Relaxed);
+        let total_img_count = self.total_img_count.load(Ordering::Relaxed);
+
+        // 最后一张图片必须发送，保证界面能收到 100% 的精确计数
+        let is_finished = total_img_count != 0 && downloaded_img_count >= total_img_count;
+        if !is_finished {
+            #[allow(clippy::cast_possible_truncation)]
+            let now_ms = self.created_at.elapsed().as_millis() as u64;
+            let last_emit_ms = self.last_progress_emit_ms.load(Ordering::Relaxed);
+            if now_ms.saturating_sub(last_emit_ms) < PROGRESS_EMIT_INTERVAL_MS {
+                return;
+            }
+            self.last_progress_emit_ms.store(now_ms, Ordering::Relaxed);
+        }
+
+        self.emit_download_task_update_event();
     }
 
     fn emit_download_task_create_event(&self) {
