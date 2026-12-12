@@ -33,18 +33,22 @@ const searchPageCount = computed(() => {
 })
 
 async function search(keyword: string, page: number, sort: SearchSort) {
+  const trimmedKeyword = keyword.trim()
+
   if (searching.value) {
     message.warning('有搜索正在进行，请稍后再试')
     return
   }
 
   searching.value = true
-  console.log(keyword, page, sort)
+  console.log(trimmedKeyword, page, sort)
   searchPage.value = page
 
-  const result = await commands.search(keyword, page, sort)
+  const result = await commands.search(trimmedKeyword, page, sort)
   if (result.status === 'error') {
     console.error(result.error)
+    // 把真实错误提示给用户，避免请求失败时界面毫无反馈
+    message.error(result.error.message || '搜索失败，请检查网络或切换 API 线路')
     searching.value = false
     return
   }
@@ -67,6 +71,15 @@ async function search(keyword: string, page: number, sort: SearchSort) {
 
   searching.value = false
 }
+
+function handleEnter(event: KeyboardEvent) {
+  // 使用中文输入法时，按 Enter 确认候选词也会触发 keydown，
+  // 此时输入框的值可能还是空的，直接搜索会误报“什么都没有搜到”
+  if (event.isComposing || event.keyCode === 229) {
+    return
+  }
+  search(searchInput.value, 1, sortSelected.value)
+}
 </script>
 
 <template>
@@ -77,7 +90,7 @@ async function search(keyword: string, page: number, sort: SearchSort) {
         size="small"
         v-model:value="searchInput"
         clearable
-        @keydown.enter="search(searchInput.trim(), 1, sortSelected)" />
+        @keydown.enter="handleEnter" />
       <n-select
         class="w-45%"
         v-model:value="sortSelected"

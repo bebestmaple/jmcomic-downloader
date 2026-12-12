@@ -4,6 +4,7 @@ mod get_favorite_resp_data;
 mod get_user_profile_resp_data;
 mod get_weekly_info_resp_data;
 mod get_weekly_resp_data;
+mod promote_resp;
 mod search_resp;
 mod toggle_favorite_resp_data;
 
@@ -13,6 +14,7 @@ pub use get_favorite_resp_data::*;
 pub use get_user_profile_resp_data::*;
 pub use get_weekly_info_resp_data::*;
 pub use get_weekly_resp_data::*;
+pub use promote_resp::*;
 pub use search_resp::*;
 pub use toggle_favorite_resp_data::*;
 

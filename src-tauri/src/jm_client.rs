@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -22,9 +23,9 @@ use tracing::instrument;
 use crate::api_failover::{ApiFailover, ApiResponse};
 use crate::extensions::{AppHandleExt, EyreReportToMessage};
 use crate::responses::{
-    GetChapterRespData, GetComicRespData, GetFavoriteRespData, GetUserProfileRespData,
-    GetWeeklyInfoRespData, GetWeeklyRespData, JmResp, RedirectRespData, SearchResp, SearchRespData,
-    ToggleFavoriteRespData,
+    ComicInSearchRespData, GetChapterRespData, GetComicRespData, GetFavoriteRespData,
+    GetUserProfileRespData, GetWeeklyInfoRespData, GetWeeklyRespData, JmResp,
+    PromoteSectionRespData, RedirectRespData, SearchResp, SearchRespData, ToggleFavoriteRespData,
 };
 use crate::types::{FavoriteSort, ProxyMode, SearchSort};
 use crate::utils;
@@ -47,6 +48,7 @@ enum ApiPath {
     GetFavoriteFolder,
     GetWeeklyInfo,
     GetWeekly,
+    Promote,
 }
 impl ApiPath {
     fn as_str(&self) -> &'static str {
@@ -62,6 +64,7 @@ impl ApiPath {
             ApiPath::GetFavoriteFolder => "/favorite",
             ApiPath::GetWeeklyInfo => "/week",
             ApiPath::GetWeekly => "/week/filter",
+            ApiPath::Promote => "/promote",
         }
     }
 }
@@ -261,6 +264,10 @@ impl JmClient {
         page: i64,
         sort: SearchSort,
     ) -> eyre::Result<SearchResp> {
+        // 服务端的 /search 在关键词为空时已不再返回列表，改为展示 /promote 的推荐内容
+        if keyword.trim().is_empty() {
+            return self.get_promote_search_resp(page).await;
+        }
         let query = json!({
             "main_tag": 0,
             "search_query": keyword,
@@ -302,6 +309,66 @@ impl JmClient {
         Err(eyre!(
             "将解密后的数据解析为SearchRespData或RedirectRespData失败: {data}"
         ))
+    }
+
+    // 空关键词搜索：把 /promote 各分区的推荐漫画打平成搜索结果
+    async fn get_promote_search_resp(&self, page: i64) -> eyre::Result<SearchResp> {
+        // 每页数量和前端保持一致，只返回第一页，避免出现无法翻页的分页条
+        const PAGE_SIZE: usize = 80;
+        if page > 1 {
+            return Ok(SearchResp::SearchRespData(SearchRespData {
+                search_query: String::new(),
+                total: 0,
+                content: Vec::new(),
+            }));
+        }
+
+        let ts = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
+        // 发送获取推荐列表请求
+        let http_resp = self.jm_get(ApiPath::Promote, None, ts).await?;
+        // 检查http响应状态码
+        let status = http_resp.status;
+        let body = http_resp.body;
+        if status != reqwest::StatusCode::OK {
+            return Err(eyre!(
+                "获取推荐列表失败，预料之外的状态码({status}): {body}"
+            ));
+        }
+        // 尝试将body解析为JmResp
+        let jm_resp = serde_json::from_str::<JmResp>(&body)
+            .wrap_err(format!("将body解析为JmResp失败: {body}"))?;
+        // 检查JmResp的code字段
+        if jm_resp.code != 200 {
+            return Err(eyre!("获取推荐列表失败，预料之外的code: {jm_resp:?}"));
+        }
+        // 检查JmResp的data字段
+        let data = jm_resp
+            .data
+            .as_str()
+            .ok_or_eyre(format!("获取推荐列表失败，data字段不是字符串: {jm_resp:?}"))?;
+        // 解密data字段
+        let data = decrypt_data(ts, data)?;
+        // 将解密后的数据解析为推荐分区数组
+        let sections = serde_json::from_str::<Vec<PromoteSectionRespData>>(&data).wrap_err(
+            format!("将解密后的数据解析为Vec<PromoteSectionRespData>失败: {data}"),
+        )?;
+
+        // 同一个漫画可能出现在多个分区，按id去重
+        let mut seen_ids = HashSet::new();
+        let content = sections
+            .into_iter()
+            .flat_map(|section| section.content)
+            .filter(|comic| seen_ids.insert(comic.id.clone()))
+            .take(PAGE_SIZE)
+            .map(ComicInSearchRespData::from)
+            .collect::<Vec<_>>();
+        let total = content.len() as i64;
+
+        Ok(SearchResp::SearchRespData(SearchRespData {
+            search_query: String::new(),
+            total,
+            content,
+        }))
     }
 
     #[instrument(level = "error", skip_all, fields(aid = aid))]
