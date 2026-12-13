@@ -299,8 +299,7 @@ impl DownloadTask {
             .await
             .wrap_err(format!("下载图片`{url}`失败"))?;
 
-        tokio::fs::write(&cover_path, img_data)
-            .await
+        crate::utils::write_file_atomically(&cover_path, img_data)
             .wrap_err(format!("保存图片`{}`失败", cover_path.display()))?;
 
         Ok(())

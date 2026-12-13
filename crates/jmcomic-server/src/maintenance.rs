@@ -196,7 +196,13 @@ fn cleanup_part_files(download_dir: &Path, temp_dir: &Path) -> eyre::Result<usiz
                 .extension()
                 .and_then(|ext| ext.to_str())
                 .is_some_and(|ext| ext.eq_ignore_ascii_case("part"));
-            if is_part {
+            // 原子写入先写隐藏临时文件 `.{name}.tmp-{pid}-{seq}`；
+            // 进程在 rename 前崩溃时，这些文件也要在启动清理中删除。
+            let is_atomic_temp = path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.starts_with('.') && name.contains(".tmp-"));
+            if is_part || is_atomic_temp {
                 let _ = std::fs::remove_file(path);
                 return true;
             }
@@ -391,6 +397,25 @@ mod tests {
         assert_eq!((recovered, discarded), (1, 0));
         assert!(!backup.exists());
         assert_eq!(std::fs::read(original.join("0001.webp")).unwrap(), b"old");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn removes_atomic_temp_files_at_startup() {
+        let root = temp_root();
+        let part = root.join("0001.webp.part");
+        let atomic = root.join(".cover.jpg.tmp-123-0");
+        let normal = root.join("cover.jpg");
+        std::fs::write(&part, b"part").unwrap();
+        std::fs::write(&atomic, b"tmp").unwrap();
+        std::fs::write(&normal, b"ok").unwrap();
+
+        let removed = cleanup_part_files(&root, &root).unwrap();
+
+        assert_eq!(removed, 2);
+        assert!(!part.exists());
+        assert!(!atomic.exists());
+        assert!(normal.exists());
         std::fs::remove_dir_all(&root).unwrap();
     }
 
