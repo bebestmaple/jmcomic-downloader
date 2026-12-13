@@ -1,0 +1,19 @@
+# 本地构建覆盖文件，默认使用大陆可访问的镜像源。
+# 用法：docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build
+# 海外构建可传入官方源，例如：
+#   DOCKER_REGISTRY=docker.io
+#   APT_MIRROR=deb.debian.org
+#   NPM_REGISTRY=https://registry.npmjs.org
+#   CARGO_MIRROR=
+#   docker compose -f docker-compose.yml -f docker-compose.build.yml build
+services:
+  jmcomic:
+    image: ${JMCOMIC_IMAGE:-jmcomic-downloader:local}
+    build:
+      context: .
+      args:
+        APP_VERSION: ${APP_VERSION:-dev}
+        REGISTRY: ${DOCKER_REGISTRY-docker.m.daocloud.io}
+        APT_MIRROR: ${APT_MIRROR-mirrors.tuna.tsinghua.edu.cn}
+        NPM_REGISTRY: ${NPM_REGISTRY-https://registry.npmmirror.com}
+        CARGO_MIRROR: ${CARGO_MIRROR-sparse+https://rsproxy.cn/index/}

@@ -1,8 +1,7 @@
 services:
   jmcomic:
-    image: ghcr.io/bebestmaple/jmcomic-downloader:latest
-    # 本地构建时取消注释
-    # build: .
+    # 预构建镜像默认在 GHCR；大陆拉取慢时可改成自己的镜像仓库地址
+    image: ${JMCOMIC_IMAGE:-ghcr.io/bebestmaple/jmcomic-downloader:latest}
     container_name: jmcomic-downloader
     restart: unless-stopped
     ports:

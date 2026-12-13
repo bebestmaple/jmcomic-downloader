@@ -49,5 +49,9 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           build-args: |
             APP_VERSION=${{ github.ref_name }}
+            REGISTRY=docker.io
+            APT_MIRROR=deb.debian.org
+            NPM_REGISTRY=https://registry.npmjs.org
+            CARGO_MIRROR=
           cache-from: type=gha
           cache-to: type=gha,mode=max

@@ -48,6 +48,24 @@ docker compose up -d
 
 `docker-compose.yml` 给容器自身的 `json-file` 日志设置了 10MB × 3 轮转，避免 Docker 日志无限增长；应用内的文件日志仍按设置页的保留天数轮转。
 
+默认使用 GHCR 上的预构建镜像。大陆访问 GHCR 较慢时，可以设置 `JMCOMIC_IMAGE` 指向自己的镜像仓库，或直接本地构建：
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build
+```
+
+本地构建默认使用大陆可访问的源：DaoCloud 基础镜像、清华 APT、npmmirror、rsproxy。海外或 GitHub Actions 构建时通过变量切回官方源：
+
+```bash
+export DOCKER_REGISTRY=docker.io
+export APT_MIRROR=deb.debian.org
+export NPM_REGISTRY=https://registry.npmjs.org
+export CARGO_MIRROR=
+docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build
+```
+
+Dockerfile 使用 BuildKit 缓存 Cargo 依赖和 pnpm 包；需要 Docker 23+（默认启用 BuildKit）。多架构构建时前端只构建一次，Rust target 缓存按架构隔离。GitHub Actions 的 `CI` 和 `Publish Docker Image` 工作流均会构建镜像，发布工作流输出 amd64/arm64 双架构镜像。
+
 ### 4. 数据目录
 
 | 路径 | 用途 |
