@@ -5,11 +5,14 @@ services:
     container_name: jmcomic-downloader
     restart: unless-stopped
     ports:
-      - "8080:8080"
+      # 宿主机与容器使用同一个端口，可通过 .env 的 JMCOMIC_PORT 修改
+      - "${JMCOMIC_PORT:-9063}:${JMCOMIC_PORT:-9063}"
     environment:
       # 仅第一次初始化数据库时需要；已有管理员后会被忽略
       ADMIN_USERNAME: ${ADMIN_USERNAME:-}
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
+      # 服务端监听端口，保持与上面的端口映射一致
+      PORT: ${JMCOMIC_PORT:-9063}
       # 配置中的 JM 密码使用该密钥加密；不设置则自动生成到 /data/secrets/jm.key
       JM_SECRET_KEY: ${JM_SECRET_KEY:-}
       COOKIE_SECURE: ${COOKIE_SECURE:-false}

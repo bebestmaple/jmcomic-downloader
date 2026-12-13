@@ -92,7 +92,7 @@ async fn main() -> eyre::Result<()> {
     spawn_jm_auto_login(app.clone());
 
     let router = build_router(state);
-    let addr = std::env::var("SERVER_ADDR").unwrap_or_else(|_| "0.0.0.0:8080".to_string());
+    let addr = resolve_listen_addr()?;
     let listener = TcpListener::bind(&addr)
         .await
         .wrap_err(format!("监听 `{addr}` 失败"))?;
@@ -320,6 +320,31 @@ fn spawn_jm_auto_login(app: AppHandle) {
     });
 }
 
+const DEFAULT_PORT: u16 = 9063;
+
+fn resolve_listen_addr() -> eyre::Result<String> {
+    let server_addr = std::env::var("SERVER_ADDR").ok();
+    let port = std::env::var("PORT").ok();
+    listen_addr(server_addr.as_deref(), port.as_deref())
+}
+
+fn listen_addr(server_addr: Option<&str>, port: Option<&str>) -> eyre::Result<String> {
+    if let Some(addr) = server_addr.map(str::trim).filter(|value| !value.is_empty()) {
+        return Ok(addr.to_string());
+    }
+
+    let port = match port.map(str::trim).filter(|value| !value.is_empty()) {
+        Some(raw) => raw
+            .parse::<u16>()
+            .wrap_err_with(|| format!("PORT `{raw}` 不是有效端口"))?,
+        None => DEFAULT_PORT,
+    };
+    if port == 0 {
+        return Err(eyre!("PORT 必须在 1-65535 之间"));
+    }
+    Ok(format!("0.0.0.0:{port}"))
+}
+
 async fn health(State(state): State<ServerState>) -> Response {
     use axum::response::IntoResponse;
 
@@ -388,4 +413,44 @@ async fn shutdown_signal() {
         () = terminate => {},
     }
     info!("收到退出信号，正在优雅停止");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{listen_addr, DEFAULT_PORT};
+
+    #[test]
+    fn default_port_is_uncommon() {
+        assert_eq!(
+            listen_addr(None, None).unwrap(),
+            format!("0.0.0.0:{DEFAULT_PORT}")
+        );
+    }
+
+    #[test]
+    fn port_env_overrides_default() {
+        assert_eq!(listen_addr(None, Some("8080")).unwrap(), "0.0.0.0:8080");
+    }
+
+    #[test]
+    fn server_addr_wins_over_port() {
+        assert_eq!(
+            listen_addr(Some("127.0.0.1:8081"), Some("9063")).unwrap(),
+            "127.0.0.1:8081"
+        );
+    }
+
+    #[test]
+    fn empty_values_fall_back_to_default() {
+        assert_eq!(
+            listen_addr(Some("   "), Some(" ")).unwrap(),
+            format!("0.0.0.0:{DEFAULT_PORT}")
+        );
+    }
+
+    #[test]
+    fn invalid_port_returns_error() {
+        assert!(listen_addr(None, Some("abc")).is_err());
+        assert!(listen_addr(None, Some("0")).is_err());
+    }
 }

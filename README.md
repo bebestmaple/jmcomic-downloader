@@ -44,7 +44,7 @@ cp .env.example .env
 docker compose up -d
 ```
 
-打开 `http://服务器IP:8080`，使用管理员账号登录。
+打开 `http://服务器IP:9063`，使用管理员账号登录。端口可通过 `.env` 中的 `JMCOMIC_PORT` 修改，例如 `JMCOMIC_PORT=8080`。
 
 `docker-compose.yml` 给容器自身的 `json-file` 日志设置了 10MB × 3 轮转，避免 Docker 日志无限增长；应用内的文件日志仍按设置页的保留天数轮转。
 
@@ -85,7 +85,9 @@ Dockerfile 使用 BuildKit 缓存 Cargo 依赖和 pnpm 包；需要 Docker 23+�
 | --- | --- | --- |
 | `ADMIN_USERNAME` | 无 | 首次初始化管理员用户名，必填 |
 | `ADMIN_PASSWORD` | 无 | 首次初始化管理员密码，必填 |
-| `SERVER_ADDR` | `0.0.0.0:8080` | 监听地址 |
+| `PORT` | `9063` | 监听端口；未设置 `SERVER_ADDR` 时生效 |
+| `SERVER_ADDR` | 空 | 完整监听地址，优先级高于 `PORT`，例如 `0.0.0.0:8080` |
+| `JMCOMIC_PORT` | `9063` | Docker Compose 的宿主机与容器映射端口 |
 | `DATA_DIR` | `/data` | 数据根目录 |
 | `DOWNLOAD_DIR` | `$DATA_DIR/downloads` | 下载目录 |
 | `EXPORT_DIR` | `$DATA_DIR/exports` | 导出目录 |
@@ -102,7 +104,7 @@ Dockerfile 使用 BuildKit 缓存 Cargo 依赖和 pnpm 包；需要 Docker 23+�
 
 ```nginx
 location / {
-    proxy_pass http://127.0.0.1:8080;
+    proxy_pass http://127.0.0.1:9063;
     proxy_http_version 1.1;
     proxy_set_header Host $host;
     proxy_set_header X-Real-IP $remote_addr;
@@ -138,7 +140,9 @@ pnpm run dev          # 前端，默认 http://localhost:5005
 DATA_DIR=./data cargo run -p jmcomic-server
 ```
 
-非容器运行时如果不设置 `DATA_DIR`，Linux 默认使用 `/data`，Windows 默认使用 `./data`；本地开发建议显式设置 `DATA_DIR=./data`。静态文件目录默认为 `dist`，先执行 `pnpm run build`，再启动服务端，即可在 `http://localhost:8080` 访问完整页面。
+直接运行服务端时用 `PORT` 改端口，例如 `PORT=8080 cargo run -p jmcomic-server`；默认监听 `9063`。
+
+非容器运行时如果不设置 `DATA_DIR`，Linux 默认使用 `/data`，Windows 默认使用 `./data`；本地开发建议显式设置 `DATA_DIR=./data`。静态文件目录默认为 `dist`，先执行 `pnpm run build`，再启动服务端，即可在 `http://localhost:9063` 访问完整页面。
 
 前端通过 Vite 代理或同源部署访问 `/api/v1`；生产环境由 Axum 直接托管 `dist`。
 

@@ -99,14 +99,14 @@ ENV DATA_DIR=/data \
     DB_PATH=/data/db/jmcomic.db \
     SECRETS_DIR=/data/secrets \
     STATIC_DIR=/app/web \
-    SERVER_ADDR=0.0.0.0:8080 \
+    PORT=9063 \
     TZ=Asia/Shanghai
 
 VOLUME ["/data"]
-EXPOSE 8080
+EXPOSE 9063
 USER jmcomic
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
-    CMD curl -fsS http://127.0.0.1:8080/health || exit 1
+    CMD if [ -n "$SERVER_ADDR" ]; then port="${SERVER_ADDR##*:}"; else port="${PORT:-9063}"; fi; curl -fsS "http://127.0.0.1:${port}/health" || exit 1
 
 ENTRYPOINT ["jmcomic-server"]
