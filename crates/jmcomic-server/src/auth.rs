@@ -300,10 +300,17 @@ pub async fn login_handler(
     State(state): State<ServerState>,
     Json(payload): Json<LoginRequest>,
 ) -> Result<Response, AppError> {
-    let username = payload.username.trim();
+    let username = payload.username.trim().to_string();
+    let audit_username = username.clone();
     // 认证成功或失败都会在离开作用域时释放名额。
     let _permit = state.auth.try_acquire_login()?;
-    match state.auth.login(username, &payload.password) {
+    // Argon2 校验是 CPU 密集型同步操作，放到阻塞线程池，避免卡住 Tokio worker。
+    let auth = state.auth.clone();
+    let password = payload.password;
+    let result = tokio::task::spawn_blocking(move || auth.login(&username, &password))
+        .await
+        .map_err(|err| AppError::internal(eyre!("登录校验任务失败: {err}")))?;
+    match result {
         Ok(result) => {
             let body = Json(result.user);
             let mut response = body.into_response();
@@ -320,7 +327,7 @@ pub async fn login_handler(
             // 失败也写入审计，方便在内网排查异常登录；同时延迟返回，增加在线爆破成本。
             let _ = state
                 .db
-                .record_audit("login_failed", username, "管理员登录失败");
+                .record_audit("login_failed", &audit_username, "管理员登录失败");
             tokio::time::sleep(std::time::Duration::from_millis(500)).await;
             Err(err)
         }
@@ -358,11 +365,15 @@ pub async fn change_password_handler(
     headers: HeaderMap,
     Json(payload): Json<ChangePasswordRequest>,
 ) -> Result<Response, AppError> {
-    state.auth.change_password(
-        &user,
-        &payload.current_password,
-        &payload.new_password,
-        &headers,
-    )?;
+    // 校验当前密码和生成新哈希同样会占用大量 CPU，放到阻塞线程池。
+    let auth = state.auth.clone();
+    let user_for_task = user.clone();
+    let current_password = payload.current_password;
+    let new_password = payload.new_password;
+    tokio::task::spawn_blocking(move || {
+        auth.change_password(&user_for_task, &current_password, &new_password, &headers)
+    })
+    .await
+    .map_err(|err| AppError::internal(eyre!("修改密码任务失败: {err}")))??;
     Ok(StatusCode::NO_CONTENT.into_response())
 }
