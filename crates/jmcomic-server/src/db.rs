@@ -28,6 +28,7 @@ const TASK_JSON_GZIP_PREFIX: &str = "gz:";
 #[derive(Clone)]
 pub struct Database {
     conn: Arc<Mutex<Connection>>,
+    path: std::path::PathBuf,
 }
 
 #[derive(Debug, Clone)]
@@ -105,6 +106,7 @@ impl Database {
 
         let db = Self {
             conn: Arc::new(Mutex::new(conn)),
+            path: path.to_path_buf(),
         };
         db.ensure_default_config(paths)?;
         Ok(db)
@@ -358,7 +360,11 @@ impl Database {
         if path.exists() {
             return Err(eyre!("备份目标已存在: {}", path.display()));
         }
-        let conn = self.lock()?;
+        // 备份可能持续数秒到数分钟，不能占用全局唯一的数据库连接，
+        // 否则备份期间所有 API 和任务进度写入都会排队。
+        let conn = Connection::open(&self.path).wrap_err("打开备份数据库连接失败")?;
+        conn.busy_timeout(Duration::from_secs(5))
+            .wrap_err("设置备份连接 busy_timeout 失败")?;
         conn.execute("VACUUM INTO ?1", params![path.to_string_lossy()])
             .wrap_err("生成数据库备份失败")?;
         Ok(())
@@ -488,30 +494,49 @@ impl TaskStore for Database {
     }
 
     fn load_tasks(&self) -> eyre::Result<Vec<TaskRecord>> {
-        let conn = self.lock()?;
-        let mut stmt = conn.prepare(
-            "SELECT chapter_id, comic_id, comic_name, comic_json, chapter_json, state,
-                    downloaded_img_count, total_img_count, error, created_at, updated_at
-             FROM download_tasks ORDER BY created_at ASC",
-        )?;
-        let rows = stmt.query_map([], |row| {
-            let comic_json: String = row.get(3)?;
-            let chapter_json: String = row.get(4)?;
-            let state: String = row.get(5)?;
-            Ok((
-                row.get::<_, i64>(0)?,
-                row.get::<_, i64>(1)?,
-                row.get::<_, String>(2)?,
-                comic_json,
-                chapter_json,
-                state,
-                row.get::<_, u32>(6)?,
-                row.get::<_, u32>(7)?,
-                row.get::<_, Option<String>>(8)?,
-                row.get::<_, i64>(9)?,
-                row.get::<_, i64>(10)?,
-            ))
-        })?;
+        type RawTask = (
+            i64,
+            i64,
+            String,
+            String,
+            String,
+            String,
+            u32,
+            u32,
+            Option<String>,
+            i64,
+            i64,
+        );
+
+        // 只把原始字段读出来，先释放数据库连接，再在锁外解压和反序列化。
+        // 任务多时 gzip 解压和 JSON 解析会占用可观 CPU，不能一直拿着全局数据库锁。
+        let rows = {
+            let conn = self.lock()?;
+            let mut stmt = conn.prepare(
+                "SELECT chapter_id, comic_id, comic_name, comic_json, chapter_json, state,
+                        downloaded_img_count, total_img_count, error, created_at, updated_at
+                 FROM download_tasks ORDER BY created_at ASC",
+            )?;
+            let mapped = stmt.query_map([], |row| {
+                let comic_json: String = row.get(3)?;
+                let chapter_json: String = row.get(4)?;
+                let state: String = row.get(5)?;
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, String>(2)?,
+                    comic_json,
+                    chapter_json,
+                    state,
+                    row.get::<_, u32>(6)?,
+                    row.get::<_, u32>(7)?,
+                    row.get::<_, Option<String>>(8)?,
+                    row.get::<_, i64>(9)?,
+                    row.get::<_, i64>(10)?,
+                ))
+            })?;
+            mapped.collect::<Result<Vec<RawTask>, rusqlite::Error>>()?
+        };
 
         let mut tasks = Vec::new();
         for row in rows {
@@ -527,7 +552,7 @@ impl TaskStore for Database {
                 error,
                 created_at,
                 updated_at,
-            ) = row?;
+            ) = row;
             let (Ok(comic_json), Ok(chapter_json)) = (
                 decode_task_json(&comic_json),
                 decode_task_json(&chapter_json),

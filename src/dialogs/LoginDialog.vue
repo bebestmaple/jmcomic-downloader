@@ -78,7 +78,7 @@ async function clearUsernameAndPasswordInConfig() {
             </template>
           </n-tooltip>
           <n-button type="primary" size="tiny" secondary @click="clearUsernameAndPasswordInConfig">
-            清除配置文件中的用户名和密码
+            清除已保存的用户名和密码
           </n-button>
         </div>
       </div>
