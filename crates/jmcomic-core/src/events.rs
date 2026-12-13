@@ -4,7 +4,9 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 use tokio::sync::broadcast;
 
-use crate::{app::AppHandle, downloader::download_task_state::DownloadTaskState, types::ChapterInfo};
+use crate::{
+    app::AppHandle, downloader::download_task_state::DownloadTaskState, types::ChapterInfo,
+};
 
 /// 服务端内部事件总线。HTTP 层把这里的事件转发成 SSE。
 #[derive(Debug, Clone)]

@@ -5,6 +5,8 @@ use std::{
     sync::{atomic::AtomicU32, Arc},
 };
 
+use crate::app::AppHandle;
+use crate::events::Event;
 use eyre::{eyre, OptionExt, WrapErr};
 use lopdf::{
     content::{Content, Operation},
@@ -12,8 +14,6 @@ use lopdf::{
 };
 use parking_lot::Mutex;
 use rayon::iter::{IntoParallelIterator, ParallelIterator};
-use crate::app::AppHandle;
-use crate::events::Event;
 use tracing::instrument;
 
 use crate::{

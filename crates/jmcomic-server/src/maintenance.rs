@@ -5,9 +5,7 @@ use std::{
 };
 
 use jmcomic_core::{
-    downloader::download_task_state::DownloadTaskState,
-    extensions::PathIsImg,
-    logger,
+    downloader::download_task_state::DownloadTaskState, extensions::PathIsImg, logger,
     task::TaskRecord,
 };
 use tokio::time::MissedTickBehavior;
@@ -41,14 +39,19 @@ pub fn spawn_maintenance(state: ServerState) {
 async fn run_startup_cleanup(state: ServerState) -> eyre::Result<()> {
     let paths = state.paths.clone();
     let active = active_temp_dirs(&state)?;
+    let retention = Duration::from_secs(
+        state
+            .app
+            .config_ref()
+            .read()
+            .orphan_temp_retention_hours
+            .max(1)
+            * 3600,
+    );
     tokio::task::spawn_blocking(move || {
         let removed = cleanup_part_files(&paths.download_dir, &paths.temp_dir)?;
         let zero = cleanup_zero_byte_images(&paths.download_dir)?;
-        let orphan = cleanup_orphan_temp_dirs(
-            &paths.download_dir,
-            &active,
-            Duration::from_secs(24 * 3600),
-        )?;
+        let orphan = cleanup_orphan_temp_dirs(&paths.download_dir, &active, retention)?;
         info!(removed, zero, orphan, "启动清理完成");
         Ok::<_, eyre::Report>(())
     })
@@ -67,11 +70,8 @@ async fn run_daily_maintenance(state: ServerState) -> eyre::Result<()> {
 
     tokio::task::spawn_blocking(move || {
         let orphan = cleanup_orphan_temp_dirs(&paths.download_dir, &active, retention)?;
-        let zips = cleanup_old_files(
-            &paths.temp_dir.join("downloads"),
-            zip_ttl,
-            Some("zip"),
-        )?;
+        let zips = cleanup_old_files(&paths.temp_dir.join("downloads"), zip_ttl, Some("zip"))?
+            + cleanup_old_files(&paths.temp_dir, zip_ttl, Some("zip"))?;
         let exports = if export_days > 0 {
             cleanup_old_files(
                 &paths.export_dir,
@@ -94,7 +94,12 @@ fn active_temp_dirs(state: &ServerState) -> eyre::Result<HashSet<PathBuf>> {
         return Ok(HashSet::new());
     };
     let mut active = HashSet::new();
-    for TaskRecord { state, chapter_info, .. } in store.load_tasks()? {
+    for TaskRecord {
+        state,
+        chapter_info,
+        ..
+    } in store.load_tasks()?
+    {
         if matches!(
             state,
             DownloadTaskState::Pending | DownloadTaskState::Downloading | DownloadTaskState::Paused
@@ -133,11 +138,7 @@ fn cleanup_zero_byte_images(download_dir: &Path) -> eyre::Result<usize> {
         return Ok(0);
     }
     walk_files(download_dir, &mut |path| {
-        if path.is_img()
-            && path
-                .metadata()
-                .is_ok_and(|metadata| metadata.len() == 0)
-        {
+        if path.is_img() && path.metadata().is_ok_and(|metadata| metadata.len() == 0) {
             let _ = std::fs::remove_file(path);
             return true;
         }
@@ -182,6 +183,13 @@ fn find_temp_dirs(root: &Path) -> eyre::Result<Vec<PathBuf>> {
         };
         for entry in entries.flatten() {
             let path = entry.path();
+            // 必须先看 dirent 自身类型；metadata() 会跟随符号链接。
+            let Ok(file_type) = entry.file_type() else {
+                continue;
+            };
+            if file_type.is_symlink() {
+                continue;
+            }
             let Ok(metadata) = entry.metadata() else {
                 continue;
             };
@@ -191,10 +199,6 @@ fn find_temp_dirs(root: &Path) -> eyre::Result<Vec<PathBuf>> {
             let name = entry.file_name();
             if name.to_string_lossy().starts_with(".下载中-") {
                 dirs.push(path);
-                continue;
-            }
-            // 漫画目录层级有限，避免进入符号链接目录。
-            if metadata.file_type().is_symlink() {
                 continue;
             }
             stack.push(path);
@@ -247,13 +251,18 @@ fn walk_files(root: &Path, action: &mut impl FnMut(&Path) -> bool) -> eyre::Resu
         };
         for entry in entries.flatten() {
             let path = entry.path();
+            // 不跟随符号链接，避免清理任务越界删除。
+            let Ok(file_type) = entry.file_type() else {
+                continue;
+            };
+            if file_type.is_symlink() {
+                continue;
+            }
             let Ok(metadata) = entry.metadata() else {
                 continue;
             };
             if metadata.is_dir() {
-                if !metadata.file_type().is_symlink() {
-                    stack.push(path);
-                }
+                stack.push(path);
             } else if action(&path) {
                 removed += 1;
             }

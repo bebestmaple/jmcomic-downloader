@@ -7,10 +7,10 @@ use std::{
     time::Duration,
 };
 
-use eyre::{eyre, WrapErr};
-use parking_lot::RwLock;
 use crate::app::AppHandle;
 use crate::events::Event;
+use eyre::{eyre, WrapErr};
+use parking_lot::RwLock;
 use tokio::sync::{Mutex, Semaphore};
 use tracing::instrument;
 
@@ -166,12 +166,7 @@ impl DownloadManager {
                 DownloadTaskState::Completed => continue,
             };
             let comic = Arc::new(record.comic);
-            let task = match DownloadTask::new(
-                self.app.clone(),
-                comic,
-                record.chapter_id,
-                state,
-            ) {
+            let task = match DownloadTask::new(self.app.clone(), comic, record.chapter_id, state) {
                 Ok(task) => task,
                 Err(err) => {
                     tracing::error!(message = err.to_message(), "恢复下载任务失败");

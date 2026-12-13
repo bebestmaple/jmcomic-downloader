@@ -4,9 +4,7 @@ use parking_lot::RwLock;
 
 use crate::{
     config::Config,
-    downloader::{
-        download_manager::DownloadManager, download_task_state::DownloadTaskState,
-    },
+    downloader::{download_manager::DownloadManager, download_task_state::DownloadTaskState},
     events::EventBus,
     export::ComicExportLock,
     jm_client::JmClient,
@@ -114,12 +112,7 @@ impl AppHandle {
     ) -> eyre::Result<()> {
         match self.task_store() {
             Some(store) => {
-                store.update_task_progress(
-                    chapter_id,
-                    state,
-                    downloaded_img_count,
-                    total_img_count,
-                )
+                store.update_task_progress(chapter_id, state, downloaded_img_count, total_img_count)
             }
             None => Ok(()),
         }

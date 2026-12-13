@@ -5,7 +5,7 @@ use aes_gcm::{
     Aes256Gcm, Nonce,
 };
 use base64::{engine::general_purpose::STANDARD, Engine as _};
-use eyre::{WrapErr, eyre};
+use eyre::{eyre, WrapErr};
 use jmcomic_core::{config::Config, paths::AppPaths};
 
 use crate::db::Database;
@@ -98,8 +98,7 @@ impl ConfigCipher {
             return Err(eyre!("JM 凭据加密密钥必须是 32 字节"));
         }
         Ok(Self {
-            cipher: Aes256Gcm::new_from_slice(&key)
-                .map_err(|_| eyre!("创建 JM 凭据加密器失败"))?,
+            cipher: Aes256Gcm::new_from_slice(&key).map_err(|_| eyre!("创建 JM 凭据加密器失败"))?,
         })
     }
 

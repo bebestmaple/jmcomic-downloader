@@ -7,9 +7,9 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-use eyre::{eyre, OptionExt, WrapErr};
 use crate::app::AppHandle;
 use crate::events::Event;
+use eyre::{eyre, OptionExt, WrapErr};
 use tokio::{
     sync::{watch, SemaphorePermit},
     task::JoinSet,
@@ -349,19 +349,55 @@ impl DownloadTask {
             .as_ref()
             .ok_or_eyre("`chapter_download_dir`字段为`None`")?;
 
-        if chapter_download_dir.exists() {
-            tokio::fs::remove_dir_all(chapter_download_dir)
-                .await
-                .wrap_err(format!("删除 `{}` 失败", chapter_download_dir.display()))?;
-        }
+        // 先备份旧目录再替换，避免 rename 失败时把已经下载好的章节删掉。
+        let backup_dir = chapter_download_dir.with_file_name(format!(
+            ".{}.replacing-{}",
+            chapter_download_dir.file_name().map_or_else(
+                || "chapter".to_string(),
+                |name| name.to_string_lossy().to_string()
+            ),
+            uuid::Uuid::new_v4()
+        ));
 
-        tokio::fs::rename(temp_download_dir, chapter_download_dir)
-            .await
-            .wrap_err(format!(
+        let has_backup = if chapter_download_dir.exists() {
+            tokio::fs::rename(chapter_download_dir, &backup_dir)
+                .await
+                .wrap_err(format!(
+                    "备份旧章节目录 `{}` 失败",
+                    chapter_download_dir.display()
+                ))?;
+            true
+        } else {
+            false
+        };
+
+        if let Err(err) = tokio::fs::rename(temp_download_dir, chapter_download_dir).await {
+            if has_backup {
+                if let Err(restore_err) = tokio::fs::rename(&backup_dir, chapter_download_dir).await
+                {
+                    tracing::error!(
+                        error = ?restore_err,
+                        backup = %backup_dir.display(),
+                        "恢复旧章节目录失败，备份目录已保留"
+                    );
+                }
+            }
+            return Err(err).wrap_err(format!(
                 "将 `{}` 重命名为 `{}` 失败",
                 temp_download_dir.display(),
                 chapter_download_dir.display()
-            ))?;
+            ));
+        }
+
+        if has_backup {
+            if let Err(err) = tokio::fs::remove_dir_all(&backup_dir).await {
+                tracing::warn!(
+                    error = ?err,
+                    backup = %backup_dir.display(),
+                    "删除旧章节目录备份失败，可稍后手动清理"
+                );
+            }
+        }
 
         Ok(())
     }
@@ -474,7 +510,6 @@ impl DownloadTask {
             None => match self
                 .app
                 .get_download_manager()
-
                 .chapter_sem
                 .acquire()
                 .await

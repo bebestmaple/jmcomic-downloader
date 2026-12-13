@@ -1,8 +1,8 @@
 use std::{collections::HashMap, path::PathBuf};
 
+use crate::app::AppHandle;
 use serde::{Deserialize, Serialize};
 use specta::Type;
-use crate::app::AppHandle;
 use tracing::instrument;
 
 use crate::{

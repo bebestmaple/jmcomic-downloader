@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 
-use eyre::{WrapErr, eyre};
+use eyre::{eyre, WrapErr};
 
 /// 服务端所有可写目录。路径只从环境变量读取，前端不能提交任意服务器路径。
 #[derive(Debug, Clone)]
@@ -58,8 +58,7 @@ impl AppPaths {
                 .ok_or_else(|| eyre!("数据库路径没有父目录"))?,
             &self.secrets_dir,
         ] {
-            std::fs::create_dir_all(dir)
-                .wrap_err(format!("创建目录 `{}` 失败", dir.display()))?;
+            std::fs::create_dir_all(dir).wrap_err(format!("创建目录 `{}` 失败", dir.display()))?;
         }
         Ok(())
     }

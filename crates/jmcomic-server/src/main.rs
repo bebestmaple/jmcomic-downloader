@@ -9,12 +9,12 @@ mod state;
 use std::{fs::OpenOptions, sync::Arc};
 
 use axum::{
-    extract::DefaultBodyLimit,
+    extract::{DefaultBodyLimit, State},
     middleware,
-    routing::{delete, get, post, put},
+    routing::{delete, get, post},
     Router,
 };
-use eyre::{WrapErr, eyre};
+use eyre::{eyre, WrapErr};
 use fs2::FileExt;
 use jmcomic_core::{logger, paths::AppPaths, AppHandle};
 use tokio::net::TcpListener;
@@ -25,7 +25,7 @@ use tower_http::{
 use tracing::info;
 
 use crate::{
-    auth::{AuthService, require_auth},
+    auth::{require_auth, AuthService},
     config_service::{ConfigCipher, ConfigService},
     db::Database,
     state::ServerState,
@@ -159,6 +159,7 @@ fn build_router(state: ServerState) -> Router {
             "/api/v1/exports/pdf/chapters",
             post(routes::export_pdf_chapters),
         )
+        .route("/api/v1/exports/download", get(routes::download_export))
         .route("/api/v1/logs/size", get(routes::get_logs_dir_size))
         .route("/api/v1/logs/files", get(routes::list_log_files))
         .route("/api/v1/logs/content", get(routes::read_log_file))
@@ -176,10 +177,7 @@ fn build_router(state: ServerState) -> Router {
             post(routes::get_synced_comic_in_weekly),
         )
         .route("/api/v1/events", get(routes::events))
-        .layer(middleware::from_fn_with_state(
-            state.clone(),
-            require_auth,
-        ));
+        .layer(middleware::from_fn_with_state(state.clone(), require_auth));
 
     let static_dir = state.paths.static_dir.clone();
     let index_file = static_dir.join("index.html");
@@ -193,12 +191,8 @@ fn build_router(state: ServerState) -> Router {
         .with_state(state)
 }
 
-async fn health() -> axum::Json<routes::HealthResponse> {
-    axum::Json(routes::HealthResponse {
-        status: "ok",
-        version: option_env!("APP_VERSION").unwrap_or("dev"),
-        uptime_seconds: 0,
-    })
+async fn health(State(state): State<ServerState>) -> axum::Json<routes::HealthResponse> {
+    axum::Json(routes::health_response(&state))
 }
 
 fn acquire_instance_lock(paths: &AppPaths) -> eyre::Result<std::fs::File> {
@@ -209,8 +203,12 @@ fn acquire_instance_lock(paths: &AppPaths) -> eyre::Result<std::fs::File> {
         .truncate(false)
         .open(&lock_path)
         .wrap_err(format!("打开实例锁 `{}` 失败", lock_path.display()))?;
-    file.try_lock_exclusive()
-        .map_err(|_| eyre!("已有另一个 JMComic 服务实例在使用 `{}`", paths.data_dir.display()))?;
+    file.try_lock_exclusive().map_err(|_| {
+        eyre!(
+            "已有另一个 JMComic 服务实例在使用 `{}`",
+            paths.data_dir.display()
+        )
+    })?;
     Ok(file)
 }
 
@@ -219,8 +217,8 @@ fn reset_admin_password() -> eyre::Result<()> {
     let db = Database::open(&paths.db_path, &paths)?;
     let auth = AuthService::new(db);
     let username = std::env::var("ADMIN_USERNAME").ok();
-    let password = std::env::var("ADMIN_PASSWORD")
-        .wrap_err("重置密码需要提供 ADMIN_PASSWORD 环境变量")?;
+    let password =
+        std::env::var("ADMIN_PASSWORD").wrap_err("重置密码需要提供 ADMIN_PASSWORD 环境变量")?;
     auth.reset_admin_password(username.as_deref(), &password)?;
     println!("管理员密码已重置，现有会话已失效");
     Ok(())

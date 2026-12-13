@@ -525,7 +525,7 @@ mod tests {
             .await
             .unwrap();
         assert!(transport
-            .send(builder(), &[selected.url.clone()], true)
+            .send(builder(), std::slice::from_ref(&selected.url), true)
             .await
             .is_err());
         assert_eq!(selected.count(), 2);

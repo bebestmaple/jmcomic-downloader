@@ -6,12 +6,12 @@ use std::{
     time::Duration,
 };
 
+use crate::app::AppHandle;
 use bytes::Bytes;
 use eyre::WrapErr;
 use image::codecs::png;
 use image::codecs::png::PngEncoder;
 use image::{ImageFormat, RgbImage};
-use crate::app::AppHandle;
 use tokio::{
     sync::{watch, SemaphorePermit},
     time::sleep,
@@ -197,7 +197,6 @@ impl DownloadImgTask {
             None => match self
                 .app
                 .get_download_manager()
-
                 .img_sem
                 .acquire()
                 .await

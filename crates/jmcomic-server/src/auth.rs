@@ -1,11 +1,8 @@
-use std::sync::Arc;
-
 use argon2::{
     password_hash::{rand_core::OsRng, PasswordHash, PasswordHasher, PasswordVerifier, SaltString},
     Argon2,
 };
 use axum::{
-    body::Body,
     extract::{Request, State},
     http::{header, HeaderMap, StatusCode},
     middleware::Next,
@@ -13,7 +10,7 @@ use axum::{
     Json,
 };
 use base64::Engine as _;
-use eyre::{WrapErr, eyre};
+use eyre::{eyre, WrapErr};
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -70,10 +67,10 @@ impl AuthService {
             }
             return Ok(());
         }
-        let username = std::env::var("ADMIN_USERNAME")
-            .wrap_err("首次启动必须提供 ADMIN_USERNAME 环境变量")?;
-        let password = std::env::var("ADMIN_PASSWORD")
-            .wrap_err("首次启动必须提供 ADMIN_PASSWORD 环境变量")?;
+        let username =
+            std::env::var("ADMIN_USERNAME").wrap_err("首次启动必须提供 ADMIN_USERNAME 环境变量")?;
+        let password =
+            std::env::var("ADMIN_PASSWORD").wrap_err("首次启动必须提供 ADMIN_PASSWORD 环境变量")?;
         if username.trim().is_empty() || password.is_empty() {
             return Err(eyre!("ADMIN_USERNAME 和 ADMIN_PASSWORD 不能为空"));
         }
@@ -181,14 +178,6 @@ pub async fn require_auth(
     Ok(next.run(request).await)
 }
 
-pub fn current_user(request: &Request) -> Result<CurrentUser, AppError> {
-    request
-        .extensions()
-        .get::<CurrentUser>()
-        .cloned()
-        .ok_or_else(|| AppError::unauthorized("请先登录"))
-}
-
 pub fn cookie_value(headers: &HeaderMap, name: &str) -> Option<String> {
     let cookies = headers.get(header::COOKIE)?.to_str().ok()?;
     cookies.split(';').find_map(|cookie| {
@@ -199,7 +188,9 @@ pub fn cookie_value(headers: &HeaderMap, name: &str) -> Option<String> {
 
 fn session_cookie(token: &str, secure: bool, max_age: i64) -> String {
     let secure_flag = if secure { "; Secure" } else { "" };
-    format!("{SESSION_COOKIE}={token}; Path=/; HttpOnly; SameSite=Lax; Max-Age={max_age}{secure_flag}")
+    format!(
+        "{SESSION_COOKIE}={token}; Path=/; HttpOnly; SameSite=Lax; Max-Age={max_age}{secure_flag}"
+    )
 }
 
 fn random_token() -> String {
@@ -281,30 +272,3 @@ pub async fn me_handler(
 ) -> Result<Json<Option<CurrentUser>>, AppError> {
     Ok(Json(state.auth.authenticate(&headers)?))
 }
-
-pub async fn require_json_content_type(request: Request) -> Result<Request, AppError> {
-    if request.method() == axum::http::Method::GET
-        || request.method() == axum::http::Method::HEAD
-        || request.method() == axum::http::Method::OPTIONS
-    {
-        return Ok(request);
-    }
-    let Some(content_type) = request
-        .headers()
-        .get(header::CONTENT_TYPE)
-        .and_then(|value| value.to_str().ok())
-    else {
-        return Err(AppError::bad_request("请求必须使用 application/json"));
-    };
-    if !content_type.starts_with("application/json") {
-        return Err(AppError::bad_request("请求必须使用 application/json"));
-    }
-    Ok(request)
-}
-
-#[allow(dead_code)]
-pub fn body_empty() -> Body {
-    Body::empty()
-}
-
-pub type SharedAuth = Arc<AuthService>;

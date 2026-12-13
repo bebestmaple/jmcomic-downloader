@@ -1,11 +1,11 @@
 use std::{
-    path::{Path, PathBuf},
+    path::Path,
     sync::{Arc, Mutex},
     time::Duration,
 };
 
 use chrono::Utc;
-use eyre::{WrapErr, eyre};
+use eyre::{eyre, WrapErr};
 use jmcomic_core::{
     config::Config,
     downloader::download_task_state::DownloadTaskState,
@@ -20,7 +20,6 @@ const CURRENT_SCHEMA_VERSION: i64 = 1;
 #[derive(Clone)]
 pub struct Database {
     conn: Arc<Mutex<Connection>>,
-    path: PathBuf,
 }
 
 #[derive(Debug, Clone)]
@@ -70,7 +69,6 @@ impl Database {
 
         let db = Self {
             conn: Arc::new(Mutex::new(conn)),
-            path: path.to_path_buf(),
         };
         db.ensure_default_config(paths)?;
         Ok(db)
@@ -93,22 +91,14 @@ impl Database {
     }
 
     fn lock(&self) -> eyre::Result<std::sync::MutexGuard<'_, Connection>> {
-        self.conn
-            .lock()
-            .map_err(|_| eyre!("数据库连接锁已中毒"))
-    }
-
-    pub fn path(&self) -> &Path {
-        &self.path
+        self.conn.lock().map_err(|_| eyre!("数据库连接锁已中毒"))
     }
 
     pub fn load_config_json(&self) -> eyre::Result<String> {
         let conn = self.lock()?;
-        conn.query_row(
-            "SELECT config_json FROM settings WHERE id = 1",
-            [],
-            |row| row.get(0),
-        )
+        conn.query_row("SELECT config_json FROM settings WHERE id = 1", [], |row| {
+            row.get(0)
+        })
         .wrap_err("读取配置失败")
     }
 
@@ -379,7 +369,13 @@ impl TaskStore for Database {
             "UPDATE download_tasks
              SET state = ?1, downloaded_img_count = ?2, total_img_count = ?3, updated_at = ?4
              WHERE chapter_id = ?5",
-            params![state, downloaded_img_count, total_img_count, now_unix(), chapter_id],
+            params![
+                state,
+                downloaded_img_count,
+                total_img_count,
+                now_unix(),
+                chapter_id
+            ],
         )?;
         Ok(())
     }

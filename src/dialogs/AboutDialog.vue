@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { NDialog, NModal } from 'naive-ui'
-import icon from '../../src-tauri/icons/128x128.png'
+import icon from '../assets/icon.png'
 
 const showing = defineModel<boolean>('showing', { required: true })
 const version = __APP_VERSION__

@@ -1,6 +1,5 @@
 [workspace]
 members = ["crates/jmcomic-core", "crates/jmcomic-server"]
-exclude = ["src-tauri"]
 resolver = "2"
 
 [workspace.package]

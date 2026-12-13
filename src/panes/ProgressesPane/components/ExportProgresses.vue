@@ -2,9 +2,10 @@
 import { commands, events } from '../../../bindings.ts'
 import { computed, defineComponent, nextTick, onMounted, onUnmounted, PropType, ref, watchEffect } from 'vue'
 import { DropdownOption, NDropdown, NIcon, NProgress } from 'naive-ui'
-import { PhChecks, PhCircleNotch, PhTrash } from '@phosphor-icons/vue'
+import { PhChecks, PhCircleNotch, PhDownloadSimple, PhTrash } from '@phosphor-icons/vue'
 import { PartialSelectionOptions, SelectionArea, SelectionEvent } from '@viselect/vue'
 import { useStore } from '../../../store.ts'
+import IconButton from '../../../components/IconButton.vue'
 
 type ProgressState = 'Processing' | 'Error' | 'End'
 
@@ -320,6 +321,14 @@ const ExportProgress = defineComponent({
       selectedIds.value.add(props.p.uuid)
     }
 
+    function downloadExport() {
+      if (props.p.chapterExportDir === undefined) {
+        return
+      }
+      const url = `/api/v1/exports/download?path=${encodeURIComponent(props.p.chapterExportDir)}`
+      window.open(url, '_blank')
+    }
+
     return () => (
       <div
         data-key={props.uuid}
@@ -351,6 +360,11 @@ const ExportProgress = defineComponent({
           <div class="text-green-5 flex items-center ml-auto">
             <span>{props.p.indicator}</span>
           </div>
+        )}
+        {props.p.state === 'End' && props.p.chapterExportDir !== undefined && (
+          <IconButton class="ml-auto" title="下载导出文件" onClick={downloadExport}>
+            <PhDownloadSimple size={24} />
+          </IconButton>
         )}
       </div>
     )

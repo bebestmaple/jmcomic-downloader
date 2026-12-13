@@ -5,10 +5,10 @@ use std::{
     time::{Duration, Instant},
 };
 
+use crate::app::AppHandle;
 use eyre::{OptionExt, WrapErr};
 use parking_lot::RwLock;
 use serde::Deserialize;
-use crate::app::AppHandle;
 use tracing::instrument;
 use zhconv::{zhconv, Variant};
 

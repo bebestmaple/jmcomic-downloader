@@ -5,6 +5,7 @@ import { NDialog, NTabs, NTabPane, NModal } from 'naive-ui'
 import DownloadSettings from './components/DownloadSettings.vue'
 import NetworkSettings from './components/NetworkSettings.vue'
 import ExportSettings from './components/ExportSettings.vue'
+import ServerSettings from './components/ServerSettings.vue'
 
 const store = useStore()
 
@@ -26,6 +27,9 @@ const currentTabName = ref<string>('download_settings')
           </n-tab-pane>
           <n-tab-pane name="export_settings" tab="导出相关">
             <ExportSettings />
+          </n-tab-pane>
+          <n-tab-pane name="server_settings" tab="服务端">
+            <ServerSettings />
           </n-tab-pane>
         </n-tabs>
       </div>

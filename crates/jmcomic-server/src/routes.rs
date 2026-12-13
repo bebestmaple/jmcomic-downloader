@@ -7,11 +7,12 @@ use std::{
 };
 
 use axum::{
+    body::Body,
     extract::{Extension, Path as AxumPath, Query, State},
-    http::StatusCode,
+    http::{header, HeaderValue, StatusCode},
     response::{
         sse::{Event, KeepAlive, Sse},
-        IntoResponse,
+        Response,
     },
     Json,
 };
@@ -33,12 +34,9 @@ use jmcomic_core::{
     utils,
 };
 use serde::{Deserialize, Serialize};
-use tokio::{
-    sync::Semaphore,
-    task::JoinSet,
-    time::sleep,
-};
+use tokio::{sync::Semaphore, task::JoinSet, time::sleep};
 use tokio_stream::wrappers::BroadcastStream;
+use tokio_util::io::ReaderStream;
 use tracing::{instrument, Instrument};
 
 use crate::{
@@ -142,6 +140,14 @@ pub struct TaskSnapshot {
     pub total_img_count: u32,
 }
 
+pub fn health_response(state: &ServerState) -> HealthResponse {
+    HealthResponse {
+        status: "ok",
+        version: option_env!("APP_VERSION").unwrap_or("dev"),
+        uptime_seconds: state.started_at.elapsed().as_secs(),
+    }
+}
+
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LogFileInfo {
@@ -149,14 +155,6 @@ pub struct LogFileInfo {
     pub path: String,
     pub size: u64,
     pub modified_at: i64,
-}
-
-pub fn health_response(state: &ServerState) -> HealthResponse {
-    HealthResponse {
-        status: "ok",
-        version: option_env!("APP_VERSION").unwrap_or("dev"),
-        uptime_seconds: state.started_at.elapsed().as_secs(),
-    }
 }
 
 #[instrument(level = "error", skip_all)]
@@ -197,18 +195,15 @@ pub async fn save_config(
         state.app.jm_client_ref().reload_client();
     }
     if file_logger_changed {
-        logger::reload_file_logger()
-            .map_err(|err| AppError::from_eyre("切换文件日志失败", err))?;
+        logger::reload_file_logger().map_err(|err| AppError::from_eyre("切换文件日志失败", err))?;
     }
     if log_level_changed {
         logger::set_log_level(new_config.log_level)
             .map_err(|err| AppError::from_eyre("设置日志级别失败", err))?;
     }
-    let _ = state.db.record_audit(
-        "config_update",
-        &user.username,
-        "更新应用配置",
-    );
+    let _ = state
+        .db
+        .record_audit("config_update", &user.username, "更新应用配置");
     Ok(Json(crate::config_service::ConfigService::sanitize(
         &new_config,
     )))
@@ -378,14 +373,14 @@ pub async fn delete_download_task(
     Ok(StatusCode::NO_CONTENT)
 }
 
-pub async fn list_download_tasks(State(state): State<ServerState>) -> ApiResult<Json<Vec<TaskSnapshot>>> {
+pub async fn list_download_tasks(
+    State(state): State<ServerState>,
+) -> ApiResult<Json<Vec<TaskSnapshot>>> {
     let store = state
         .app
         .task_store()
         .ok_or_else(|| AppError::internal(eyre!("任务存储未初始化")))?;
-    let records = store
-        .load_tasks()
-        .map_err(AppError::internal)?;
+    let records = store.load_tasks().map_err(AppError::internal)?;
     let snapshots = records
         .into_iter()
         .map(|record| TaskSnapshot {
@@ -466,7 +461,7 @@ pub async fn download_all_favorites(State(state): State<ServerState>) -> ApiResu
     }
     while let Some(result) = join_set.join_next().await {
         let page = result
-            .map_err(|err| AppError::internal(err))?
+            .map_err(AppError::internal)?
             .map_err(|err| AppError::from_eyre("获取收藏夹失败", err))?;
         favorite_comics.extend(page.list);
     }
@@ -519,8 +514,8 @@ pub async fn download_all_favorites(State(state): State<ServerState>) -> ApiResu
             continue;
         }
         for current in 1..=chapter_count {
-            let _ =
-                DownloadAllFavoritesEvent::CreatingDownloadTask { comic_id, current }.emit(&state.app);
+            let _ = DownloadAllFavoritesEvent::CreatingDownloadTask { comic_id, current }
+                .emit(&state.app);
         }
         let _ = DownloadAllFavoritesEvent::EndCreateDownloadTasks { comic_id }.emit(&state.app);
         sleep(Duration::from_secs(interval)).await;
@@ -544,8 +539,7 @@ pub async fn update_downloaded_comics(State(state): State<ServerState>) -> ApiRe
         let comic_title = downloaded_comic.name.clone();
         let comic_id = downloaded_comic.id;
         let current = (index + 1) as i64;
-        let _ =
-            UpdateDownloadedComicsEvent::GetComicProgress { current, total }.emit(&state.app);
+        let _ = UpdateDownloadedComicsEvent::GetComicProgress { current, total }.emit(&state.app);
         let comic = match utils::get_comic(state.app.clone(), comic_id).await {
             Ok(comic) => comic,
             Err(err) => {
@@ -587,7 +581,8 @@ pub async fn update_downloaded_comics(State(state): State<ServerState>) -> ApiRe
             .create_download_tasks(comic, &chapter_ids)
         {
             tracing::error!(error = ?err, comic_id, "更新库存时创建任务失败，已跳过");
-            let _ = UpdateDownloadedComicsEvent::CreateDownloadTasksEnd { comic_id }.emit(&state.app);
+            let _ =
+                UpdateDownloadedComicsEvent::CreateDownloadTasksEnd { comic_id }.emit(&state.app);
             sleep(Duration::from_secs(interval)).await;
             continue;
         }
@@ -649,7 +644,10 @@ fn get_downloaded_comics_inner(app: &jmcomic_core::AppHandle) -> Vec<Comic> {
         .into_iter()
         .filter_map(|(_, mut versions)| {
             if versions.len() > 1 {
-                tracing::warn!(comics = versions.len(), "发现同一漫画的多个版本，仅保留第一个");
+                tracing::warn!(
+                    comics = versions.len(),
+                    "发现同一漫画的多个版本，仅保留第一个"
+                );
             }
             versions.drain(..).next()
         })
@@ -704,6 +702,147 @@ pub async fn export_pdf_chapters(
     run_export(state, user, payload.comic, Some(payload.chapter_ids), "pdf").await
 }
 
+#[derive(Debug, Deserialize)]
+pub struct ExportDownloadParams {
+    /// 导出目录或文件在服务器上的绝对路径，仅允许 EXPORT_DIR 之下的路径。
+    pub path: String,
+}
+
+/// 下载导出产物：文件直接流式返回，目录实时打包为 ZIP 流式返回。
+#[instrument(skip(state), fields(path = %params.path))]
+#[allow(clippy::unused_async)]
+pub async fn download_export(
+    State(state): State<ServerState>,
+    Extension(user): Extension<CurrentUser>,
+    Query(params): Query<ExportDownloadParams>,
+) -> ApiResult<Response> {
+    let export_root = state
+        .paths
+        .export_dir
+        .canonicalize()
+        .map_err(AppError::internal)?;
+    let target = PathBuf::from(&params.path)
+        .canonicalize()
+        .map_err(|_| AppError::not_found("导出文件不存在"))?;
+    if !target.starts_with(&export_root) {
+        return Err(AppError::forbidden("只能下载导出目录中的文件"));
+    }
+
+    state
+        .db
+        .record_audit(
+            "export_download",
+            &user.username,
+            &target.display().to_string(),
+        )
+        .ok();
+
+    if target.is_file() {
+        return stream_file(&target).await;
+    }
+    if !target.is_dir() {
+        return Err(AppError::not_found("导出文件不存在"));
+    }
+
+    // 目录打包到临时文件后再流式返回，避免把整本漫画读进内存。
+    let zip_path = state
+        .paths
+        .temp_dir
+        .join(format!("export-{}.zip", uuid::Uuid::new_v4()));
+    let zip_target = target.clone();
+    let zip_output = zip_path.clone();
+    tokio::task::spawn_blocking(move || zip_directory(&zip_target, &zip_output))
+        .await
+        .map_err(AppError::internal)??;
+
+    // 临时 ZIP 保留一小时，正常下载足够完成；异常中断时由维护任务兜底清理。
+    let cleanup_path = zip_path.clone();
+    tokio::spawn(async move {
+        sleep(Duration::from_secs(3600)).await;
+        let _ = tokio::fs::remove_file(cleanup_path).await;
+    });
+
+    let filename = format!(
+        "{}.zip",
+        target.file_name().map_or_else(
+            || "export".to_string(),
+            |name| name.to_string_lossy().to_string()
+        )
+    );
+    stream_path(&zip_path, &filename, "application/zip").await
+}
+
+async fn stream_file(path: &Path) -> ApiResult<Response> {
+    let filename = path.file_name().map_or_else(
+        || "export".to_string(),
+        |name| name.to_string_lossy().to_string(),
+    );
+    let mime = mime_guess::from_path(path)
+        .first_or_octet_stream()
+        .to_string();
+    stream_path(path, &filename, &mime).await
+}
+
+async fn stream_path(path: &Path, filename: &str, content_type: &str) -> ApiResult<Response> {
+    let file = tokio::fs::File::open(path)
+        .await
+        .map_err(|err| AppError::not_found(format!("打开导出文件失败: {err}")))?;
+    let stream = ReaderStream::new(file);
+    let encoded =
+        percent_encoding::utf8_percent_encode(filename, percent_encoding::NON_ALPHANUMERIC);
+    let disposition = format!("attachment; filename*=UTF-8''{encoded}");
+    let mut response = Response::new(Body::from_stream(stream));
+    response.headers_mut().insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_str(content_type)
+            .unwrap_or(HeaderValue::from_static("application/octet-stream")),
+    );
+    response.headers_mut().insert(
+        header::CONTENT_DISPOSITION,
+        HeaderValue::from_str(&disposition).map_err(AppError::internal)?,
+    );
+    Ok(response)
+}
+
+fn zip_directory(source: &Path, output: &Path) -> eyre::Result<()> {
+    use std::io::Write;
+
+    let file = std::fs::File::create(output)
+        .wrap_err_with(|| format!("创建临时 ZIP `{}` 失败", output.display()))?;
+    let mut zip_writer = zip::ZipWriter::new(std::io::BufWriter::new(file));
+    let options =
+        zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+
+    let root_name = source.file_name().map_or_else(
+        || "export".to_string(),
+        |name| name.to_string_lossy().to_string(),
+    );
+
+    for entry in walkdir::WalkDir::new(source).follow_links(false) {
+        let entry = entry.wrap_err("遍历导出目录失败")?;
+        if !entry.file_type().is_file() {
+            continue;
+        }
+        let relative = entry
+            .path()
+            .strip_prefix(source)
+            .wrap_err("计算导出文件相对路径失败")?;
+        let name = format!(
+            "{root_name}/{}",
+            relative.to_string_lossy().replace('\\', "/")
+        );
+        zip_writer
+            .start_file(name, options)
+            .wrap_err("写入 ZIP 目录项失败")?;
+        let mut input = std::fs::File::open(entry.path())
+            .wrap_err_with(|| format!("打开`{}`失败", entry.path().display()))?;
+        std::io::copy(&mut input, &mut zip_writer).wrap_err("写入 ZIP 内容失败")?;
+    }
+    let mut writer = zip_writer.finish().wrap_err("关闭 ZIP 失败")?;
+    writer.flush().wrap_err("刷新 ZIP 失败")?;
+    Ok(())
+}
+
 async fn run_export(
     state: ServerState,
     user: CurrentUser,
@@ -721,14 +860,12 @@ async fn run_export(
     let app = state.app.clone();
     let comic_title = comic.name.clone();
     let export_format = format.to_string();
-    let result = tokio::task::spawn_blocking(move || {
-        match (export_format.as_str(), chapter_ids) {
-            ("cbz", None) => export::cbz(&app, &comic),
-            ("pdf", None) => export::pdf(&app, &comic),
-            ("cbz", Some(ids)) => export::cbz_chapters(&app, &comic, ids),
-            ("pdf", Some(ids)) => export::pdf_chapters(&app, &comic, ids),
-            _ => Err(eyre!("不支持的导出格式")),
-        }
+    let result = tokio::task::spawn_blocking(move || match (export_format.as_str(), chapter_ids) {
+        ("cbz", None) => export::cbz(&app, &comic),
+        ("pdf", None) => export::pdf(&app, &comic),
+        ("cbz", Some(ids)) => export::cbz_chapters(&app, &comic, ids),
+        ("pdf", Some(ids)) => export::pdf_chapters(&app, &comic, ids),
+        _ => Err(eyre!("不支持的导出格式")),
     })
     .await
     .map_err(AppError::internal)?;
@@ -758,7 +895,7 @@ async fn run_export(
 pub async fn get_logs_dir_size(State(state): State<ServerState>) -> ApiResult<Json<u64>> {
     let dir = &state.paths.logs_dir;
     let size = std::fs::read_dir(dir)
-        .map_err(|err| AppError::internal(err))?
+        .map_err(AppError::internal)?
         .filter_map(Result::ok)
         .filter_map(|entry| entry.metadata().ok())
         .filter(|metadata| metadata.is_file())
@@ -790,7 +927,7 @@ pub async fn list_log_files(State(state): State<ServerState>) -> ApiResult<Json<
             })
         })
         .collect::<Vec<_>>();
-    files.sort_by(|left, right| right.modified_at.cmp(&left.modified_at));
+    files.sort_by_key(|file| std::cmp::Reverse(file.modified_at));
     Ok(Json(files))
 }
 
@@ -881,7 +1018,8 @@ pub async fn events(
     let stream = BroadcastStream::new(receiver).filter_map(|message| async move {
         match message {
             Ok(event) => {
-                let data = serde_json::to_string(&event.data).unwrap_or_else(|_| "null".to_string());
+                let data =
+                    serde_json::to_string(&event.data).unwrap_or_else(|_| "null".to_string());
                 Some(Ok(Event::default().event(event.event).data(data)))
             }
             Err(tokio_stream::wrappers::errors::BroadcastStreamRecvError::Lagged(skipped)) => {

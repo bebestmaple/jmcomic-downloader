@@ -4,10 +4,10 @@ use std::{
     sync::{atomic::AtomicU32, Arc},
 };
 
-use eyre::{eyre, OptionExt, WrapErr};
-use rayon::iter::{IntoParallelIterator, ParallelIterator};
 use crate::app::AppHandle;
 use crate::events::Event;
+use eyre::{eyre, OptionExt, WrapErr};
+use rayon::iter::{IntoParallelIterator, ParallelIterator};
 use tracing::instrument;
 use zip::{write::SimpleFileOptions, ZipWriter};
 
