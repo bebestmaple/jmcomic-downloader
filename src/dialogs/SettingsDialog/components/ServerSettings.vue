@@ -1,8 +1,43 @@
 <script setup lang="ts">
+import { ref } from 'vue'
 import { useStore } from '../../../store.ts'
-import { NButton, NInputGroup, NInputGroupLabel, NInputNumber, NTooltip } from 'naive-ui'
+import { commands } from '../../../bindings.ts'
+import { NButton, NInput, NInputGroup, NInputGroupLabel, NInputNumber, NTooltip, useMessage } from 'naive-ui'
 
 const store = useStore()
+const message = useMessage()
+
+const currentPassword = ref('')
+const newPassword = ref('')
+const confirmPassword = ref('')
+const changingPassword = ref(false)
+
+async function changePassword() {
+  if (currentPassword.value === '') {
+    message.error('请输入当前密码')
+    return
+  }
+  if (newPassword.value.length < 8) {
+    message.error('新密码至少需要 8 个字符')
+    return
+  }
+  if (newPassword.value !== confirmPassword.value) {
+    message.error('两次输入的新密码不一致')
+    return
+  }
+  changingPassword.value = true
+  try {
+    await commands.authChangePassword(currentPassword.value, newPassword.value)
+    currentPassword.value = ''
+    newPassword.value = ''
+    confirmPassword.value = ''
+    message.success('密码已修改，其他设备上的登录已失效')
+  } catch (error) {
+    message.error((error as { message?: string })?.message ?? '修改密码失败')
+  } finally {
+    changingPassword.value = false
+  }
+}
 
 // 数据库备份由后端用 VACUUM INTO 生成一致性快照，浏览器直接下载，10 分钟后自动清理。
 function downloadDatabaseBackup() {
@@ -87,6 +122,43 @@ function downloadDatabaseBackup() {
         </n-input-group>
       </template>
     </n-tooltip>
+
+    <div class="mt-4 border-t border-gray-200 pt-3 dark:border-gray-700">
+      <div class="mb-2 font-medium">修改管理员密码</div>
+      <div class="flex flex-col gap-2">
+        <n-input
+          class="w-80"
+          v-model:value="currentPassword"
+          size="small"
+          type="password"
+          show-password-on="click"
+          placeholder="当前密码" />
+        <n-input
+          class="w-80"
+          v-model:value="newPassword"
+          size="small"
+          type="password"
+          show-password-on="click"
+          placeholder="新密码（至少 8 个字符）" />
+        <n-input
+          class="w-80"
+          v-model:value="confirmPassword"
+          size="small"
+          type="password"
+          show-password-on="click"
+          placeholder="再次输入新密码" />
+        <n-button
+          class="w-80"
+          size="small"
+          type="primary"
+          secondary
+          :loading="changingPassword"
+          @click="changePassword">
+          修改密码
+        </n-button>
+      </div>
+      <div class="mt-1 text-xs text-gray-500">修改后其他设备上的登录会立即失效，当前设备保持登录。</div>
+    </div>
 
     <div class="mt-2">
       <n-button size="small" type="primary" secondary @click="downloadDatabaseBackup">

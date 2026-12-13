@@ -270,6 +270,23 @@ impl Database {
         Ok(())
     }
 
+    /// 修改密码后让其他设备上的会话失效，但保留当前这次登录。
+    pub fn delete_other_sessions(
+        &self,
+        user_id: i64,
+        keep_hash: Option<&str>,
+    ) -> eyre::Result<u64> {
+        let conn = self.lock()?;
+        let deleted = match keep_hash {
+            Some(hash) => conn.execute(
+                "DELETE FROM sessions WHERE user_id = ?1 AND token_hash <> ?2",
+                params![user_id, hash],
+            )?,
+            None => conn.execute("DELETE FROM sessions WHERE user_id = ?1", params![user_id])?,
+        };
+        Ok(deleted as u64)
+    }
+
     pub fn prune_sessions(&self) -> eyre::Result<u64> {
         let conn = self.lock()?;
         let deleted = conn.execute(

@@ -3,7 +3,7 @@ use argon2::{
     Argon2,
 };
 use axum::{
-    extract::{Request, State},
+    extract::{Extension, Request, State},
     http::{header, HeaderMap, StatusCode},
     middleware::Next,
     response::{IntoResponse, Response},
@@ -42,6 +42,13 @@ pub struct CurrentUser {
 pub struct LoginRequest {
     pub username: String,
     pub password: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChangePasswordRequest {
+    pub current_password: String,
+    pub new_password: String,
 }
 
 pub struct LoginResult {
@@ -166,6 +173,42 @@ impl AuthService {
         }))
     }
 
+    /// 修改管理员密码。当前会话保留，其他设备上的会话立即失效。
+    pub fn change_password(
+        &self,
+        user: &CurrentUser,
+        current_password: &str,
+        new_password: &str,
+        headers: &HeaderMap,
+    ) -> Result<(), AppError> {
+        let record = self
+            .db
+            .find_user(&user.username)
+            .map_err(AppError::internal)?
+            .ok_or_else(|| AppError::unauthorized("登录状态已失效，请重新登录"))?;
+        if !verify_password(&record.password_hash, current_password) {
+            return Err(AppError::bad_request("当前密码不正确"));
+        }
+        if new_password.len() < 8 {
+            return Err(AppError::bad_request("新密码至少需要 8 个字符"));
+        }
+        if new_password == current_password {
+            return Err(AppError::bad_request("新密码不能与当前密码相同"));
+        }
+        let hash = hash_password(new_password).map_err(AppError::internal)?;
+        self.db
+            .update_password(user.id, &hash)
+            .map_err(AppError::internal)?;
+        let keep_hash = cookie_value(headers, SESSION_COOKIE).map(|token| token_hash(&token));
+        self.db
+            .delete_other_sessions(user.id, keep_hash.as_deref())
+            .map_err(AppError::internal)?;
+        self.db
+            .record_audit("password_change", &user.username, "管理员修改密码")
+            .map_err(AppError::internal)?;
+        Ok(())
+    }
+
     pub fn clear_cookie(&self) -> String {
         session_cookie("", self.cookie_secure, 0)
     }
@@ -288,4 +331,19 @@ pub async fn me_handler(
     headers: HeaderMap,
 ) -> Result<Json<Option<CurrentUser>>, AppError> {
     Ok(Json(state.auth.authenticate(&headers)?))
+}
+
+pub async fn change_password_handler(
+    State(state): State<ServerState>,
+    Extension(user): Extension<CurrentUser>,
+    headers: HeaderMap,
+    Json(payload): Json<ChangePasswordRequest>,
+) -> Result<Response, AppError> {
+    state.auth.change_password(
+        &user,
+        &payload.current_password,
+        &payload.new_password,
+        &headers,
+    )?;
+    Ok(StatusCode::NO_CONTENT.into_response())
 }

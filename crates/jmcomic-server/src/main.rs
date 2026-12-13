@@ -111,6 +111,7 @@ fn build_router(state: ServerState) -> Router {
 
     let protected = Router::new()
         .route("/api/v1/auth/logout", post(auth::logout_handler))
+        .route("/api/v1/auth/password", post(auth::change_password_handler))
         .route(
             "/api/v1/config",
             get(routes::get_config).put(routes::save_config),
