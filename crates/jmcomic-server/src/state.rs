@@ -1,4 +1,10 @@
-use std::{sync::Arc, time::Instant};
+use std::{
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
+    time::Instant,
+};
 
 use jmcomic_core::{paths::AppPaths, AppHandle};
 
@@ -12,4 +18,76 @@ pub struct ServerState {
     pub auth: Arc<AuthService>,
     pub paths: AppPaths,
     pub started_at: Instant,
+    pub background: Arc<BackgroundJobs>,
+}
+
+/// 长耗时后台任务的单飞标记。
+///
+/// “一键下载收藏夹”和“更新库存”都会遍历大量漫画，Web 版改为返回 204 后在后台执行，
+/// 避免反向代理按 60 秒超时切断请求。这里保证同一类任务不会因为用户重复点击而并行跑多份。
+#[derive(Default)]
+pub struct BackgroundJobs {
+    download_all_favorites: AtomicBool,
+    update_downloaded_comics: AtomicBool,
+}
+
+#[derive(Clone, Copy)]
+pub enum JobKind {
+    DownloadAllFavorites,
+    UpdateDownloadedComics,
+}
+
+impl BackgroundJobs {
+    fn flag(&self, kind: JobKind) -> &AtomicBool {
+        match kind {
+            JobKind::DownloadAllFavorites => &self.download_all_favorites,
+            JobKind::UpdateDownloadedComics => &self.update_downloaded_comics,
+        }
+    }
+
+    /// 尝试占位；已有同类任务在跑时返回 `None`。
+    pub fn try_acquire(self: &Arc<Self>, kind: JobKind) -> Option<JobGuard> {
+        self.flag(kind)
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .ok()
+            .map(|_| JobGuard {
+                jobs: Arc::clone(self),
+                kind,
+            })
+    }
+}
+
+/// 任务结束后自动释放占位，任务 panic 时也不会把开关永久卡住。
+pub struct JobGuard {
+    jobs: Arc<BackgroundJobs>,
+    kind: JobKind,
+}
+
+impl Drop for JobGuard {
+    fn drop(&mut self) {
+        self.jobs.flag(self.kind).store(false, Ordering::Release);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn same_job_kind_cannot_run_twice() {
+        let jobs = Arc::new(BackgroundJobs::default());
+        let first = jobs
+            .try_acquire(JobKind::DownloadAllFavorites)
+            .expect("首次占位应当成功");
+        assert!(jobs.try_acquire(JobKind::DownloadAllFavorites).is_none());
+
+        // 不同类任务互不影响。
+        let other = jobs.try_acquire(JobKind::UpdateDownloadedComics);
+        assert!(other.is_some());
+        drop(other);
+
+        // 前一个任务结束后可以再次占位。
+        drop(first);
+        assert!(jobs.try_acquire(JobKind::DownloadAllFavorites).is_some());
+    }
 }

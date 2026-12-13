@@ -293,6 +293,18 @@ impl Database {
         Ok(())
     }
 
+    /// 删除已经结束且超过保留期的导出记录，避免长期运行时表无限增长。
+    pub fn prune_export_tasks(&self, retention_days: u64) -> eyre::Result<u64> {
+        let cutoff = now_unix() - retention_days as i64 * 86_400;
+        let conn = self.lock()?;
+        let changed = conn.execute(
+            "DELETE FROM export_tasks
+             WHERE state NOT IN ('Pending', 'Running') AND updated_at < ?1",
+            params![cutoff],
+        )?;
+        Ok(changed as u64)
+    }
+
     pub fn record_audit(&self, event: &str, actor: &str, detail: &str) -> eyre::Result<()> {
         let conn = self.lock()?;
         conn.execute(

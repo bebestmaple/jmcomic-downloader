@@ -54,6 +54,9 @@ pub async fn run_startup_cleanup(state: ServerState) -> eyre::Result<()> {
 }
 
 async fn run_daily_maintenance(state: ServerState) -> eyre::Result<()> {
+    // 审计和导出记录属于元数据，量很小，直接在异步线程里清理即可。
+    let pruned_audit = state.db.prune_audit_events(30).unwrap_or(0);
+    let pruned_exports = state.db.prune_export_tasks(30).unwrap_or(0);
     let paths = state.paths.clone();
     let config = state.app.config_ref().read().clone();
     let active = active_temp_dirs(&state)?;
@@ -76,7 +79,10 @@ async fn run_daily_maintenance(state: ServerState) -> eyre::Result<()> {
             0
         };
         let logs = logger::prune_file_logs(&paths.logs_dir, log_days).unwrap_or(0);
-        info!(orphan, zips, exports, logs, "日常维护完成");
+        info!(
+            orphan,
+            zips, exports, logs, pruned_audit, pruned_exports, "日常维护完成"
+        );
         Ok::<_, eyre::Report>(())
     })
     .await??;

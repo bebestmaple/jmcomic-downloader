@@ -38,7 +38,11 @@ impl DownloadManager {
         let (chapter_concurrency, img_concurrency) = {
             let config = app.get_config();
             let config = config.read();
-            (config.chapter_concurrency, config.img_concurrency)
+            // 配置在保存时已经归一化，这里再取一次下限，避免旧数据库里的 0 值把信号量锁死。
+            (
+                config.chapter_concurrency.max(1),
+                config.img_concurrency.max(1),
+            )
         };
 
         let manager = DownloadManager {

@@ -59,6 +59,7 @@ async fn main() -> eyre::Result<()> {
         auth,
         paths: paths.clone(),
         started_at: std::time::Instant::now(),
+        background: Arc::new(state::BackgroundJobs::default()),
     };
 
     // 必须先完成启动清理，再恢复下载任务；否则清理线程可能删掉正在写入的 .part 文件。
@@ -171,6 +172,7 @@ fn build_router(state: ServerState) -> Router {
         .route("/api/v1/logs/size", get(routes::get_logs_dir_size))
         .route("/api/v1/logs/files", get(routes::list_log_files))
         .route("/api/v1/logs/content", get(routes::read_log_file))
+        .route("/api/v1/logs/download", get(routes::download_log_file))
         .route("/api/v1/sync/comic", post(routes::get_synced_comic))
         .route(
             "/api/v1/sync/favorite",
@@ -187,16 +189,36 @@ fn build_router(state: ServerState) -> Router {
         .route("/api/v1/events", get(routes::events))
         .layer(middleware::from_fn_with_state(state.clone(), require_auth));
 
-    let static_dir = state.paths.static_dir.clone();
-    let index_file = static_dir.join("index.html");
-    let static_service = ServeDir::new(&static_dir).fallback(ServeFile::new(index_file));
-
     public
         .merge(protected)
         .layer(DefaultBodyLimit::max(32 * 1024 * 1024))
         .layer(TraceLayer::new_for_http())
-        .fallback_service(static_service)
+        .fallback(spa_or_api_not_found)
         .with_state(state)
+}
+
+/// 未匹配的路径：`/api` 之下返回 JSON 404，其余交给 SPA 处理。
+///
+/// 如果直接用 `fallback_service(ServeDir)`，访问不存在的接口会拿到 200 的
+/// `index.html`，前端会把 HTML 当成 JSON 解析，错误信息完全失真。
+async fn spa_or_api_not_found(
+    State(state): State<ServerState>,
+    request: axum::extract::Request,
+) -> axum::response::Response {
+    use axum::response::IntoResponse;
+
+    let path = request.uri().path();
+    if path == "/api" || path.starts_with("/api/") {
+        return crate::error::AppError::not_found("接口不存在").into_response();
+    }
+
+    let static_service = ServeDir::new(&state.paths.static_dir)
+        .fallback(ServeFile::new(state.paths.static_dir.join("index.html")));
+    match tower::ServiceExt::oneshot(static_service, request).await {
+        // ServeDir 的响应体类型和 axum 的 Body 不同，这里做一次包装。
+        Ok(response) => response.map(axum::body::Body::new),
+        Err(_) => crate::error::AppError::internal("读取前端静态文件失败").into_response(),
+    }
 }
 
 async fn health(State(state): State<ServerState>) -> axum::Json<routes::HealthResponse> {

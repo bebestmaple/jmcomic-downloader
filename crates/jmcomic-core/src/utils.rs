@@ -58,7 +58,7 @@ pub fn md5_hex(data: &str) -> String {
 struct IdToDirMapCache {
     download_dir: PathBuf,
     created_at: Instant,
-    map: HashMap<i64, PathBuf>,
+    map: Arc<HashMap<i64, PathBuf>>,
 }
 
 static ID_TO_DIR_MAP_CACHE: OnceLock<RwLock<Option<IdToDirMapCache>>> = OnceLock::new();
@@ -71,7 +71,7 @@ pub fn invalidate_id_to_dir_map_cache() {
 }
 
 #[instrument(level = "error", skip_all)]
-pub fn create_id_to_dir_map(app: &AppHandle) -> eyre::Result<HashMap<i64, PathBuf>> {
+pub fn create_id_to_dir_map(app: &AppHandle) -> eyre::Result<Arc<HashMap<i64, PathBuf>>> {
     let (download_dir, cache_ttl_sec) = {
         let config = app.get_config();
         let config = config.read();
@@ -84,17 +84,19 @@ pub fn create_id_to_dir_map(app: &AppHandle) -> eyre::Result<HashMap<i64, PathBu
             if cached.download_dir == download_dir
                 && cached.created_at.elapsed() < Duration::from_secs(cache_ttl_sec)
             {
-                return Ok(cached.map.clone());
+                // 这里返回的是共享引用而不是深拷贝。搜索结果一次同步几十本漫画时，
+                // 深拷贝整个漫画库的路径表会成为明显的分配和内存带宽开销。
+                return Ok(Arc::clone(&cached.map));
             }
         }
     }
 
-    let map = scan_id_to_dir_map(&download_dir)?;
+    let map = Arc::new(scan_id_to_dir_map(&download_dir)?);
     if cache_ttl_sec > 0 {
         *cache.write() = Some(IdToDirMapCache {
             download_dir,
             created_at: Instant::now(),
-            map: map.clone(),
+            map: Arc::clone(&map),
         });
     }
 

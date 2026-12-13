@@ -133,6 +133,54 @@ impl Config {
         self.export_dir = paths.export_dir.clone();
     }
 
+    /// 把配置收敛到可用范围。
+    ///
+    /// 前端只是普通输入框，任何非法值都会直接进入数据库：
+    /// 并发数为 0 会让 `Semaphore` 永远拿不到许可，下载和导出就此卡死；
+    /// 间隔过大则会让任务看起来毫无进展。这里在服务端统一兜底，
+    /// 保证即使绕过页面直接调用接口也不会把实例调坏。
+    pub fn normalize(&mut self) {
+        const MAX_CONCURRENCY: usize = 256;
+
+        self.username = self.username.trim().to_string();
+        self.chapter_concurrency = self.chapter_concurrency.clamp(1, MAX_CONCURRENCY);
+        self.img_concurrency = self.img_concurrency.clamp(1, MAX_CONCURRENCY);
+        self.create_pdf_concurrency = self.create_pdf_concurrency.clamp(1, MAX_CONCURRENCY);
+        self.chapter_download_interval_sec = self.chapter_download_interval_sec.min(3600);
+        self.img_download_interval_sec = self.img_download_interval_sec.min(3600);
+        self.download_all_favorites_interval_sec =
+            self.download_all_favorites_interval_sec.min(3600);
+        self.update_downloaded_comics_interval_sec =
+            self.update_downloaded_comics_interval_sec.min(3600);
+        self.dir_scan_cache_ttl_sec = self.dir_scan_cache_ttl_sec.min(3600);
+        self.export_retention_days = self.export_retention_days.min(3650);
+        self.maintenance_interval_hours = self.maintenance_interval_hours.clamp(1, 168);
+        self.orphan_temp_retention_hours = self.orphan_temp_retention_hours.clamp(1, 720);
+        self.log_retention_days = self.log_retention_days.clamp(1, 3650);
+        self.download_temp_zip_ttl_minutes = self.download_temp_zip_ttl_minutes.clamp(1, 1440);
+
+        if self.proxy_port == 0 {
+            self.proxy_port = 7890;
+        }
+        if self.dir_fmt.trim().is_empty() {
+            self.dir_fmt = "{comic_title}/{chapter_title}".to_string();
+        }
+        if self.api_domain_mode == ApiDomainMode::Custom {
+            // 用户经常直接粘贴完整 URL，这里只保留主机名部分，避免请求路径被拼成 URL。
+            let domain = self.custom_api_domain.trim();
+            let domain = domain
+                .strip_prefix("https://")
+                .or_else(|| domain.strip_prefix("http://"))
+                .unwrap_or(domain);
+            let domain = domain.trim_end_matches('/');
+            self.custom_api_domain = domain.to_string();
+            if self.custom_api_domain.is_empty() {
+                self.api_domain_mode = ApiDomainMode::Domain2;
+                self.custom_api_domain = API_DOMAIN_2.to_string();
+            }
+        }
+    }
+
     pub fn get_api_domain(&self) -> String {
         match self.api_domain_mode {
             ApiDomainMode::Domain1 => API_DOMAIN_1.to_string(),
@@ -279,5 +327,51 @@ mod tests {
         let value = serde_json::to_value(&config).unwrap();
         assert_eq!(value["logLevel"], "DEBUG");
         assert_eq!(value["dirScanCacheTtlSec"], 30);
+    }
+
+    #[test]
+    fn normalize_clamps_invalid_values() {
+        let mut config = Config::default_for_dir(Path::new("."));
+        config.chapter_concurrency = 0;
+        config.img_concurrency = 0;
+        config.create_pdf_concurrency = 0;
+        config.dir_fmt = "   ".to_string();
+        config.proxy_port = 0;
+        config.maintenance_interval_hours = 0;
+        config.download_temp_zip_ttl_minutes = 0;
+
+        config.normalize();
+
+        assert_eq!(config.chapter_concurrency, 1);
+        assert_eq!(config.img_concurrency, 1);
+        assert_eq!(config.create_pdf_concurrency, 1);
+        assert_eq!(config.dir_fmt, "{comic_title}/{chapter_title}");
+        assert_eq!(config.proxy_port, 7890);
+        assert_eq!(config.maintenance_interval_hours, 1);
+        assert_eq!(config.download_temp_zip_ttl_minutes, 1);
+    }
+
+    #[test]
+    fn normalize_keeps_host_only_for_custom_domain() {
+        let mut config = Config::default_for_dir(Path::new("."));
+        config.api_domain_mode = ApiDomainMode::Custom;
+        config.custom_api_domain = "  https://api.example.test/  ".to_string();
+
+        config.normalize();
+
+        assert_eq!(config.custom_api_domain, "api.example.test");
+        assert_eq!(config.get_api_domains(), vec!["api.example.test"]);
+    }
+
+    #[test]
+    fn normalize_falls_back_when_custom_domain_is_empty() {
+        let mut config = Config::default_for_dir(Path::new("."));
+        config.api_domain_mode = ApiDomainMode::Custom;
+        config.custom_api_domain = "   ".to_string();
+
+        config.normalize();
+
+        assert_eq!(config.api_domain_mode, ApiDomainMode::Domain2);
+        assert_eq!(config.custom_api_domain, API_DOMAIN_2);
     }
 }

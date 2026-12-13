@@ -232,7 +232,7 @@ pub async fn search(
     let search_resp = state
         .app
         .jm_client_ref()
-        .search(&params.keyword, params.page, sort)
+        .search(&params.keyword, params.page.max(1), sort)
         .await
         .map_err(|err| AppError::from_eyre("搜索失败", err))?;
     let result = SearchResultVariant::from_search_resp(&state.app, search_resp)
@@ -261,7 +261,7 @@ pub async fn get_favorite_folder(
     let resp = state
         .app
         .jm_client_ref()
-        .get_favorite_folder(folder_id, params.page, sort)
+        .get_favorite_folder(folder_id, params.page.max(1), sort)
         .await
         .map_err(|err| AppError::from_eyre("获取收藏夹失败", err))?;
     let result = GetFavoriteResult::from_resp_data(&state.app, resp)
@@ -426,9 +426,18 @@ pub async fn download_comic(
 
 #[instrument(level = "error", skip_all)]
 pub async fn download_all_favorites(State(state): State<ServerState>) -> ApiResult<StatusCode> {
+    let Some(guard) = state
+        .background
+        .try_acquire(crate::state::JobKind::DownloadAllFavorites)
+    else {
+        return Err(AppError::new(
+            StatusCode::CONFLICT,
+            "job_running",
+            "一键下载收藏夹任务正在运行，请等待完成",
+        ));
+    };
     let config = state.app.config_ref().read().clone();
     let jm_client = state.app.jm_client_ref().clone();
-    let download_manager = state.app.download_manager_ref();
 
     let _ = DownloadAllFavoritesEvent::GetFavoritesStart.emit(&state.app);
     let first_page = jm_client
@@ -475,64 +484,89 @@ pub async fn download_all_favorites(State(state): State<ServerState>) -> ApiResu
 
     let total = favorite_comics.len() as i64;
     let interval = config.download_all_favorites_interval_sec;
-    for (index, favorite_comic) in favorite_comics.into_iter().enumerate() {
-        let comic_id = match favorite_comic.id.parse::<i64>() {
-            Ok(id) => id,
-            Err(err) => {
-                tracing::error!(message = %err, "收藏夹中的漫画 ID 解析失败，已跳过");
-                sleep(Duration::from_secs(interval)).await;
-                continue;
-            }
-        };
-        let comic = match utils::get_comic(state.app.clone(), comic_id).await {
-            Ok(comic) => comic,
-            Err(err) => {
-                tracing::error!(error = ?err, comic_id, "获取收藏夹漫画失败，已跳过");
-                sleep(Duration::from_secs(interval)).await;
-                continue;
-            }
-        };
-        let current = (index + 1) as i64;
-        let _ = DownloadAllFavoritesEvent::GetComicsProgress { current, total }.emit(&state.app);
-        let chapter_ids: Vec<i64> = comic
-            .chapter_infos
-            .iter()
-            .filter(|chapter| chapter.is_downloaded != Some(true))
-            .map(|chapter| chapter.chapter_id)
-            .collect();
-        if chapter_ids.is_empty() {
-            sleep(Duration::from_secs(interval)).await;
-            continue;
-        }
-        let comic_id = comic.id;
-        let comic_title = comic.name.clone();
-        let chapter_count = chapter_ids.len() as i64;
-        let _ = DownloadAllFavoritesEvent::StartCreateDownloadTasks {
-            comic_id,
-            comic_title,
-            current: 0,
-            total: chapter_count,
-        }
-        .emit(&state.app);
-        if let Err(err) = download_manager.create_download_tasks(comic, &chapter_ids) {
-            tracing::error!(error = ?err, comic_id, "收藏夹漫画创建任务失败，已跳过");
-            let _ = DownloadAllFavoritesEvent::EndCreateDownloadTasks { comic_id }.emit(&state.app);
-            sleep(Duration::from_secs(interval)).await;
-            continue;
-        }
-        for current in 1..=chapter_count {
-            let _ = DownloadAllFavoritesEvent::CreatingDownloadTask { comic_id, current }
+    // 逐本漫画创建任务是长耗时操作（每本之间还要按配置休息），放到后台执行，
+    // 否则反向代理会在 60 秒后把 HTTP 请求切断，而服务端其实还在继续跑。
+    tokio::spawn(
+        async move {
+            let _guard = guard;
+            for (index, favorite_comic) in favorite_comics.into_iter().enumerate() {
+                let comic_id = match favorite_comic.id.parse::<i64>() {
+                    Ok(id) => id,
+                    Err(err) => {
+                        tracing::error!(message = %err, "收藏夹中的漫画 ID 解析失败，已跳过");
+                        sleep(Duration::from_secs(interval)).await;
+                        continue;
+                    }
+                };
+                let comic = match utils::get_comic(state.app.clone(), comic_id).await {
+                    Ok(comic) => comic,
+                    Err(err) => {
+                        tracing::error!(error = ?err, comic_id, "获取收藏夹漫画失败，已跳过");
+                        sleep(Duration::from_secs(interval)).await;
+                        continue;
+                    }
+                };
+                let current = (index + 1) as i64;
+                let _ = DownloadAllFavoritesEvent::GetComicsProgress { current, total }
+                    .emit(&state.app);
+                let chapter_ids: Vec<i64> = comic
+                    .chapter_infos
+                    .iter()
+                    .filter(|chapter| chapter.is_downloaded != Some(true))
+                    .map(|chapter| chapter.chapter_id)
+                    .collect();
+                if chapter_ids.is_empty() {
+                    sleep(Duration::from_secs(interval)).await;
+                    continue;
+                }
+                let comic_id = comic.id;
+                let comic_title = comic.name.clone();
+                let chapter_count = chapter_ids.len() as i64;
+                let _ = DownloadAllFavoritesEvent::StartCreateDownloadTasks {
+                    comic_id,
+                    comic_title,
+                    current: 0,
+                    total: chapter_count,
+                }
                 .emit(&state.app);
+                if let Err(err) = state
+                    .app
+                    .download_manager_ref()
+                    .create_download_tasks(comic, &chapter_ids)
+                {
+                    tracing::error!(error = ?err, comic_id, "收藏夹漫画创建任务失败，已跳过");
+                    let _ = DownloadAllFavoritesEvent::EndCreateDownloadTasks { comic_id }
+                        .emit(&state.app);
+                    sleep(Duration::from_secs(interval)).await;
+                    continue;
+                }
+                for current in 1..=chapter_count {
+                    let _ = DownloadAllFavoritesEvent::CreatingDownloadTask { comic_id, current }
+                        .emit(&state.app);
+                }
+                let _ =
+                    DownloadAllFavoritesEvent::EndCreateDownloadTasks { comic_id }.emit(&state.app);
+                sleep(Duration::from_secs(interval)).await;
+            }
+            let _ = DownloadAllFavoritesEvent::GetComicsEnd.emit(&state.app);
         }
-        let _ = DownloadAllFavoritesEvent::EndCreateDownloadTasks { comic_id }.emit(&state.app);
-        sleep(Duration::from_secs(interval)).await;
-    }
-    let _ = DownloadAllFavoritesEvent::GetComicsEnd.emit(&state.app);
+        .in_current_span(),
+    );
     Ok(StatusCode::NO_CONTENT)
 }
 
 #[instrument(level = "error", skip_all)]
 pub async fn update_downloaded_comics(State(state): State<ServerState>) -> ApiResult<StatusCode> {
+    let Some(guard) = state
+        .background
+        .try_acquire(crate::state::JobKind::UpdateDownloadedComics)
+    else {
+        return Err(AppError::new(
+            StatusCode::CONFLICT,
+            "job_running",
+            "更新库存任务正在运行，请等待完成",
+        ));
+    };
     let config = state.app.config_ref().read().clone();
     let app = state.app.clone();
     let downloaded = tokio::task::spawn_blocking(move || get_downloaded_comics_inner(&app))
@@ -542,65 +576,76 @@ pub async fn update_downloaded_comics(State(state): State<ServerState>) -> ApiRe
     let interval = config.update_downloaded_comics_interval_sec;
     let _ = UpdateDownloadedComicsEvent::GetComicStart { total }.emit(&state.app);
 
-    for (index, downloaded_comic) in downloaded.into_iter().enumerate() {
-        let comic_title = downloaded_comic.name.clone();
-        let comic_id = downloaded_comic.id;
-        let current = (index + 1) as i64;
-        let _ = UpdateDownloadedComicsEvent::GetComicProgress { current, total }.emit(&state.app);
-        let comic = match utils::get_comic(state.app.clone(), comic_id).await {
-            Ok(comic) => comic,
-            Err(err) => {
-                tracing::error!(error = ?err, comic_id, "更新库存时获取漫画失败，已跳过");
-                sleep(Duration::from_secs(interval)).await;
-                continue;
-            }
-        };
-        if !comic
-            .chapter_infos
-            .iter()
-            .any(|chapter| chapter.is_downloaded == Some(true))
-        {
-            sleep(Duration::from_secs(interval)).await;
-            continue;
-        }
-        let chapter_ids: Vec<i64> = comic
-            .chapter_infos
-            .iter()
-            .filter(|chapter| chapter.is_downloaded != Some(true))
-            .map(|chapter| chapter.chapter_id)
-            .collect();
-        if chapter_ids.is_empty() {
-            sleep(Duration::from_secs(interval)).await;
-            continue;
-        }
-        let comic_id = comic.id;
-        let chapter_count = chapter_ids.len() as i64;
-        let _ = UpdateDownloadedComicsEvent::CreateDownloadTasksStart {
-            comic_id,
-            comic_title,
-            current: 0,
-            total: chapter_count,
-        }
-        .emit(&state.app);
-        if let Err(err) = state
-            .app
-            .download_manager_ref()
-            .create_download_tasks(comic, &chapter_ids)
-        {
-            tracing::error!(error = ?err, comic_id, "更新库存时创建任务失败，已跳过");
-            let _ =
-                UpdateDownloadedComicsEvent::CreateDownloadTasksEnd { comic_id }.emit(&state.app);
-            sleep(Duration::from_secs(interval)).await;
-            continue;
-        }
-        for current in 1..=chapter_count {
-            let _ = UpdateDownloadedComicsEvent::CreateDownloadTaskProgress { comic_id, current }
+    tokio::spawn(
+        async move {
+            let _guard = guard;
+            for (index, downloaded_comic) in downloaded.into_iter().enumerate() {
+                let comic_title = downloaded_comic.name.clone();
+                let comic_id = downloaded_comic.id;
+                let current = (index + 1) as i64;
+                let _ = UpdateDownloadedComicsEvent::GetComicProgress { current, total }
+                    .emit(&state.app);
+                let comic = match utils::get_comic(state.app.clone(), comic_id).await {
+                    Ok(comic) => comic,
+                    Err(err) => {
+                        tracing::error!(error = ?err, comic_id, "更新库存时获取漫画失败，已跳过");
+                        sleep(Duration::from_secs(interval)).await;
+                        continue;
+                    }
+                };
+                if !comic
+                    .chapter_infos
+                    .iter()
+                    .any(|chapter| chapter.is_downloaded == Some(true))
+                {
+                    sleep(Duration::from_secs(interval)).await;
+                    continue;
+                }
+                let chapter_ids: Vec<i64> = comic
+                    .chapter_infos
+                    .iter()
+                    .filter(|chapter| chapter.is_downloaded != Some(true))
+                    .map(|chapter| chapter.chapter_id)
+                    .collect();
+                if chapter_ids.is_empty() {
+                    sleep(Duration::from_secs(interval)).await;
+                    continue;
+                }
+                let comic_id = comic.id;
+                let chapter_count = chapter_ids.len() as i64;
+                let _ = UpdateDownloadedComicsEvent::CreateDownloadTasksStart {
+                    comic_id,
+                    comic_title,
+                    current: 0,
+                    total: chapter_count,
+                }
                 .emit(&state.app);
+                if let Err(err) = state
+                    .app
+                    .download_manager_ref()
+                    .create_download_tasks(comic, &chapter_ids)
+                {
+                    tracing::error!(error = ?err, comic_id, "更新库存时创建任务失败，已跳过");
+                    let _ = UpdateDownloadedComicsEvent::CreateDownloadTasksEnd { comic_id }
+                        .emit(&state.app);
+                    sleep(Duration::from_secs(interval)).await;
+                    continue;
+                }
+                for current in 1..=chapter_count {
+                    let _ = UpdateDownloadedComicsEvent::CreateDownloadTaskProgress {
+                        comic_id,
+                        current,
+                    }
+                    .emit(&state.app);
+                }
+                let _ = UpdateDownloadedComicsEvent::CreateDownloadTasksEnd { comic_id }
+                    .emit(&state.app);
+                sleep(Duration::from_secs(interval)).await;
+            }
+            let _ = UpdateDownloadedComicsEvent::GetComicEnd.emit(&state.app);
         }
-        let _ = UpdateDownloadedComicsEvent::CreateDownloadTasksEnd { comic_id }.emit(&state.app);
-        sleep(Duration::from_secs(interval)).await;
-    }
-    let _ = UpdateDownloadedComicsEvent::GetComicEnd.emit(&state.app);
+        .in_current_span(),
+    );
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -762,10 +807,16 @@ pub async fn download_export(
         .await
         .map_err(AppError::internal)??;
 
-    // 临时 ZIP 保留一小时，正常下载足够完成；异常中断时由维护任务兜底清理。
+    // 临时 ZIP 按配置保留，正常下载足够完成；异常中断时由维护任务兜底清理。
+    let zip_ttl_minutes = state
+        .app
+        .config_ref()
+        .read()
+        .download_temp_zip_ttl_minutes
+        .max(1);
     let cleanup_path = zip_path.clone();
     tokio::spawn(async move {
-        sleep(Duration::from_secs(3600)).await;
+        sleep(Duration::from_secs(zip_ttl_minutes * 60)).await;
         let _ = tokio::fs::remove_file(cleanup_path).await;
     });
 
@@ -794,6 +845,8 @@ async fn stream_path(path: &Path, filename: &str, content_type: &str) -> ApiResu
     let file = tokio::fs::File::open(path)
         .await
         .map_err(|err| AppError::not_found(format!("打开导出文件失败: {err}")))?;
+    // 带上长度，浏览器和下载工具才能显示进度、判断是否下载完整。
+    let file_len = file.metadata().await.map(|metadata| metadata.len()).ok();
     let stream = ReaderStream::new(file);
     let encoded =
         percent_encoding::utf8_percent_encode(filename, percent_encoding::NON_ALPHANUMERIC);
@@ -808,6 +861,11 @@ async fn stream_path(path: &Path, filename: &str, content_type: &str) -> ApiResu
         header::CONTENT_DISPOSITION,
         HeaderValue::from_str(&disposition).map_err(AppError::internal)?,
     );
+    if let Some(len) = file_len {
+        response
+            .headers_mut()
+            .insert(header::CONTENT_LENGTH, HeaderValue::from(len));
+    }
     Ok(response)
 }
 
@@ -867,83 +925,110 @@ async fn run_export(
     let app = state.app.clone();
     let comic_title = comic.name.clone();
     let export_format = format.to_string();
-    let result = tokio::task::spawn_blocking(move || match (export_format.as_str(), chapter_ids) {
-        ("cbz", None) => export::cbz(&app, &comic),
-        ("pdf", None) => export::pdf(&app, &comic),
-        ("cbz", Some(ids)) => export::cbz_chapters(&app, &comic, ids),
-        ("pdf", Some(ids)) => export::pdf_chapters(&app, &comic, ids),
-        _ => Err(eyre!("不支持的导出格式")),
-    })
-    .await
-    .map_err(AppError::internal)?;
+    let db = state.db.clone();
+    let username = user.username.clone();
 
-    match result {
-        Ok(()) => {
-            let _ = state.db.record_export_end(&export_id, "Completed", None);
-            let _ = state.db.record_audit(
-                "export_completed",
-                &user.username,
-                &format!("{format_owned}: {comic_title}"),
-            );
-            Ok(StatusCode::NO_CONTENT)
+    // 导出大漫画可能持续几分钟。HTTP 请求只负责登记任务并立即返回，
+    // 进度通过 SSE 推送，结果写入导出记录和审计日志。
+    tokio::spawn(async move {
+        let result =
+            tokio::task::spawn_blocking(move || match (export_format.as_str(), chapter_ids) {
+                ("cbz", None) => export::cbz(&app, &comic),
+                ("pdf", None) => export::pdf(&app, &comic),
+                ("cbz", Some(ids)) => export::cbz_chapters(&app, &comic, ids),
+                ("pdf", Some(ids)) => export::pdf_chapters(&app, &comic, ids),
+                _ => Err(eyre!("不支持的导出格式")),
+            })
+            .await;
+
+        match result {
+            Ok(Ok(())) => {
+                let _ = db.record_export_end(&export_id, "Completed", None);
+                let _ = db.record_audit(
+                    "export_completed",
+                    &username,
+                    &format!("{format_owned}: {comic_title}"),
+                );
+            }
+            Ok(Err(err)) => {
+                let _ = db.record_export_end(&export_id, "Failed", None);
+                let _ = db.record_audit(
+                    "export_failed",
+                    &username,
+                    &format!("{format_owned}: {comic_title}: {err:?}"),
+                );
+                tracing::error!(error = ?err, comic_title, "导出失败");
+            }
+            Err(err) => {
+                let _ = db.record_export_end(&export_id, "Failed", None);
+                let _ = db.record_audit(
+                    "export_failed",
+                    &username,
+                    &format!("{format_owned}: {comic_title}: 导出任务异常: {err}"),
+                );
+                tracing::error!(error = ?err, comic_title, "导出任务异常");
+            }
         }
-        Err(err) => {
-            let _ = state.db.record_export_end(&export_id, "Failed", None);
-            let _ = state.db.record_audit(
-                "export_failed",
-                &user.username,
-                &format!("{format_owned}: {comic_title}: {err:?}"),
-            );
-            Err(AppError::from_eyre("导出失败", err))
-        }
-    }
+    });
+
+    Ok(StatusCode::NO_CONTENT)
 }
 
 pub async fn get_logs_dir_size(State(state): State<ServerState>) -> ApiResult<Json<u64>> {
-    let dir = &state.paths.logs_dir;
-    let size = std::fs::read_dir(dir)
-        .map_err(AppError::internal)?
-        .filter_map(Result::ok)
-        .filter_map(|entry| entry.metadata().ok())
-        .filter(|metadata| metadata.is_file())
-        .map(|metadata| metadata.len())
-        .sum();
+    let dir = state.paths.logs_dir.clone();
+    // 目录扫描是阻塞 IO，放到阻塞线程池，避免日志很多时卡住异步运行时。
+    let size = tokio::task::spawn_blocking(move || {
+        std::fs::read_dir(&dir)
+            .map(|entries| {
+                entries
+                    .filter_map(Result::ok)
+                    .filter_map(|entry| entry.metadata().ok())
+                    .filter(|metadata| metadata.is_file())
+                    .map(|metadata| metadata.len())
+                    .sum()
+            })
+            .map_err(AppError::internal)
+    })
+    .await
+    .map_err(AppError::internal)??;
     Ok(Json(size))
 }
 
 pub async fn list_log_files(State(state): State<ServerState>) -> ApiResult<Json<Vec<LogFileInfo>>> {
-    let dir = &state.paths.logs_dir;
-    let mut files = std::fs::read_dir(dir)
-        .map_err(AppError::internal)?
-        .filter_map(Result::ok)
-        .filter_map(|entry| {
-            let metadata = entry.metadata().ok()?;
-            if !metadata.is_file() {
-                return None;
-            }
-            Some(LogFileInfo {
-                name: entry.file_name().to_string_lossy().to_string(),
-                path: entry.path().to_string_lossy().to_string(),
-                size: metadata.len(),
-                modified_at: metadata
-                    .modified()
-                    .ok()
-                    .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
-                    .map(|duration| duration.as_secs() as i64)
-                    .unwrap_or(0),
+    let dir = state.paths.logs_dir.clone();
+    let files = tokio::task::spawn_blocking(move || {
+        let mut files = std::fs::read_dir(&dir)
+            .map_err(AppError::internal)?
+            .filter_map(Result::ok)
+            .filter_map(|entry| {
+                let metadata = entry.metadata().ok()?;
+                if !metadata.is_file() {
+                    return None;
+                }
+                Some(LogFileInfo {
+                    name: entry.file_name().to_string_lossy().to_string(),
+                    path: entry.path().to_string_lossy().to_string(),
+                    size: metadata.len(),
+                    modified_at: metadata
+                        .modified()
+                        .ok()
+                        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+                        .map(|duration| duration.as_secs() as i64)
+                        .unwrap_or(0),
+                })
             })
-        })
-        .collect::<Vec<_>>();
-    files.sort_by_key(|file| std::cmp::Reverse(file.modified_at));
+            .collect::<Vec<_>>();
+        files.sort_by_key(|file| std::cmp::Reverse(file.modified_at));
+        Ok::<_, AppError>(files)
+    })
+    .await
+    .map_err(AppError::internal)??;
     Ok(Json(files))
 }
 
-pub async fn read_log_file(
-    State(state): State<ServerState>,
-    Query(params): Query<LogParams>,
-) -> ApiResult<Json<Vec<LogMetadata>>> {
-    let requested = PathBuf::from(&params.path);
-    let canonical = requested
+/// 校验日志路径，只允许日志目录内的普通文件。
+fn resolve_log_path(state: &ServerState, requested: &str) -> ApiResult<PathBuf> {
+    let canonical = PathBuf::from(requested)
         .canonicalize()
         .map_err(|_| AppError::not_found("日志文件不存在"))?;
     let logs_dir = state
@@ -954,27 +1039,69 @@ pub async fn read_log_file(
     if !canonical.starts_with(&logs_dir) {
         return Err(AppError::bad_request("只能读取日志目录内的文件"));
     }
+    if !canonical.is_file() {
+        return Err(AppError::not_found("日志文件不存在"));
+    }
+    Ok(canonical)
+}
+
+pub async fn read_log_file(
+    State(state): State<ServerState>,
+    Query(params): Query<LogParams>,
+) -> ApiResult<Json<Vec<LogMetadata>>> {
+    let canonical = resolve_log_path(&state, &params.path)?;
     // 单个日志文件限制 32MB，避免浏览器一次拉取过大的文件导致内存暴涨。
     let metadata = std::fs::metadata(&canonical).map_err(AppError::internal)?;
     if metadata.len() > 32 * 1024 * 1024 {
         return Err(AppError::bad_request(
-            "日志文件超过 32MB，请先清理或下载后查看",
+            "日志文件超过 32MB，请下载后查看或先清理",
         ));
     }
-    let file = std::fs::File::open(&canonical).map_err(AppError::internal)?;
-    let reader = BufReader::new(file);
-    let mut logs = Vec::new();
-    for (index, line) in reader.lines().enumerate() {
-        let line = line.map_err(AppError::internal)?;
-        if line.trim().is_empty() {
-            continue;
+    let path = canonical.clone();
+    let logs = tokio::task::spawn_blocking(move || {
+        let file = std::fs::File::open(&path).map_err(AppError::internal)?;
+        let reader = BufReader::new(file);
+        let mut logs = Vec::new();
+        for (index, line) in reader.lines().enumerate() {
+            let line = line.map_err(AppError::internal)?;
+            if line.trim().is_empty() {
+                continue;
+            }
+            match serde_json::from_str::<LogMetadata>(&line) {
+                Ok(log) => logs.push(log),
+                Err(err) => {
+                    tracing::warn!(line = index + 1, error = %err, "日志行解析失败，已跳过");
+                }
+            }
         }
-        match serde_json::from_str::<LogMetadata>(&line) {
-            Ok(log) => logs.push(log),
-            Err(err) => tracing::warn!(line = index + 1, error = %err, "日志行解析失败，已跳过"),
-        }
-    }
+        Ok::<_, AppError>(logs)
+    })
+    .await
+    .map_err(AppError::internal)??;
     Ok(Json(logs))
+}
+
+/// 原始日志文件下载。页面里的“打开日志文件”为了解析 JSON 限制 32MB，
+/// 超过限制或想离线排查时直接下载原文件。
+pub async fn download_log_file(
+    State(state): State<ServerState>,
+    Extension(user): Extension<CurrentUser>,
+    Query(params): Query<LogParams>,
+) -> ApiResult<Response> {
+    let canonical = resolve_log_path(&state, &params.path)?;
+    let filename = canonical.file_name().map_or_else(
+        || "jmcomic.log".to_string(),
+        |name| name.to_string_lossy().to_string(),
+    );
+    state
+        .db
+        .record_audit(
+            "log_download",
+            &user.username,
+            &canonical.display().to_string(),
+        )
+        .ok();
+    stream_path(&canonical, &filename, "text/plain; charset=utf-8").await
 }
 
 pub async fn get_synced_comic(

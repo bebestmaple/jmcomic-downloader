@@ -31,6 +31,7 @@ impl ConfigService {
             config.password = self.cipher.decrypt(&config.password)?;
         }
         config.apply_paths(&self.paths);
+        config.normalize();
         Ok(config)
     }
 
@@ -43,6 +44,7 @@ impl ConfigService {
 
     pub fn save(&self, mut config: Config) -> eyre::Result<Config> {
         config.apply_paths(&self.paths);
+        config.normalize();
         let existing = self.load()?;
         // 前端拿不到原密码，留空表示“保持原密码”；只有填写新密码才覆盖。
         if config.password.is_empty() {

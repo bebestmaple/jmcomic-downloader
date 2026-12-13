@@ -133,13 +133,24 @@ impl DownloadImgTask {
 
         tracing::trace!("开始下载图片");
 
-        let (img_data, format) = match self.app.get_jm_client().get_img_data_and_format(url).await {
-            Ok(data) => data,
-            Err(err) => {
-                let err_title = "下载图片失败";
-                let message = err.to_message();
-                tracing::error!(err_title, message);
-                return;
+        // 网络抖动、JM 临时限流都可能导致单张图片失败。整章因为一张图直接失败代价太大，
+        // 这里做两次短退避重试；暂停时该 future 不会被轮询，退避也会随任务一起暂停。
+        const MAX_RETRIES: u32 = 2;
+        let mut attempt = 0_u32;
+        let (img_data, format) = loop {
+            match self.app.get_jm_client().get_img_data_and_format(url).await {
+                Ok(data) => break data,
+                Err(err) => {
+                    if attempt >= MAX_RETRIES {
+                        let err_title = "下载图片失败";
+                        let message = err.to_message();
+                        tracing::error!(err_title, message);
+                        return;
+                    }
+                    attempt += 1;
+                    tracing::warn!(attempt, error = ?err, "下载图片失败，准备重试");
+                    sleep(Duration::from_secs(u64::from(attempt))).await;
+                }
             }
         };
         let img_data_len = img_data.len() as u64;

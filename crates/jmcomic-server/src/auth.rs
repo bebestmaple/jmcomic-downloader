@@ -240,19 +240,30 @@ pub async fn login_handler(
     State(state): State<ServerState>,
     Json(payload): Json<LoginRequest>,
 ) -> Result<Response, AppError> {
-    let result = state
-        .auth
-        .login(payload.username.trim(), &payload.password)?;
-    let body = Json(result.user);
-    let mut response = body.into_response();
-    response.headers_mut().insert(
-        header::SET_COOKIE,
-        result
-            .cookie
-            .parse()
-            .map_err(|_| AppError::internal(eyre!("构造 Cookie 失败")))?,
-    );
-    Ok(response)
+    let username = payload.username.trim();
+    match state.auth.login(username, &payload.password) {
+        Ok(result) => {
+            let body = Json(result.user);
+            let mut response = body.into_response();
+            response.headers_mut().insert(
+                header::SET_COOKIE,
+                result
+                    .cookie
+                    .parse()
+                    .map_err(|_| AppError::internal(eyre!("构造 Cookie 失败")))?,
+            );
+            Ok(response)
+        }
+        Err(err) if err.status == StatusCode::UNAUTHORIZED => {
+            // 失败也写入审计，方便在内网排查异常登录；同时延迟返回，增加在线爆破成本。
+            let _ = state
+                .db
+                .record_audit("login_failed", username, "管理员登录失败");
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+            Err(err)
+        }
+        Err(err) => Err(err),
+    }
 }
 
 pub async fn logout_handler(

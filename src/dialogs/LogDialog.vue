@@ -287,6 +287,15 @@ function exitFileMode() {
   fileLogRecords.value = []
 }
 
+// 页面解析日志时限制 32MB，超过限制的文件直接下载原文件排查
+function downloadLogFile() {
+  if (selectedLogPath.value === null) {
+    return
+  }
+  const url = `/api/v1/logs/download?path=${encodeURIComponent(selectedLogPath.value)}`
+  window.open(url, '_blank')
+}
+
 function jumpToTop() {
   vListRef.value?.scrollTo(0)
 }
@@ -470,6 +479,7 @@ const LogRecordComponent = defineComponent({
           style="width: 260px"
           class="mr-2" />
         <n-button type="primary" @click="openLogFile">打开日志文件</n-button>
+        <n-button class="ml-2" type="primary" secondary @click="downloadLogFile">下载日志文件</n-button>
       </div>
 
       <div class="relative h-[calc(100vh-250px)]!">
