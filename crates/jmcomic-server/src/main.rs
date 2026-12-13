@@ -10,8 +10,9 @@ use std::{fs::OpenOptions, sync::Arc};
 
 use axum::{
     extract::{DefaultBodyLimit, State},
-    http::{header, HeaderValue},
+    http::{header, HeaderName, HeaderValue},
     middleware,
+    response::Response,
     routing::{delete, get, post},
     Router,
 };
@@ -202,6 +203,7 @@ fn build_router(state: ServerState) -> Router {
         .merge(protected)
         .layer(DefaultBodyLimit::max(32 * 1024 * 1024))
         .layer(TraceLayer::new_for_http())
+        .layer(middleware::from_fn(security_headers))
         .fallback(spa_or_api_not_found)
         .with_state(state)
 }
@@ -210,6 +212,37 @@ fn build_router(state: ServerState) -> Router {
 ///
 /// 如果直接用 `fallback_service(ServeDir)`，访问不存在的接口会拿到 200 的
 /// `index.html`，前端会把 HTML 当成 JSON 解析，错误信息完全失真。
+/// 给所有响应补上基础安全头；接口响应禁止缓存，避免代理或浏览器保存账号、任务等敏感数据。
+fn apply_security_headers<B>(response: &mut axum::response::Response<B>, is_api: bool) {
+    let headers = response.headers_mut();
+    headers.insert(
+        HeaderName::from_static("x-content-type-options"),
+        HeaderValue::from_static("nosniff"),
+    );
+    headers.insert(
+        HeaderName::from_static("x-frame-options"),
+        HeaderValue::from_static("DENY"),
+    );
+    headers.insert(
+        HeaderName::from_static("referrer-policy"),
+        HeaderValue::from_static("same-origin"),
+    );
+    headers.insert(
+        HeaderName::from_static("permissions-policy"),
+        HeaderValue::from_static("geolocation=(), microphone=(), camera=()"),
+    );
+    if is_api {
+        headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    }
+}
+
+async fn security_headers(request: axum::extract::Request, next: middleware::Next) -> Response {
+    let is_api = request.uri().path().starts_with("/api/");
+    let mut response = next.run(request).await;
+    apply_security_headers(&mut response, is_api);
+    response
+}
+
 async fn spa_or_api_not_found(
     State(state): State<ServerState>,
     request: axum::extract::Request,
@@ -218,7 +251,9 @@ async fn spa_or_api_not_found(
 
     let path = request.uri().path().to_string();
     if path == "/api" || path.starts_with("/api/") {
-        return crate::error::AppError::not_found("接口不存在").into_response();
+        let mut response = crate::error::AppError::not_found("接口不存在").into_response();
+        apply_security_headers(&mut response, true);
+        return response;
     }
 
     // 带哈希的静态资源可以长期缓存；入口 HTML 必须每次校验，否则升级后可能加载到已删除的旧资源。
@@ -251,6 +286,7 @@ async fn spa_or_api_not_found(
                     HeaderValue::from_static("public, max-age=31536000, immutable"),
                 );
             }
+            apply_security_headers(&mut response, false);
             response.map(axum::body::Body::new)
         }
         Err(_) => crate::error::AppError::internal("读取前端静态文件失败").into_response(),
