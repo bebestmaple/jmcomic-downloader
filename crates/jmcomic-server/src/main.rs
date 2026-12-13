@@ -87,6 +87,7 @@ async fn main() -> eyre::Result<()> {
     let _ = db.prune_audit_events(30);
 
     maintenance::spawn_maintenance(state.clone());
+    spawn_jm_auto_login(app.clone());
 
     let router = build_router(state);
     let addr = std::env::var("SERVER_ADDR").unwrap_or_else(|_| "0.0.0.0:8080".to_string());
@@ -253,6 +254,24 @@ async fn spa_or_api_not_found(
         }
         Err(_) => crate::error::AppError::internal("读取前端静态文件失败").into_response(),
     }
+}
+
+/// JM 的登录 Cookie 只保存在内存的 Cookie Jar 中。服务重启后用配置里的账号密码自动恢复登录，
+/// 避免每次重启都要手动在设置里重新登录。失败只记录日志，不影响 Web 服务启动。
+fn spawn_jm_auto_login(app: AppHandle) {
+    tokio::spawn(async move {
+        let (username, password) = {
+            let config = app.config_ref().read();
+            (config.username.clone(), config.password.clone())
+        };
+        if username.trim().is_empty() || password.is_empty() {
+            return;
+        }
+        match app.jm_client_ref().login(&username, &password).await {
+            Ok(profile) => info!(username = %profile.username, "JM 自动登录成功"),
+            Err(err) => warn!(error = ?err, "JM 自动登录失败，请在设置中重新登录 JM"),
+        }
+    });
 }
 
 async fn health(State(state): State<ServerState>) -> axum::Json<routes::HealthResponse> {

@@ -1,8 +1,12 @@
 use std::{
+    io::{Read, Write},
     path::Path,
     sync::{Arc, Mutex},
     time::Duration,
 };
+
+use base64::{engine::general_purpose::STANDARD as BASE64_STANDARD, Engine};
+use flate2::{read::GzDecoder, write::GzEncoder, Compression};
 
 use chrono::Utc;
 use eyre::{eyre, WrapErr};
@@ -16,6 +20,10 @@ use jmcomic_core::{
 use rusqlite::{params, Connection, OptionalExtension};
 
 const CURRENT_SCHEMA_VERSION: i64 = 1;
+
+/// 下载任务快照里的漫画 JSON 通常包含整本章节列表，单个任务可能有几百 KB。
+/// 一个几百章的漫画会为每个章节各存一份完整列表，压缩后可以显著减少写入量和库体积。
+const TASK_JSON_GZIP_PREFIX: &str = "gz:";
 
 #[derive(Clone)]
 pub struct Database {
@@ -35,6 +43,34 @@ pub struct SessionRow {
     pub username: String,
     pub expires_at: i64,
     pub last_seen_at: i64,
+}
+
+fn encode_task_json(value: &str) -> eyre::Result<String> {
+    let mut encoder = GzEncoder::new(Vec::new(), Compression::new(3));
+    encoder
+        .write_all(value.as_bytes())
+        .wrap_err("压缩任务快照失败")?;
+    let compressed = encoder.finish().wrap_err("压缩任务快照失败")?;
+    Ok(format!(
+        "{TASK_JSON_GZIP_PREFIX}{}",
+        BASE64_STANDARD.encode(compressed)
+    ))
+}
+
+fn decode_task_json(value: &str) -> eyre::Result<String> {
+    let Some(encoded) = value.strip_prefix(TASK_JSON_GZIP_PREFIX) else {
+        // 兼容升级前直接存 JSON 文本的任务记录。
+        return Ok(value.to_string());
+    };
+    let compressed = BASE64_STANDARD
+        .decode(encoded)
+        .wrap_err("解码任务快照失败")?;
+    let mut decoder = GzDecoder::new(compressed.as_slice());
+    let mut json = String::new();
+    decoder
+        .read_to_string(&mut json)
+        .wrap_err("解压任务快照失败")?;
+    Ok(json)
 }
 
 impl Database {
@@ -358,8 +394,8 @@ impl Database {
 impl TaskStore for Database {
     fn upsert_task(&self, record: &TaskRecord) -> eyre::Result<()> {
         let conn = self.lock()?;
-        let comic_json = serde_json::to_string(&record.comic)?;
-        let chapter_json = serde_json::to_string(&record.chapter_info)?;
+        let comic_json = encode_task_json(&serde_json::to_string(&record.comic)?)?;
+        let chapter_json = encode_task_json(&serde_json::to_string(&record.chapter_info)?)?;
         let state = serde_json::to_string(&record.state)?;
         conn.execute(
             "INSERT INTO download_tasks
@@ -468,6 +504,13 @@ impl TaskStore for Database {
                 created_at,
                 updated_at,
             ) = row?;
+            let (Ok(comic_json), Ok(chapter_json)) = (
+                decode_task_json(&comic_json),
+                decode_task_json(&chapter_json),
+            ) else {
+                tracing::warn!(chapter_id, "下载任务快照解压失败，已跳过");
+                continue;
+            };
             let (Ok(comic), Ok(chapter_info), Ok(state)) = (
                 serde_json::from_str::<Comic>(&comic_json),
                 serde_json::from_str::<ChapterInfo>(&chapter_json),
@@ -602,4 +645,19 @@ fn backup_database(path: &Path) -> eyre::Result<()> {
 
 pub fn now_unix() -> i64 {
     Utc::now().timestamp()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{decode_task_json, encode_task_json};
+
+    #[test]
+    fn task_json_roundtrip_and_legacy_passthrough() {
+        let json = r#"{"name":"测试漫画","chapters":[1,2,3]}"#;
+        let encoded = encode_task_json(json).unwrap();
+        assert!(encoded.starts_with("gz:"));
+        assert_eq!(decode_task_json(&encoded).unwrap(), json);
+        // 升级前保存的明文记录必须仍然可以读取。
+        assert_eq!(decode_task_json(json).unwrap(), json);
+    }
 }

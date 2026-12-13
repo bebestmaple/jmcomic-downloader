@@ -681,7 +681,10 @@ pub fn create_api_client(app: &AppHandle, jar: &Arc<Jar>) -> ClientWithMiddlewar
     let builder = reqwest::ClientBuilder::new()
         .cookie_provider(jar.clone())
         // 章节解析会并发请求章节信息和模板，复用连接可以减少握手开销。
-        .pool_max_idle_per_host(8);
+        .pool_max_idle_per_host(8)
+        // 没有超时的请求会一直占着章节并发名额，代理异常或远端卡住时任务会假死。
+        .connect_timeout(Duration::from_secs(10))
+        .timeout(Duration::from_secs(60));
 
     let proxy_mode = app.get_config().read().proxy_mode.clone();
     let builder = match proxy_mode {
