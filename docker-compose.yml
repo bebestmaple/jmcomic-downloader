@@ -18,3 +18,9 @@ services:
     volumes:
       # 首次启动前确保宿主机目录对 UID 1000 可写：sudo chown -R 1000:1000 ./data
       - ./data:/data
+    # 避免 Docker 自身的 json-file 日志无限增长；应用文件日志的保留天数在设置页调整
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"

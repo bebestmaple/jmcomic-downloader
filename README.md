@@ -44,6 +44,8 @@ docker compose up -d
 
 打开 `http://服务器IP:8080`，使用管理员账号登录。
 
+`docker-compose.yml` 给容器自身的 `json-file` 日志设置了 10MB × 3 轮转，避免 Docker 日志无限增长；应用内的文件日志仍按设置页的保留天数轮转。
+
 ### 4. 数据目录
 
 | 路径 | 用途 |
