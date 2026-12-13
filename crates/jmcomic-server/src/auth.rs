@@ -198,6 +198,9 @@ impl AuthService {
         new_password: &str,
         headers: &HeaderMap,
     ) -> Result<(), AppError> {
+        if current_password.len() > 1024 || new_password.len() > 1024 {
+            return Err(AppError::bad_request("密码长度不能超过 1024 个字符"));
+        }
         let record = self
             .db
             .find_user(&user.username)
@@ -301,6 +304,10 @@ pub async fn login_handler(
     Json(payload): Json<LoginRequest>,
 ) -> Result<Response, AppError> {
     let username = payload.username.trim().to_string();
+    // 限制认证输入长度，避免超长字符串占用 Argon2 时间和审计表空间。
+    if username.len() > 128 || payload.password.len() > 1024 {
+        return Err(AppError::bad_request("用户名或密码过长"));
+    }
     let audit_username = username.clone();
     // 认证成功或失败都会在离开作用域时释放名额。
     let _permit = state.auth.try_acquire_login()?;

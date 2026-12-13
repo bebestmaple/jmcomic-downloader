@@ -247,6 +247,9 @@ pub async fn jm_login(
     State(state): State<ServerState>,
     Json(payload): Json<LoginRequest>,
 ) -> ApiResult<Json<serde_json::Value>> {
+    if payload.username.len() > 128 || payload.password.len() > 1024 {
+        return Err(AppError::bad_request("用户名或密码过长"));
+    }
     let profile = state
         .app
         .jm_client_ref()
