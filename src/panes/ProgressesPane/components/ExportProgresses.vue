@@ -1,7 +1,7 @@
 <script setup lang="tsx">
 import { commands, events } from '../../../bindings.ts'
 import { computed, defineComponent, nextTick, onMounted, onUnmounted, PropType, ref, watchEffect } from 'vue'
-import { DropdownOption, NDropdown, NIcon, NProgress } from 'naive-ui'
+import { DropdownOption, NEmpty, NDropdown, NIcon, NProgress } from 'naive-ui'
 import { PhChecks, PhCircleNotch, PhDownloadSimple, PhTrash } from '@phosphor-icons/vue'
 import { PartialSelectionOptions, SelectionArea, SelectionEvent } from '@viselect/vue'
 import { useStore } from '../../../store.ts'
@@ -279,6 +279,7 @@ function useDropdown() {
   ]
 
   async function showDropdown(e: MouseEvent) {
+    e.preventDefault()
     dropdownShowing.value = false
     await nextTick()
     dropdownShowing.value = true
@@ -310,7 +311,12 @@ const ExportProgress = defineComponent({
   setup(props) {
     const progressSelectable = computed(() => props.p.state !== 'Processing')
     const selectableClass = computed(() => {
-      return ['selectable', selectedIds.value.has(props.uuid) ? 'selected shadow-md' : 'hover:bg-gray-1']
+      return [
+        'selectable rounded-xl border border-[#eef1f5] bg-[#fbfcfd] p-3 transition-colors',
+        selectedIds.value.has(props.uuid)
+          ? 'selected border-[#7dd3fc] bg-[#e0f2fe] shadow-sm'
+          : 'hover:border-[#fed7aa] hover:bg-[#fffaf6]',
+      ]
     })
 
     function onContextMenu() {
@@ -332,10 +338,7 @@ const ExportProgress = defineComponent({
     return () => (
       <div
         data-key={props.uuid}
-        class={[
-          'flex flex-col border border-solid rounded-md border-gray-2 p-1 mb-2',
-          progressSelectable.value && selectableClass.value,
-        ]}
+        class={['mb-2 flex flex-col', progressSelectable.value && selectableClass.value]}
         onContextmenu={progressSelectable.value ? onContextMenu : undefined}>
         <div class="text-ellipsis whitespace-nowrap overflow-hidden" title={props.p.comicTitle}>
           {props.p.comicTitle}
@@ -373,13 +376,14 @@ const ExportProgress = defineComponent({
 </script>
 
 <template>
-  <div class="h-full export-progresses-selection-container px-2" @contextmenu="showDropdown">
+  <div class="export-progresses-selection-container h-full p-2" @contextmenu="showDropdown">
     <SelectionArea :options="selectionOptions" @move="updateSelectedIds" @start="unselectAll" />
-    <div class="flex flex-col">
-      <div class="flex">
-        <span class="ml-auto animate-pulse text-red">左键拖动进行框选，右键打开菜单</span>
-      </div>
+    <div v-if="progresses.size === 0" class="flex min-h-[34vh] items-center justify-center">
+      <n-empty description="本次运行还没有导出任务" />
+    </div>
 
+    <div v-else class="flex flex-col">
+      <div class="px-1 pb-2 pt-1 text-[11px] text-[#9aa4b2]">拖拽或右键批量选择，导出完成后可下载文件</div>
       <ExportProgress v-for="[uuid, p] in progresses" :key="uuid" :p="p" :uuid="uuid" />
     </div>
 
@@ -396,10 +400,10 @@ const ExportProgress = defineComponent({
 
 <style scoped>
 .export-progresses-selection-container {
-  @apply select-none overflow-auto;
+  @apply select-none;
 }
 
 .export-progresses-selection-container .selected {
-  @apply bg-[rgb(204,232,255)];
+  @apply bg-[#e0f2fe];
 }
 </style>

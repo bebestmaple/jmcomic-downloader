@@ -1,13 +1,14 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { commands, FavoriteSort } from '../bindings.ts'
-import { NButton, NPagination, NSelect, NTooltip, SelectProps, useMessage } from 'naive-ui'
+import { NButton, NEmpty, NIcon, NPagination, NSelect, NSpin, useMessage } from 'naive-ui'
+import type { SelectProps } from 'naive-ui'
 import ComicCard from '../components/ComicCard.vue'
 import { useStore } from '../store.ts'
 import DownloadAllFavoriteButton from '../components/DownloadAllFavoriteButton.vue'
+import { PhBookmarks, PhUser } from '@phosphor-icons/vue'
 
 const store = useStore()
-
 const message = useMessage()
 
 const sortOptions: SelectProps['options'] = [
@@ -16,19 +17,22 @@ const sortOptions: SelectProps['options'] = [
 ]
 
 const sortSelected = ref<FavoriteSort>('FavoriteTime')
-const pageSelected = ref<number>(1)
-const folderIdSelected = ref<number>(0)
+const pageSelected = ref(1)
+const folderIdSelected = ref(0)
+const loading = ref(false)
+const syncing = ref(false)
+let requestSequence = 0
 
 const favoritePageCount = computed(() => {
   const PAGE_SIZE = 20
   if (store.getFavoriteResult === undefined) {
     return 0
   }
-  const total = store.getFavoriteResult.total
-  return Math.ceil(total / PAGE_SIZE)
+  return Math.ceil(store.getFavoriteResult.total / PAGE_SIZE)
 })
+
 const folderOptions = computed<SelectProps['options']>(() => [
-  { label: '全部', value: 0 },
+  { label: '全部收藏', value: 0 },
   ...(store.getFavoriteResult?.folderList || []).map((folder) => ({
     label: folder.name,
     value: parseInt(folder.FID),
@@ -48,78 +52,143 @@ watch(
 )
 
 async function getFavourite(folderId: number, page: number, sort: FavoriteSort) {
-  console.log(folderId, page, sort)
+  const requestId = ++requestSequence
   folderIdSelected.value = folderId
   sortSelected.value = sort
   pageSelected.value = page
-  const result = await commands.getFavoriteFolder(folderId, page, sort)
-  if (result.status === 'error') {
-    console.error(result.error)
-    return
+  loading.value = true
+  try {
+    const result = await commands.getFavoriteFolder(folderId, page, sort)
+    if (requestId !== requestSequence) {
+      return
+    }
+    if (result.status === 'error') {
+      message.error(result.error.message || '获取收藏夹失败')
+      return
+    }
+    store.getFavoriteResult = result.data
+  } finally {
+    if (requestId === requestSequence) {
+      loading.value = false
+    }
   }
-  store.getFavoriteResult = result.data
 }
 
 async function syncFavoriteFolder() {
-  const result = await commands.syncFavoriteFolder()
-  if (result.status === 'error') {
-    console.error(result.error)
-    return
+  if (syncing.value) return
+  syncing.value = true
+  try {
+    const result = await commands.syncFavoriteFolder()
+    if (result.status === 'error') {
+      message.error(result.error.message || '同步收藏夹失败')
+      return
+    }
+    await getFavourite(0, 1, 'FavoriteTime')
+    message.success('收藏夹已同步')
+  } finally {
+    syncing.value = false
   }
-  await getFavourite(0, 1, 'FavoriteTime')
-  message.success('收藏夹已同步')
+}
+
+function requestLogin() {
+  window.dispatchEvent(new CustomEvent('jm:open-login'))
 }
 </script>
 
 <template>
-  <div class="h-full flex flex-col gap-2">
-    <div v-if="store.getFavoriteResult !== undefined" class="flex box-border px-2 pt-2">
-      <n-select
-        v-model:value="folderIdSelected"
-        :options="folderOptions"
-        :show-checkmark="false"
-        size="small"
-        @update-value="getFavourite($event, 1, sortSelected)" />
-      <n-select
-        v-model:value="sortSelected"
-        :options="sortOptions"
-        :show-checkmark="false"
-        size="small"
-        @update-value="getFavourite(folderIdSelected, 1, $event)" />
-      <download-all-favorite-button />
+  <div class="flex h-full flex-col">
+    <div
+      v-if="store.userProfile !== undefined && store.getFavoriteResult !== undefined"
+      class="shrink-0 px-4 pb-3 pt-4 lg:px-6 lg:pt-5">
+      <div class="flex flex-wrap items-center gap-2.5 rounded-2xl border border-[#e9edf2] bg-white p-3 shadow-sm">
+        <n-select
+          v-model:value="folderIdSelected"
+          class="w-[190px]"
+          :options="folderOptions"
+          :show-checkmark="false"
+          @update:value="getFavourite($event, 1, sortSelected)" />
+        <n-select
+          v-model:value="sortSelected"
+          class="w-[136px]"
+          :options="sortOptions"
+          :show-checkmark="false"
+          @update:value="getFavourite(folderIdSelected, 1, $event)" />
+        <n-button type="primary" secondary :loading="syncing" @click="syncFavoriteFolder">同步收藏夹</n-button>
+        <download-all-favorite-button />
+      </div>
     </div>
 
-    <div v-if="store.getFavoriteResult !== undefined" class="flex box-border px-2 gap-2">
-      <n-tooltip placement="top" trigger="hover">
-        <span>已弃用，请改用</span>
-        <span class="bg-gray-2/30 px-1 rounded">本地库存</span>
-        <span>中的</span>
-        <span class="bg-gray-2/30 px-1 rounded">更新库存</span>
-        <span>按钮</span>
-        <template #trigger>
-          <n-button disabled class="ml-auto" size="small">更新漫画</n-button>
-        </template>
-      </n-tooltip>
-      <n-button size="small" type="primary" secondary @click="syncFavoriteFolder">收藏不对点我</n-button>
+    <div class="min-h-0 flex-1 overflow-auto px-4 pb-4 lg:px-6">
+      <div v-if="store.userProfile === undefined" class="flex min-h-[52vh] items-center justify-center">
+        <div class="w-full max-w-md rounded-3xl border border-[#e9edf2] bg-white px-8 py-10 text-center shadow-sm">
+          <span class="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-[#fff4ec] text-[#f97316]">
+            <PhBookmarks :size="28" />
+          </span>
+          <h2 class="mt-4 text-[17px] font-700 text-[#334155]">登录后查看收藏夹</h2>
+          <p class="mt-2 text-[12px] leading-6 text-[#8a94a6]">
+            收藏夹数据来自 JM 账号，登录后即可浏览、同步和批量下载。
+          </p>
+          <n-button class="mt-5" type="primary" @click="requestLogin">
+            <template #icon>
+              <n-icon><PhUser /></n-icon>
+            </template>
+            登录 JM
+          </n-button>
+        </div>
+      </div>
+
+      <div
+        v-else-if="loading && store.getFavoriteResult === undefined"
+        class="flex min-h-[44vh] items-center justify-center">
+        <n-spin size="medium" />
+      </div>
+
+      <div v-else-if="store.getFavoriteResult === undefined" class="flex min-h-[44vh] items-center justify-center">
+        <n-empty description="收藏夹暂时无法加载">
+          <template #extra>
+            <n-button size="small" quaternary @click="getFavourite(0, 1, 'FavoriteTime')">重试</n-button>
+          </template>
+        </n-empty>
+      </div>
+
+      <div v-else-if="store.getFavoriteResult.list.length === 0" class="flex min-h-[44vh] items-center justify-center">
+        <n-empty description="这个收藏夹还是空的">
+          <template #icon>
+            <PhBookmarks :size="44" class="text-[#cbd5e1]" />
+          </template>
+        </n-empty>
+      </div>
+
+      <template v-else>
+        <div class="mb-3 flex items-center gap-2 text-[12px] text-[#8a94a6]">
+          <span>共 {{ store.getFavoriteResult.total }} 部</span>
+          <span class="text-[#cbd5e1]">·</span>
+          <span>第 {{ pageSelected }} / {{ favoritePageCount || 1 }} 页</span>
+        </div>
+        <div class="grid grid-cols-2 gap-4 sm:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5">
+          <ComicCard
+            v-for="comicInFavorite in store.getFavoriteResult.list"
+            :key="comicInFavorite.id"
+            :comic-id="comicInFavorite.id"
+            :comic-title="comicInFavorite.name"
+            :comic-author="comicInFavorite.author"
+            :comic-category="comicInFavorite.category"
+            :comic-category-sub="comicInFavorite.categorySub"
+            :comic-downloaded="comicInFavorite.isDownloaded"
+            :comic-download-dir="comicInFavorite.comicDownloadDir"
+            :comic-image="comicInFavorite.image" />
+        </div>
+      </template>
     </div>
 
-    <div v-if="store.getFavoriteResult !== undefined" class="flex flex-col gap-row-2 overflow-auto box-border px-2">
-      <ComicCard
-        v-for="comicInFavorite in store.getFavoriteResult?.list"
-        :key="comicInFavorite.id"
-        :comic-id="comicInFavorite.id"
-        :comic-title="comicInFavorite.name"
-        :comic-author="comicInFavorite.author"
-        :comic-category="comicInFavorite.category"
-        :comic-category-sub="comicInFavorite.categorySub"
-        :comic-downloaded="comicInFavorite.isDownloaded"
-        :comic-download-dir="comicInFavorite.comicDownloadDir" />
+    <div v-if="favoritePageCount > 1" class="shrink-0 border-t border-[#eef1f5] bg-white/80 px-4 py-3 backdrop-blur">
+      <n-pagination
+        class="justify-center"
+        :page-count="favoritePageCount"
+        :page="pageSelected"
+        :page-slot="7"
+        show-quick-jumper
+        @update:page="getFavourite(folderIdSelected, $event, sortSelected)" />
     </div>
-
-    <n-pagination
-      class="box-border p-2 pt-0 mt-auto"
-      :page-count="favoritePageCount"
-      :page="pageSelected"
-      @update:page="getFavourite(folderIdSelected, $event, sortSelected)" />
   </div>
 </template>

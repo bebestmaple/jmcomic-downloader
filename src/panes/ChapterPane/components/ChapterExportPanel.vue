@@ -3,13 +3,24 @@ import { PartialSelectionOptions, SelectionArea, SelectionEvent } from '@viselec
 import { computed, defineComponent, nextTick, PropType, ref, watch, watchEffect, useTemplateRef } from 'vue'
 import { ChapterInfo, commands, DownloadTaskState } from '../../../bindings.ts'
 import { useStore } from '../../../store.ts'
-import { DropdownOption, NButton, NCheckbox, NDropdown, NIcon, NPopover, NRadioButton, NRadioGroup } from 'naive-ui'
+import {
+  DropdownOption,
+  NButton,
+  NCheckbox,
+  NDropdown,
+  NIcon,
+  NPopover,
+  NRadioButton,
+  NRadioGroup,
+  useMessage,
+} from 'naive-ui'
 import { ChapterPaneMode } from '../ChapterPane.vue'
 import { PhPalette } from '@phosphor-icons/vue'
 
 type State = DownloadTaskState | 'Idle'
 
 const store = useStore()
+const message = useMessage()
 
 const props = defineProps<{
   reload: () => void
@@ -25,6 +36,7 @@ const selectionOptions: PartialSelectionOptions = {
 
 const chapterInfos = computed<ChapterInfo[]>(() => store.pickedComic?.chapterInfos ?? [])
 const checkedIds = ref<Set<number>>(new Set())
+const checkedCount = computed(() => checkedIds.value.size)
 const selectedIds = ref<Set<number>>(new Set())
 const exportingChapterIds = ref<Set<number>>(new Set())
 const selectionAreaRef = useTemplateRef('selectionAreaRef')
@@ -138,6 +150,7 @@ const dropdownOptions: DropdownOption[] = [
 ]
 
 async function showDropdown(e: MouseEvent) {
+  e.preventDefault()
   dropdownShowing.value = false
   await nextTick()
   dropdownShowing.value = true
@@ -158,11 +171,13 @@ async function exportPdf() {
   }
 
   store.progressesPaneTabName = 'export'
+  store.currentTabName = 'progress'
+  await nextTick()
   chapterIds.forEach((id) => exportingChapterIds.value.add(id))
 
   const result = await commands.exportPdfChapters(store.pickedComic, chapterIds)
   if (result.status === 'error') {
-    console.error(result.error)
+    message.error(result.error.message || '创建 PDF 导出任务失败')
     chapterIds.forEach((id) => exportingChapterIds.value.delete(id))
     return
   }
@@ -184,11 +199,13 @@ async function exportCbz() {
   }
 
   store.progressesPaneTabName = 'export'
+  store.currentTabName = 'progress'
+  await nextTick()
   chapterIds.forEach((id) => exportingChapterIds.value.add(id))
 
   const result = await commands.exportCbzChapters(store.pickedComic, chapterIds)
   if (result.status === 'error') {
-    console.error(result.error)
+    message.error(result.error.message || '创建 CBZ 导出任务失败')
     chapterIds.forEach((id) => exportingChapterIds.value.delete(id))
     return
   }
@@ -231,7 +248,7 @@ const ChapterCheckbox = defineComponent({
       <NCheckbox
         data-key={props.chapter.chapterId}
         class={[
-          'hover:bg-gray-200!',
+          'chapter-checkbox flex items-center rounded-lg border border-[#edf1f6] bg-[#fbfcfd] px-2 py-2 transition-colors',
           {
             selectable: isChapterSelectable(props.chapter),
             selected: selectedIds.value.has(props.chapter.chapterId),
@@ -258,42 +275,52 @@ const ChapterCheckbox = defineComponent({
 </script>
 
 <template>
-  <div v-if="store.pickedComic !== undefined" class="flex-1 flex flex-col overflow-auto">
-    <div class="flex items-center select-none pt-2 gap-1 px-2">
+  <div v-if="store.pickedComic !== undefined" class="flex min-h-0 flex-1 flex-col">
+    <div class="flex shrink-0 flex-wrap items-center gap-2 border-b border-[#eef1f5] px-3 py-3">
       <n-radio-group v-model:value="chapterPaneMode" size="small">
         <n-radio-button value="download">下载</n-radio-button>
         <n-radio-button value="export">导出</n-radio-button>
       </n-radio-group>
       <n-popover placement="bottom" trigger="hover" raw>
         <template #trigger>
-          <n-icon class="ml-1 cursor-help" size="22"><PhPalette /></n-icon>
+          <n-icon class="cursor-help text-[#94a3b8]" size="20"><PhPalette /></n-icon>
         </template>
-        <div class="flex flex-col gap-1 text-xs leading-5 bg-white p-2 rounded-lg">
+        <div class="flex flex-col gap-1 rounded-lg bg-white p-2 text-xs leading-5 shadow-sm">
           <div class="flex items-center gap-2">
             <span class="h-3.5 w-3.5 shrink-0 rounded border border-solid border-orange bg-orange-1" />
-            <span>仅 曾导出过PDF</span>
+            <span>仅 曾导出过 PDF</span>
           </div>
           <div class="flex items-center gap-2">
             <span class="h-3.5 w-3.5 shrink-0 rounded border border-solid border-fuchsia bg-fuchsia-1" />
-            <span>仅 曾导出过CBZ</span>
+            <span>仅 曾导出过 CBZ</span>
           </div>
           <div class="flex items-center gap-2">
             <span class="h-3.5 w-3.5 shrink-0 rounded border border-solid border-indigo bg-indigo-2" />
-            <span>曾导出过PDF+CBZ</span>
+            <span>曾导出过 PDF + CBZ</span>
           </div>
         </div>
       </n-popover>
-      <n-button class="ml-auto" size="small" @click="props.reload">刷新</n-button>
-      <n-button size="small" type="primary" @click="exportCbz">导出cbz</n-button>
-      <n-button size="small" type="primary" @click="exportPdf">导出pdf</n-button>
+
+      <span class="text-[12px] text-[#8a94a6]">
+        已选
+        <span class="font-600 text-[#334155]">{{ checkedCount }}</span>
+        章
+      </span>
+      <span class="hidden text-[11px] text-[#b0b8c4] md:inline">仅可选择已下载完成的章节</span>
+
+      <div class="ml-auto flex items-center gap-2">
+        <n-button size="small" quaternary @click="props.reload">刷新</n-button>
+        <n-button size="small" type="primary" :disabled="checkedCount === 0" @click="exportCbz">导出 CBZ</n-button>
+        <n-button size="small" type="primary" :disabled="checkedCount === 0" @click="exportPdf">导出 PDF</n-button>
+      </div>
     </div>
 
     <SelectionArea ref="selectionAreaRef" :options="selectionOptions" @move="updateSelectedIds" @start="unselectAll" />
 
     <div
-      class="chapter-export-pane-selection-container box-border p-2 overflow-auto h-full"
+      class="chapter-export-pane-selection-container min-h-0 flex-1 select-none overflow-auto p-3"
       @contextmenu="showDropdown">
-      <div class="grid grid-cols-3 gap-1.5 w-full">
+      <div class="grid w-full grid-cols-2 gap-2 md:grid-cols-3 xl:grid-cols-4">
         <ChapterCheckbox v-for="chapter in chapterInfos" :key="chapter.chapterId" :chapter="chapter" />
       </div>
     </div>
@@ -315,30 +342,34 @@ const ChapterCheckbox = defineComponent({
 }
 
 .chapter-export-pane-selection-container .pdfExported {
-  @apply bg-orange-1;
+  @apply border-orange-2 bg-orange-1;
 }
 
 .chapter-export-pane-selection-container .cbzExported {
-  @apply bg-fuchsia-1;
+  @apply border-fuchsia-2 bg-fuchsia-1;
 }
 
 .chapter-export-pane-selection-container .exportedBoth {
-  @apply bg-indigo-2;
+  @apply border-indigo-2 bg-indigo-2;
 }
 
 .chapter-export-pane-selection-container .selected {
-  @apply bg-[rgb(204,232,255)] !important;
+  @apply border-[#7dd3fc] bg-[#e0f2fe] !important;
 }
 
 .chapter-export-pane-selection-container .downloading {
-  @apply bg-[rgba(114,46,209,0.16)];
+  @apply border-[#ddd6fe] bg-[#f5f3ff];
 }
 
-:deep(.n-checkbox__label) {
-  @apply overflow-hidden whitespace-nowrap text-ellipsis;
+.chapter-export-pane-selection-container :deep(.chapter-checkbox:hover) {
+  @apply border-[#fed7aa] bg-[#fffaf6];
 }
 
-:global(.selection-area) {
-  @apply bg-[rgba(46,115,252,0.5)];
+.chapter-export-pane-selection-container :deep(.chapter-checkbox .n-checkbox__label) {
+  @apply min-w-0 overflow-hidden text-ellipsis whitespace-nowrap text-[12px] text-[#475569];
+}
+
+.chapter-export-pane-selection-container :deep(.chapter-checkbox.n-checkbox-disabled .n-checkbox__label) {
+  @apply text-[#94a3b8];
 }
 </style>

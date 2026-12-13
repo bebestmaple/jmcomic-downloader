@@ -1,10 +1,9 @@
 <script setup lang="ts">
-// This starter template is using Vue 3 <script setup> SFCs
-// Check out https://vuejs.org/api/sfc-script-setup.html#script-setup
 import { onMounted, onUnmounted, ref } from 'vue'
 import AppContent from './AppContent.vue'
 import LoginView from './LoginView.vue'
 import { commands } from './bindings.ts'
+import appIcon from './assets/icon.png'
 import {
   GlobalThemeOverrides,
   NConfigProvider,
@@ -16,28 +15,30 @@ import {
 
 const themeOverrides: GlobalThemeOverrides = {
   common: {
-    primaryColor: '#FF7A00',
-    primaryColorHover: '#FFB152',
-    primaryColorPressed: '#D96200',
-    primaryColorSuppl: '#FFB152',
-    borderRadius: '4px',
-    borderRadiusSmall: '3px',
-    heightMedium: '32px',
+    primaryColor: '#f97316',
+    primaryColorHover: '#fb923c',
+    primaryColorPressed: '#ea580c',
+    primaryColorSuppl: '#fb923c',
+    borderRadius: '8px',
+    borderRadiusSmall: '6px',
+    heightMedium: '36px',
+    fontFamily:
+      '-apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif',
   },
   Button: {
-    paddingSmall: '0 8px',
-    paddingMedium: '0 12px',
+    paddingSmall: '0 9px',
+    paddingMedium: '0 14px',
   },
   Radio: {
-    buttonColorActive: '#FF7A00',
-    buttonTextColorActive: '#FFF',
+    buttonColorActive: '#f97316',
+    buttonTextColorActive: '#fff',
   },
   Dropdown: {
-    borderRadius: '5px',
-    padding: '6px 2px',
-    optionColorHover: '#FF7A00',
-    optionTextColorHover: '#FFF',
-    optionHeightMedium: '28px',
+    borderRadius: '10px',
+    padding: '6px 4px',
+    optionColorHover: '#fff7ed',
+    optionTextColorHover: '#ea580c',
+    optionHeightMedium: '34px',
   },
 }
 
@@ -73,8 +74,12 @@ onUnmounted(() => {
     <n-modal-provider>
       <n-notification-provider placement="bottom-right" :max="3">
         <n-message-provider>
-          <div v-if="checking" class="min-h-screen flex items-center justify-center">
-            <n-spin size="large" />
+          <div v-if="checking" class="flex min-h-screen items-center justify-center bg-[#f5f6f8]">
+            <div class="flex flex-col items-center gap-4">
+              <img :src="appIcon" alt="JMComic" class="h-14 w-14 rounded-2xl shadow-lg shadow-orange-100" />
+              <n-spin size="small" />
+              <span class="text-xs text-[#94a3b8]">正在确认登录状态…</span>
+            </div>
           </div>
           <login-view v-else-if="!authenticated" @logged-in="authenticated = true" />
           <app-content v-else />

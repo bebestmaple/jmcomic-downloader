@@ -45,6 +45,8 @@ defineExpose({ NInputRef })
     :size="size"
     :type="type"
     :clearable="clearable"
+    :show-password="type === 'password'"
+    :input-props="{ autocomplete: type === 'password' ? 'current-password' : 'username' }"
     placeholder=""
     v-model:value="value"
     @focus="focused = true"

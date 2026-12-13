@@ -1,21 +1,25 @@
 <script setup lang="tsx">
-import { onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { commands } from './bindings.ts'
-import { NAvatar, NButton, NIcon, NTabPane, NTabs, useMessage } from 'naive-ui'
+import { NAvatar, NButton, NDropdown, NDrawer, NDrawerContent, NIcon, useMessage } from 'naive-ui'
+import type { DropdownOption } from 'naive-ui'
 import LoginDialog from './dialogs/LoginDialog.vue'
 import SearchPane from './panes/SearchPane.vue'
 import ChapterPane from './panes/ChapterPane/ChapterPane.vue'
 import ProgressesPane from './panes/ProgressesPane/ProgressesPane.vue'
 import FavoritePane from './panes/FavoritePane.vue'
 import AboutDialog from './dialogs/AboutDialog.vue'
-import { PhInfo, PhUser, PhClockCounterClockwise, PhSignOut } from '@phosphor-icons/vue'
+import { PhCaretDown, PhDownloadSimple, PhGearSix, PhList, PhUser } from '@phosphor-icons/vue'
 import DownloadedPane from './panes/DownloadedPane/DownloadedPane.vue'
 import { useStore } from './store.ts'
 import LogDialog from './dialogs/LogDialog.vue'
 import WeeklyPane from './panes/WeeklyPane.vue'
+import SettingsDialog from './dialogs/SettingsDialog/SettingsDialog.vue'
+import AppNav from './components/AppNav.vue'
+import DownloadEventsBridge from './components/DownloadEventsBridge.vue'
+import type { CurrentTabName } from './types.ts'
 
 const store = useStore()
-
 const message = useMessage()
 
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
@@ -39,9 +43,10 @@ async function restoreJmProfile() {
   }
 }
 
-const loginDialogShowing = ref<boolean>(false)
-const aboutDialogShowing = ref<boolean>(false)
-const logViewerShowing = ref<boolean>(false)
+const loginDialogShowing = ref(false)
+const aboutDialogShowing = ref(false)
+const logViewerShowing = ref(false)
+const mobileNavShowing = ref(false)
 
 // 配置项较多，输入过程中合并短时间内的连续修改，避免每次按键都写 SQLite。
 let saveConfigTimer: number | undefined
@@ -61,26 +66,92 @@ watch(
       const result = await commands.saveConfig(store.config)
       if (result.status === 'error') {
         console.error(result.error)
-        return
+        message.error(`保存配置失败：${result.error.message}`)
       }
-      message.success('保存配置成功')
     }, 400)
   },
   { deep: true },
 )
 
-onUnmounted(() => {
-  if (saveConfigTimer !== undefined) {
-    window.clearTimeout(saveConfigTimer)
+const activeTaskCount = computed(() => {
+  let count = 0
+  for (const progress of store.progresses.values()) {
+    if (progress.state !== 'Completed') {
+      count++
+    }
+  }
+  return count
+})
+
+const pageMeta = computed<{ title: string; subtitle: string }>(() => {
+  switch (store.currentTabName) {
+    case 'favorite':
+      return { title: '收藏夹', subtitle: '浏览与批量下载收藏的漫画' }
+    case 'weekly':
+      return { title: '每周必看', subtitle: '按档期和分类发现本周更新' }
+    case 'downloaded':
+      return { title: '本地库存', subtitle: '管理已下载漫画并导出 PDF / CBZ' }
+    case 'progress':
+      return { title: '下载任务', subtitle: '查看下载、导出进度和运行配置' }
+    case 'chapter':
+      return { title: '章节详情', subtitle: store.pickedComic?.name ?? '选择一本漫画查看章节' }
+    default:
+      return { title: '搜索', subtitle: '按关键词、作者或 JM 号查找漫画' }
   }
 })
 
-onMounted(async () => {
-  // 屏蔽浏览器右键菜单
-  document.oncontextmenu = (event) => {
-    event.preventDefault()
+const userMenuOptions = computed<DropdownOption[]>(() => {
+  if (store.userProfile === undefined) {
+    return [
+      { label: '登录 JM', key: 'login' },
+      { type: 'divider', key: 'divider-1' },
+      { label: '运行日志', key: 'logs' },
+      { label: '关于', key: 'about' },
+    ]
   }
-  // 获取配置
+  return [
+    { label: `JM：${store.userProfile.username}`, key: 'profile', disabled: true },
+    { type: 'divider', key: 'divider-1' },
+    { label: '运行日志', key: 'logs' },
+    { label: '关于', key: 'about' },
+    { type: 'divider', key: 'divider-2' },
+    { label: '退出登录', key: 'logout' },
+  ]
+})
+
+function handleUserMenu(key: string | number) {
+  switch (key) {
+    case 'login':
+      loginDialogShowing.value = true
+      break
+    case 'logs':
+      logViewerShowing.value = true
+      break
+    case 'about':
+      aboutDialogShowing.value = true
+      break
+    case 'logout':
+      void logout()
+      break
+  }
+}
+
+function selectTab(tab: CurrentTabName) {
+  store.currentTabName = tab
+  mobileNavShowing.value = false
+}
+
+function openLoginDialog() {
+  loginDialogShowing.value = true
+}
+
+async function logout() {
+  await commands.authLogout()
+  window.dispatchEvent(new CustomEvent('jm:auth-required'))
+}
+
+onMounted(async () => {
+  window.addEventListener('jm:open-login', openLoginDialog)
   store.config = await commands.getConfig()
   // 服务端可能已用保存的凭据自动登录 JM，有保存用户名时再尝试恢复前端登录态。
   if (store.config.username !== '') {
@@ -88,95 +159,113 @@ onMounted(async () => {
   }
 })
 
-async function logout() {
-  await commands.authLogout()
-  window.dispatchEvent(new CustomEvent('jm:auth-required'))
-}
+onUnmounted(() => {
+  if (saveConfigTimer !== undefined) {
+    window.clearTimeout(saveConfigTimer)
+  }
+  window.removeEventListener('jm:open-login', openLoginDialog)
+})
 </script>
 
 <template>
-  <div v-if="store.config !== undefined" class="h-screen flex overflow-hidden">
-    <n-tabs class="h-full w-1/2" v-model:value="store.currentTabName" type="line" size="small" animated>
-      <n-tab-pane class="h-full overflow-auto p-0!" name="search" tab="搜索" display-directive="show">
-        <SearchPane />
-      </n-tab-pane>
-      <n-tab-pane class="h-full overflow-auto p-0!" name="favorite" tab="收藏夹" display-directive="show">
-        <FavoritePane />
-      </n-tab-pane>
-      <n-tab-pane class="h-full overflow-auto p-0!" name="weekly" tab="每周必看" display-directive="show">
-        <WeeklyPane />
-      </n-tab-pane>
-      <n-tab-pane class="h-full overflow-auto p-0!" name="downloaded" tab="本地库存" display-directive="show">
-        <DownloadedPane />
-      </n-tab-pane>
-      <n-tab-pane class="h-full overflow-auto p-0!" name="chapter" tab="章节详情" display-directive="show">
-        <ChapterPane />
-      </n-tab-pane>
-    </n-tabs>
-    <div class="w-1/2 overflow-auto flex flex-col">
-      <div class="flex px-2 gap-1">
-        <n-button type="primary" @click="loginDialogShowing = true">
+  <div v-if="store.config !== undefined" class="flex h-screen overflow-hidden bg-[#f5f6f8] text-[#172033]">
+    <DownloadEventsBridge />
+
+    <aside class="hidden w-[236px] shrink-0 lg:flex">
+      <AppNav
+        :current-tab="store.currentTabName"
+        :picked-comic-name="store.pickedComic?.name"
+        :picked-comic-id="store.pickedComic?.id"
+        :active-task-count="activeTaskCount"
+        @select="selectTab" />
+    </aside>
+
+    <div class="flex min-w-0 flex-1 flex-col">
+      <header
+        class="z-10 flex h-16 shrink-0 items-center gap-3 border-b border-[#e9edf2] bg-white/95 px-3 backdrop-blur lg:px-6">
+        <n-button quaternary circle class="lg:hidden" aria-label="打开导航" @click="mobileNavShowing = true">
           <template #icon>
-            <n-icon>
-              <PhUser />
-            </n-icon>
+            <n-icon :size="20"><PhList /></n-icon>
           </template>
-          登录
         </n-button>
-        <n-button @click="logViewerShowing = true">
-          <template #icon>
-            <n-icon size="20">
-              <PhClockCounterClockwise />
-            </n-icon>
-          </template>
-          日志
-        </n-button>
-        <n-button @click="aboutDialogShowing = true">
-          <template #icon>
-            <n-icon size="20">
-              <PhInfo />
-            </n-icon>
-          </template>
-          关于
-        </n-button>
-        <n-button quaternary @click="logout">
-          <template #icon>
-            <n-icon size="20">
-              <PhSignOut />
-            </n-icon>
-          </template>
-          退出
-        </n-button>
-        <div v-if="store.userProfile !== undefined" class="flex items-center ml-auto overflow-hidden">
-          <n-avatar
-            class="flex-shrink-0"
-            round
-            :size="32"
-            :src="store.userProfile.photo"
-            fallback-src="https://cdn-msp.18comic.vip/templates/frontend/airav/img/title-png/more-ms-jm.webp?v=2" />
-          <span class="whitespace-nowrap text-ellipsis overflow-hidden" :title="store.userProfile.username">
-            {{ store.userProfile.username }}
-          </span>
+
+        <div class="min-w-0 flex-1">
+          <h1 class="truncate text-[16px] font-700 tracking-tight text-[#162033]">{{ pageMeta.title }}</h1>
+          <p class="mt-0.5 truncate text-[11px] leading-4 text-[#8a94a6]">{{ pageMeta.subtitle }}</p>
         </div>
-      </div>
-      <ProgressesPane />
+
+        <button
+          type="button"
+          class="hidden h-9 items-center gap-2 rounded-full border border-[#e9edf2] py-0 bg-white px-3 text-[12px] font-500 text-[#5b6577] shadow-sm transition hover:border-[#fed7aa] hover:text-[#c2410c] sm:flex"
+          title="查看下载任务"
+          @click="selectTab('progress')">
+          <PhDownloadSimple :size="17" class="text-[#f97316]" />
+          <span>任务</span>
+          <span
+            v-if="activeTaskCount > 0"
+            class="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-[#fff1e6] px-1.5 text-[11px] font-700 text-[#e85d04]">
+            {{ activeTaskCount > 99 ? '99+' : activeTaskCount }}
+          </span>
+          <span
+            v-if="store.downloadSpeed !== '' && activeTaskCount > 0"
+            class="max-w-[92px] truncate font-mono text-[11px] text-[#94a3b8]">
+            {{ store.downloadSpeed }}
+          </span>
+        </button>
+
+        <n-button quaternary circle aria-label="设置" title="设置" @click="store.settingsDialogShowing = true">
+          <template #icon>
+            <n-icon :size="20"><PhGearSix /></n-icon>
+          </template>
+        </n-button>
+
+        <n-dropdown trigger="click" :options="userMenuOptions" @select="handleUserMenu">
+          <button
+            type="button"
+            class="flex h-10 items-center gap-2 rounded-xl border-0 bg-transparent px-1.5 text-left transition hover:bg-[#f7f9fb] sm:px-2">
+            <n-avatar
+              v-if="store.userProfile !== undefined"
+              round
+              :size="30"
+              :src="store.userProfile.photo"
+              fallback-src="https://cdn-msp.18comic.vip/templates/frontend/airav/img/title-png/more-ms-jm.webp?v=2" />
+            <span
+              v-else
+              class="flex h-[30px] w-[30px] items-center justify-center rounded-full bg-[#fff1e6] text-[#f97316]">
+              <n-icon :size="18"><PhUser /></n-icon>
+            </span>
+            <span class="hidden max-w-[110px] truncate text-[12px] font-600 text-[#334155] md:block">
+              {{ store.userProfile?.username ?? '未登录 JM' }}
+            </span>
+            <n-icon :size="14" class="text-[#94a3b8]"><PhCaretDown /></n-icon>
+          </button>
+        </n-dropdown>
+      </header>
+
+      <main class="min-h-0 flex-1 overflow-hidden">
+        <SearchPane v-if="store.currentTabName === 'search'" />
+        <FavoritePane v-else-if="store.currentTabName === 'favorite'" />
+        <WeeklyPane v-else-if="store.currentTabName === 'weekly'" />
+        <DownloadedPane v-else-if="store.currentTabName === 'downloaded'" />
+        <ProgressesPane v-else-if="store.currentTabName === 'progress'" />
+        <ChapterPane v-else-if="store.currentTabName === 'chapter'" />
+      </main>
     </div>
+
+    <n-drawer v-model:show="mobileNavShowing" placement="left" :width="280">
+      <n-drawer-content body-content-style="padding: 0; height: 100%;" :native-scrollbar="true">
+        <AppNav
+          :current-tab="store.currentTabName"
+          :picked-comic-name="store.pickedComic?.name"
+          :picked-comic-id="store.pickedComic?.id"
+          :active-task-count="activeTaskCount"
+          @select="selectTab" />
+      </n-drawer-content>
+    </n-drawer>
+
     <LoginDialog v-model:showing="loginDialogShowing" />
+    <SettingsDialog v-model:showing="store.settingsDialogShowing" />
     <AboutDialog v-model:showing="aboutDialogShowing" />
     <LogDialog v-model:showing="logViewerShowing" />
   </div>
 </template>
-
-<style scoped>
-:global(.n-notification-main__header) {
-  @apply break-words;
-}
-
-:global(.n-tabs-pane-wrapper) {
-  @apply h-full;
-}
-
-:deep(.n-tabs-nav) {
-  @apply px-2;
-}
-</style>

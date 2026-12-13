@@ -3,7 +3,7 @@ import { ProgressData } from '../../../types.ts'
 import { ref, watchEffect, computed, nextTick, useTemplateRef, defineComponent, PropType } from 'vue'
 import { PartialSelectionOptions, SelectionArea, SelectionEvent } from '@viselect/vue'
 import { commands } from '../../../bindings.ts'
-import { DropdownOption, NDropdown, NIcon, NProgress, ProgressProps } from 'naive-ui'
+import { DropdownOption, NEmpty, NDropdown, NIcon, NProgress, ProgressProps } from 'naive-ui'
 import { useStore } from '../../../store.ts'
 import {
   PhPause,
@@ -165,6 +165,7 @@ const dropdownOptions: DropdownOption[] = [
 ]
 
 async function showDropdown(e: MouseEvent) {
+  e.preventDefault()
   dropdownShowing.value = false
   await nextTick()
   dropdownShowing.value = true
@@ -277,21 +278,27 @@ const UncompletedProgress = defineComponent({
     return () => (
       <div
         class={[
-          'selectable p-3 mb-2 rounded-lg',
-          selectedIds.value.has(props.p.chapterInfo.chapterId) ? 'selected shadow-md' : 'hover:bg-gray-1',
+          'selectable mb-2 rounded-xl border border-[#eef1f5] bg-[#fbfcfd] p-3 transition-colors',
+          selectedIds.value.has(props.p.chapterInfo.chapterId)
+            ? 'selected border-[#7dd3fc] bg-[#e0f2fe] shadow-sm'
+            : 'hover:border-[#fed7aa] hover:bg-[#fffaf6]',
         ]}
         onDblclick={onDoubleClick}
         onContextmenu={onContextMenu}>
-        <div class="grid grid-cols-[1fr_1fr]">
-          <div class="text-ellipsis whitespace-nowrap overflow-hidden" title={props.p.comicName}>
+        <div class="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)] gap-2">
+          <div
+            class="overflow-hidden text-ellipsis whitespace-nowrap text-[12px] font-600 text-[#334155]"
+            title={props.p.comicName}>
             {props.p.comicName}
           </div>
-          <div class="text-ellipsis whitespace-nowrap overflow-hidden" title={props.p.chapterInfo.chapterTitle}>
+          <div
+            class="overflow-hidden text-ellipsis whitespace-nowrap text-[12px] text-[#64748b]"
+            title={props.p.chapterInfo.chapterTitle}>
             {props.p.chapterInfo.chapterTitle}
           </div>
         </div>
-        <div class={`flex items-center mt-1 ${colorClass.value}`}>
-          <NIcon class={[colorClass.value, 'mr-2']} size={20}>
+        <div class={`mt-2 flex items-center ${colorClass.value}`}>
+          <NIcon class={[colorClass.value, 'mr-2']} size={18}>
             {props.p.state === 'Downloading' && <PhCloudArrowDown />}
             {props.p.state === 'Pending' && <PhClock />}
             {props.p.state === 'Paused' && <PhPause />}
@@ -306,17 +313,27 @@ const UncompletedProgress = defineComponent({
 </script>
 
 <template>
-  <div class="uncompleted-progresses-selection-container h-full flex flex-col px-2" @contextmenu="showDropdown">
+  <div class="uncompleted-progresses-selection-container flex h-full flex-col p-2" @contextmenu="showDropdown">
     <SelectionArea ref="selectionAreaRef" :options="selectionOptions" @move="updateSelectedIds" @start="unselectAll" />
-    <span class="ml-auto select-none">左键拖动进行框选，右键打开菜单，双击暂停/继续</span>
-    <div class="h-full select-none">
-      <UncompletedProgress
-        ref="selectableRefs"
-        v-for="[chapterId, p] in uncompletedProgresses"
-        :key="chapterId"
-        :data-key="chapterId"
-        :p="p" />
+    <div v-if="uncompletedProgresses.length === 0" class="flex min-h-[34vh] flex-1 items-center justify-center">
+      <n-empty description="当前没有未完成的下载任务" />
     </div>
+
+    <template v-else>
+      <div class="flex flex-wrap items-center gap-x-3 gap-y-1 px-1 pb-2 pt-1 text-[11px] text-[#9aa4b2]">
+        <span>双击可暂停 / 继续</span>
+        <span>右键批量操作</span>
+        <span class="ml-auto">按图片总数排序</span>
+      </div>
+      <div class="grid min-h-0 flex-1 grid-cols-1 content-start gap-2 overflow-auto xl:grid-cols-2">
+        <UncompletedProgress
+          ref="selectableRefs"
+          v-for="[chapterId, p] in uncompletedProgresses"
+          :key="chapterId"
+          :data-key="chapterId"
+          :p="p" />
+      </div>
+    </template>
     <n-dropdown
       placement="bottom-start"
       trigger="manual"
@@ -330,14 +347,10 @@ const UncompletedProgress = defineComponent({
 
 <style scoped>
 .uncompleted-progresses-selection-container {
-  @apply select-none overflow-auto;
+  @apply select-none;
 }
 
 .uncompleted-progresses-selection-container .selected {
-  @apply bg-[rgb(204,232,255)];
-}
-
-:global(.selection-area) {
-  @apply bg-[rgba(46,115,252,0.5)];
+  @apply bg-[#e0f2fe];
 }
 </style>

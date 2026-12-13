@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ref } from 'vue'
 import { commands } from '../bindings.ts'
-import { NButton, NCheckbox, NDialog, NModal, NTooltip, useMessage } from 'naive-ui'
+import { NButton, NCheckbox, NDialog, NForm, NModal, NTooltip, useMessage } from 'naive-ui'
 import FloatLabelInput from '../components/FloatLabelInput.vue'
 import { useStore } from '../store.ts'
 
@@ -61,27 +61,32 @@ async function clearUsernameAndPasswordInConfig() {
 <template>
   <n-modal v-model:show="showing">
     <n-dialog
+      style="width: min(92vw, 440px)"
       :showIcon="false"
-      title="账号登录"
+      title="登录 JM 账号"
       positive-text="登录"
       @positive-click="onLogin"
-      @close="showing = false"
-      @keydown.enter="onLogin">
-      <div class="flex flex-col gap-2">
-        <FloatLabelInput label="用户名" v-model:value="username" />
-        <FloatLabelInput label="密码" v-model:value="password" type="password" />
-        <div class="flex justify-between">
-          <n-tooltip>
-            用户名和密码将加密保存在服务端数据库中
-            <template #trigger>
-              <n-checkbox v-model:checked="remember">记住我</n-checkbox>
-            </template>
-          </n-tooltip>
-          <n-button type="primary" size="tiny" secondary @click="clearUsernameAndPasswordInConfig">
-            清除已保存的用户名和密码
-          </n-button>
+      @close="showing = false">
+      <n-form @keydown.enter.prevent="onLogin">
+        <div class="flex flex-col gap-3">
+          <p class="text-[11px] leading-5 text-[#8a94a6]">
+            登录只会用于获取收藏夹、观看记录等账号数据，不影响管理员登录。
+          </p>
+          <FloatLabelInput label="用户名" v-model:value="username" />
+          <FloatLabelInput label="密码" v-model:value="password" type="password" />
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <n-tooltip>
+              用户名和密码将加密保存在服务端数据库中
+              <template #trigger>
+                <n-checkbox v-model:checked="remember">记住我</n-checkbox>
+              </template>
+            </n-tooltip>
+            <n-button type="primary" size="small" quaternary @click="clearUsernameAndPasswordInConfig">
+              清除已保存的凭据
+            </n-button>
+          </div>
         </div>
-      </div>
+      </n-form>
     </n-dialog>
   </n-modal>
 </template>

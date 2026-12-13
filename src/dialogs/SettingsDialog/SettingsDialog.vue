@@ -16,9 +16,17 @@ const currentTabName = ref<string>('download_settings')
 
 <template>
   <n-modal v-if="store.config !== undefined" v-model:show="showing">
-    <n-dialog class="w-140!" :showIcon="false" content-style="" @close="showing = false">
-      <div class="flex flex-col gap-row-2">
-        <n-tabs class="h-full" v-model:value="currentTabName" type="line" size="small" animated>
+    <n-dialog
+      style="width: min(92vw, 760px)"
+      content-style="max-height: 78vh; overflow: auto;"
+      :showIcon="false"
+      @close="showing = false">
+      <div class="flex flex-col gap-3">
+        <div class="pr-8">
+          <h2 class="text-[17px] font-700 tracking-tight text-[#162033]">设置</h2>
+          <p class="mt-0.5 text-[11px] text-[#8a94a6]">配置修改后会自动保存到 SQLite，重新打开页面也会保留。</p>
+        </div>
+        <n-tabs class="h-full" v-model:value="currentTabName" type="line" size="medium" animated>
           <n-tab-pane name="download_settings" tab="下载相关">
             <DownloadSettings />
           </n-tab-pane>
