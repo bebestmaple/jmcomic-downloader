@@ -8,27 +8,19 @@ use jmcomic_core::{
     downloader::download_task_state::DownloadTaskState, extensions::PathIsImg, logger,
     task::TaskRecord,
 };
-use tokio::time::MissedTickBehavior;
 use tracing::{info, warn};
 
 use crate::state::ServerState;
 
-/// 启动时立即执行短周期清理，然后按配置间隔执行日常维护。
+/// 启动清理在恢复下载任务前由主流程执行；这里只负责按配置间隔跑日常维护。
 pub fn spawn_maintenance(state: ServerState) {
     tokio::spawn(async move {
-        if let Err(err) = run_startup_cleanup(state.clone()).await {
-            warn!(error = ?err, "启动清理失败");
-        }
-
         loop {
             let hours = {
                 let config = state.app.config_ref().read();
                 config.maintenance_interval_hours.max(1)
             };
-            let mut interval = tokio::time::interval(Duration::from_secs(hours * 3600));
-            interval.set_missed_tick_behavior(MissedTickBehavior::Skip);
-            interval.tick().await; // 第一次 tick 立即返回，启动清理已经执行过
-            interval.tick().await;
+            tokio::time::sleep(Duration::from_secs(hours * 3600)).await;
             if let Err(err) = run_daily_maintenance(state.clone()).await {
                 warn!(error = ?err, "日常维护失败");
             }
@@ -36,7 +28,7 @@ pub fn spawn_maintenance(state: ServerState) {
     });
 }
 
-async fn run_startup_cleanup(state: ServerState) -> eyre::Result<()> {
+pub async fn run_startup_cleanup(state: ServerState) -> eyre::Result<()> {
     let paths = state.paths.clone();
     let active = active_temp_dirs(&state)?;
     let retention = Duration::from_secs(

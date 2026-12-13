@@ -108,10 +108,10 @@ location / {
 ```bash
 pnpm install
 pnpm run dev          # 前端，默认 http://localhost:5005
-cargo run -p jmcomic-server
+DATA_DIR=./data cargo run -p jmcomic-server
 ```
 
-本地运行时默认数据目录为 `./data`，静态文件目录为 `dist`。先执行 `pnpm run build`，再启动服务端，即可在 `http://localhost:8080` 访问完整页面。
+非容器运行时如果不设置 `DATA_DIR`，Linux 默认使用 `/data`，Windows 默认使用 `./data`；本地开发建议显式设置 `DATA_DIR=./data`。静态文件目录默认为 `dist`，先执行 `pnpm run build`，再启动服务端，即可在 `http://localhost:8080` 访问完整页面。
 
 前端通过 Vite 代理或同源部署访问 `/api/v1`；生产环境由 Axum 直接托管 `dist`。
 

@@ -22,7 +22,7 @@ use tower_http::{
     services::{ServeDir, ServeFile},
     trace::TraceLayer,
 };
-use tracing::info;
+use tracing::{info, warn};
 
 use crate::{
     auth::{require_auth, AuthService},
@@ -38,18 +38,34 @@ async fn main() -> eyre::Result<()> {
     }
 
     let paths = AppPaths::from_env()?;
+    // 先抢单实例锁，再做任何数据库写入，避免两个进程同时初始化管理员或恢复任务。
+    let _lock = acquire_instance_lock(&paths)?;
     let db = Database::open(&paths.db_path, &paths)?;
     let cipher = ConfigCipher::load_or_create(&paths.secrets_dir)?;
     let config_service = Arc::new(ConfigService::new(db.clone(), paths.clone(), cipher));
     let config = config_service.load()?;
-    let auth = Arc::new(AuthService::new(db.clone()));
-    auth.bootstrap_admin()?;
 
     let app = AppHandle::new(paths.clone(), config);
     app.set_task_store(Arc::new(db.clone()));
     logger::init(&app).wrap_err("初始化日志失败")?;
 
-    let _lock = acquire_instance_lock(&paths)?;
+    let auth = Arc::new(AuthService::new(db.clone()));
+    auth.bootstrap_admin()?;
+
+    let state = ServerState {
+        app: app.clone(),
+        db: db.clone(),
+        config: config_service,
+        auth,
+        paths: paths.clone(),
+        started_at: std::time::Instant::now(),
+    };
+
+    // 必须先完成启动清理，再恢复下载任务；否则清理线程可能删掉正在写入的 .part 文件。
+    if let Err(err) = maintenance::run_startup_cleanup(state.clone()).await {
+        warn!(error = ?err, "启动清理失败");
+    }
+
     let restored = app
         .download_manager_ref()
         .restore_tasks()
@@ -66,14 +82,6 @@ async fn main() -> eyre::Result<()> {
     let _ = db.prune_sessions();
     let _ = db.prune_audit_events(30);
 
-    let state = ServerState {
-        app: app.clone(),
-        db: db.clone(),
-        config: config_service,
-        auth,
-        paths: paths.clone(),
-        started_at: std::time::Instant::now(),
-    };
     maintenance::spawn_maintenance(state.clone());
 
     let router = build_router(state);

@@ -768,7 +768,7 @@ fn decrypt_data(ts: u64, data: &str) -> eyre::Result<String> {
     // 使用AES-256-ECB进行解密。直接在原缓冲区上按块解密，
     // 避免旧实现中每16字节分配一次Vec带来的大量堆分配。
     let cipher = Aes256::new(GenericArray::from_slice(key.as_bytes()));
-    for chunk in buffer.chunks_exact_mut(16) {
+    for chunk in buffer.as_chunks_mut::<16>().0 {
         let block = GenericArray::from_mut_slice(chunk);
         cipher.decrypt_block(block);
     }

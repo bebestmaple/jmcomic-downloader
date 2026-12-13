@@ -59,8 +59,11 @@ impl AuthService {
 
     /// 首次启动必须由环境变量提供管理员账号；已有管理员后环境变量不再覆盖。
     pub fn bootstrap_admin(&self) -> eyre::Result<()> {
+        let admin_password = std::env::var("ADMIN_PASSWORD")
+            .ok()
+            .filter(|value| !value.is_empty());
         if self.db.count_users()? > 0 {
-            if std::env::var("ADMIN_PASSWORD").is_ok() {
+            if admin_password.is_some() {
                 tracing::warn!(
                     "数据库中已有管理员，ADMIN_USERNAME/ADMIN_PASSWORD 已忽略；如需重置请使用 reset-admin-password"
                 );
@@ -70,9 +73,12 @@ impl AuthService {
         let username =
             std::env::var("ADMIN_USERNAME").wrap_err("首次启动必须提供 ADMIN_USERNAME 环境变量")?;
         let password =
-            std::env::var("ADMIN_PASSWORD").wrap_err("首次启动必须提供 ADMIN_PASSWORD 环境变量")?;
+            admin_password.ok_or_else(|| eyre!("首次启动必须提供 ADMIN_PASSWORD 环境变量"))?;
         if username.trim().is_empty() || password.is_empty() {
             return Err(eyre!("ADMIN_USERNAME 和 ADMIN_PASSWORD 不能为空"));
+        }
+        if password.len() < 8 {
+            return Err(eyre!("ADMIN_PASSWORD 至少需要 8 个字符"));
         }
         let hash = hash_password(&password)?;
         self.db

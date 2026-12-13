@@ -1,7 +1,9 @@
 [package]
 name = "jmcomic-server"
 version = "0.1.0"
-edition = "2021"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
 description = "JMComic single-user web server"
 
 [dependencies]
@@ -23,7 +25,6 @@ base64 = "0.22"
 aes-gcm = "0.10"
 fs2 = "0.4"
 chrono = { version = "0.4", features = ["serde"] }
-tower-cookies = "0.10"
 http = "1"
 http-body-util = "0.1"
 futures-util = "0.3"

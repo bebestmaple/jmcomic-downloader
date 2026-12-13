@@ -3,7 +3,8 @@
 # 前端构建
 FROM node:20-bookworm-slim AS web-builder
 WORKDIR /app
-RUN corepack enable && corepack prepare pnpm@8.15.9 --activate
+# 不用 corepack：旧版 Node 镜像里的 corepack 可能因签名密钥过期无法下载 pnpm 8。
+RUN npm install -g pnpm@8.15.9
 COPY package.json pnpm-lock.yaml ./
 RUN pnpm install --frozen-lockfile
 COPY index.html vite.config.ts uno.config.ts tsconfig*.json ./

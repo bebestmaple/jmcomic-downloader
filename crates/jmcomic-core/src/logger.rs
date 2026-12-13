@@ -1,4 +1,8 @@
-use std::{io::Write, path::PathBuf, sync::OnceLock};
+use std::{
+    io::{IsTerminal, Write},
+    path::PathBuf,
+    sync::OnceLock,
+};
 
 use eyre::{OptionExt, WrapErr};
 use tracing::{Level, Subscriber};
@@ -8,7 +12,7 @@ use tracing_appender::{
 };
 use tracing_error::ErrorLayer;
 use tracing_subscriber::{
-    filter::{filter_fn, LevelFilter, Targets},
+    filter::Targets,
     fmt::{format::JsonFields, layer, time::LocalTime, MakeWriter},
     layer::SubscriberExt,
     registry::LookupSpan,
@@ -68,6 +72,13 @@ fn to_tracing_level(level: LogLevel) -> Level {
     }
 }
 
+/// 只放行本项目和 HTTP 服务端的日志，避免 debug 级别被依赖库刷屏。
+fn app_targets(lib_target: &str, level: Level) -> Targets {
+    Targets::new()
+        .with_target(lib_target, level)
+        .with_target("jmcomic_server", level)
+}
+
 #[tracing::instrument(level = "error", skip_all)]
 pub fn init(app: &AppHandle) -> eyre::Result<()> {
     let lib_module_path = module_path!();
@@ -75,7 +86,7 @@ pub fn init(app: &AppHandle) -> eyre::Result<()> {
         "解析lib_target失败: lib_module_path={lib_module_path}"
     ))?;
     let max_level = to_tracing_level(app.get_config().read().log_level);
-    let target_filter = Targets::new().with_target(lib_target, max_level);
+    let target_filter = app_targets(lib_target, max_level);
     let (target_filter_layer, target_filter_handle) =
         tracing_subscriber::reload::Layer::new(target_filter);
     let (file_layer, guard) = create_file_layer(app)?;
@@ -83,19 +94,19 @@ pub fn init(app: &AppHandle) -> eyre::Result<()> {
     let console_layer = layer()
         .with_writer(std::io::stdout)
         .with_timer(LocalTime::rfc_3339())
+        .with_ansi(std::io::stdout().is_terminal())
         .with_file(true)
         .with_line_number(true)
         .pretty();
     let log_event_factory = LogEventWriterFactory { app: app.clone() };
+    // 不要在这里使用 `.with_filter(...)`。tracing-subscriber 的 reload 层与
+    // Filtered 层组合时，切换文件日志会丢失 FilterId 并触发 panic。
     let log_event_layer = layer()
         .with_writer(log_event_factory)
         .with_timer(LocalTime::rfc_3339())
         .with_file(true)
         .with_line_number(true)
-        .json()
-        .with_filter(filter_fn(|metadata| {
-            metadata.module_path() != Some(lib_module_path)
-        }));
+        .json();
 
     Registry::default()
         .with(target_filter_layer)
@@ -119,7 +130,7 @@ pub fn init(app: &AppHandle) -> eyre::Result<()> {
     let lib_target = lib_target.to_string();
     SET_LOG_LEVEL_FN.get_or_init(move || {
         Box::new(move |level| {
-            let target_filter = Targets::new().with_target(lib_target.clone(), level);
+            let target_filter = app_targets(&lib_target, level);
             target_filter_handle
                 .reload(target_filter)
                 .wrap_err("重载日志级别失败")
@@ -151,14 +162,15 @@ where
 {
     let enable_file_logger = app.get_config().read().enable_file_logger;
     if !enable_file_logger {
+        // 这里不能用 `.with_filter(LevelFilter::OFF)`：reload 动态替换 Filtered 层时
+        // tracing-subscriber 找不到 FilterId，会在下一次日志写入时 panic。
         let sink_layer = layer()
             .with_writer(std::io::sink)
             .with_timer(LocalTime::rfc_3339())
             .with_ansi(false)
             .with_file(true)
             .with_line_number(true)
-            .json()
-            .with_filter(LevelFilter::OFF);
+            .json();
         return Ok((Box::new(sink_layer), None));
     }
     let logs_dir = logs_dir(app).wrap_err("获取日志目录失败")?;
