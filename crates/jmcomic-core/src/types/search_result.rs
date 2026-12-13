@@ -122,3 +122,174 @@ impl ComicInSearch {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+
+    use super::*;
+
+    fn resp_data() -> ComicInSearchRespData {
+        ComicInSearchRespData {
+            id: "7".to_string(),
+            author: "作者".to_string(),
+            name: "作品".to_string(),
+            image: "https://example.test/cover.jpg".to_string(),
+            category: CategoryRespData {
+                id: Some("1".to_string()),
+                title: Some("同人".to_string()),
+            },
+            category_sub: CategorySubRespData {
+                id: Some("2".to_string()),
+                title: Some("单本".to_string()),
+            },
+            liked: true,
+            is_favorite: true,
+            update_at: 123,
+        }
+    }
+
+    #[test]
+    fn converts_search_comic_and_marks_it_downloaded() {
+        let mut id_to_dir_map = HashMap::new();
+        id_to_dir_map.insert(7, PathBuf::from("/downloads/作品"));
+
+        let comic = ComicInSearch::from_resp_data(resp_data(), &id_to_dir_map).unwrap();
+
+        assert_eq!(comic.id, 7);
+        assert_eq!(comic.author, "作者");
+        assert_eq!(comic.name, "作品");
+        assert_eq!(comic.image, "https://example.test/cover.jpg");
+        assert_eq!(comic.category.title.as_deref(), Some("同人"));
+        assert_eq!(comic.category_sub.title.as_deref(), Some("单本"));
+        assert!(comic.liked);
+        assert!(comic.is_favorite);
+        assert_eq!(comic.update_at, 123);
+        assert!(comic.is_downloaded);
+        assert_eq!(comic.comic_download_dir, PathBuf::from("/downloads/作品"));
+    }
+
+    #[test]
+    fn leaves_unmatched_comic_as_not_downloaded() {
+        let id_to_dir_map = HashMap::new();
+
+        let comic = ComicInSearch::from_resp_data(resp_data(), &id_to_dir_map).unwrap();
+
+        assert!(!comic.is_downloaded);
+        assert!(comic.comic_download_dir.as_os_str().is_empty());
+    }
+
+    #[test]
+    fn rejects_non_numeric_comic_id() {
+        let mut data = resp_data();
+        data.id = "not-an-id".to_string();
+
+        let result = ComicInSearch::from_resp_data(data, &HashMap::new());
+
+        assert!(result.is_err());
+        assert!(result.unwrap_err().to_string().contains("id"));
+    }
+
+    #[tokio::test]
+    async fn builds_search_result_and_marks_downloaded_items() {
+        use crate::{app::AppHandle, config::Config, paths::AppPaths, responses::SearchRespData};
+
+        let temp_dir = tempfile::tempdir().unwrap();
+        let paths = AppPaths {
+            data_dir: temp_dir.path().to_path_buf(),
+            download_dir: temp_dir.path().join("downloads"),
+            export_dir: temp_dir.path().join("exports"),
+            temp_dir: temp_dir.path().join("tmp"),
+            logs_dir: temp_dir.path().join("logs"),
+            db_path: temp_dir.path().join("db/jmcomic.db"),
+            secrets_dir: temp_dir.path().join("secrets"),
+            static_dir: temp_dir.path().join("dist"),
+        };
+        paths.create_dirs().unwrap();
+        std::fs::create_dir_all(paths.download_dir.join("已下载作品")).unwrap();
+        std::fs::write(
+            paths.download_dir.join("已下载作品/元数据.json"),
+            r#"{"id":7}"#,
+        )
+        .unwrap();
+
+        let mut config = Config::default_for(&paths);
+        config.dir_scan_cache_ttl_sec = 0;
+        let app = AppHandle::new(paths, config);
+
+        let result = SearchResult::from_resp_data(
+            &app,
+            SearchRespData {
+                search_query: "测试".to_string(),
+                total: 2,
+                content: vec![
+                    resp_data(),
+                    ComicInSearchRespData {
+                        id: "8".to_string(),
+                        name: "未下载作品".to_string(),
+                        ..Default::default()
+                    },
+                ],
+            },
+        )
+        .unwrap();
+
+        assert_eq!(result.search_query, "测试");
+        assert_eq!(result.total, 2);
+        assert_eq!(result.content.len(), 2);
+        assert!(result.content[0].is_downloaded);
+        assert_eq!(
+            result.content[0].comic_download_dir,
+            temp_dir.path().join("downloads/已下载作品")
+        );
+        assert!(!result.content[1].is_downloaded);
+    }
+
+    #[test]
+    fn serializes_search_result_with_frontend_field_names() {
+        let result = SearchResult {
+            search_query: "测试".to_string(),
+            total: 1,
+            content: vec![ComicInSearch::from_resp_data(resp_data(), &HashMap::new()).unwrap()],
+        };
+
+        let value = serde_json::to_value(&result).unwrap();
+        let comic = &value["content"][0];
+
+        assert_eq!(value["searchQuery"], "测试");
+        assert_eq!(value["total"], 1);
+        assert!(comic.get("isDownloaded").is_some());
+        assert!(comic.get("comicDownloadDir").is_some());
+        assert!(comic.get("categorySub").is_some());
+        assert!(comic.get("isFavorite").is_some());
+        assert!(comic.get("updateAt").is_some());
+        assert!(comic.get("is_downloaded").is_none());
+        assert!(comic.get("comic_download_dir").is_none());
+    }
+
+    #[test]
+    fn serializes_search_result_variant_for_frontend_discriminator() {
+        let variant = SearchResultVariant::SearchResult(SearchResult {
+            search_query: "测试".to_string(),
+            total: 0,
+            content: Vec::new(),
+        });
+
+        let value = serde_json::to_value(&variant).unwrap();
+
+        assert!(value.get("SearchResult").is_some());
+        assert!(value.get("Comic").is_none());
+    }
+
+    #[test]
+    fn update_fields_marks_comic_after_directory_appears() {
+        let mut comic = ComicInSearch::from_resp_data(resp_data(), &HashMap::new()).unwrap();
+        let mut id_to_dir_map = HashMap::new();
+        id_to_dir_map.insert(7, PathBuf::from("/downloads/作品"));
+
+        comic.update_fields(&id_to_dir_map);
+
+        assert!(comic.is_downloaded);
+        assert_eq!(comic.comic_download_dir, PathBuf::from("/downloads/作品"));
+    }
+}

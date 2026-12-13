@@ -23,3 +23,35 @@ impl SearchScope {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn maps_scope_to_main_tag() {
+        assert_eq!(SearchScope::Site.as_i64(), 0);
+        assert_eq!(SearchScope::Work.as_i64(), 1);
+        assert_eq!(SearchScope::Author.as_i64(), 2);
+        assert_eq!(SearchScope::Tag.as_i64(), 3);
+        assert_eq!(SearchScope::Actor.as_i64(), 4);
+    }
+
+    #[test]
+    fn site_is_default_scope() {
+        assert_eq!(SearchScope::default(), SearchScope::Site);
+    }
+
+    #[test]
+    fn serde_uses_variant_names() {
+        assert_eq!(
+            serde_json::to_value(SearchScope::Actor).unwrap(),
+            serde_json::json!("Actor")
+        );
+        assert_eq!(
+            serde_json::from_value::<SearchScope>(serde_json::json!("Tag")).unwrap(),
+            SearchScope::Tag
+        );
+        assert!(serde_json::from_value::<SearchScope>(serde_json::json!("site")).is_err());
+    }
+}

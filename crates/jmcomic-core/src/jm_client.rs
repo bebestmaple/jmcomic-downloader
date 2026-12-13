@@ -17,7 +17,7 @@ use reqwest::StatusCode;
 use reqwest_middleware::ClientWithMiddleware;
 use reqwest_retry::policies::ExponentialBackoff;
 use reqwest_retry::{Jitter, RetryTransientMiddleware};
-use serde_json::json;
+use serde_json::{json, Value};
 use tracing::instrument;
 
 use crate::api_failover::{ApiFailover, ApiResponse};
@@ -70,6 +70,49 @@ impl ApiPath {
             ApiPath::Promote => "/promote",
             ApiPath::CategoriesFilter => "/categories/filter",
         }
+    }
+}
+
+fn build_search_query(
+    keyword: &str,
+    page: i64,
+    sort: SearchSort,
+    scope: SearchScope,
+    time: SearchTime,
+) -> Value {
+    json!({
+        "main_tag": scope.as_i64(),
+        "search_query": keyword,
+        "page": page,
+        "o": sort.as_str(),
+        "t": time.as_str(),
+    })
+}
+
+fn build_ranking_query(period: RankingPeriod, page: i64, category: RankingCategory) -> Value {
+    json!({
+        "page": page,
+        "order": "",
+        "c": category.as_str(),
+        "o": period.order(),
+    })
+}
+
+/// 把 `/promote` 的多个推荐分区合并成一页结果，同一个漫画按 id 去重。
+fn build_promote_search_resp(sections: Vec<PromoteSectionRespData>) -> SearchRespData {
+    let mut seen_ids = HashSet::new();
+    let content = sections
+        .into_iter()
+        .flat_map(|section| section.content)
+        .filter(|comic| seen_ids.insert(comic.id.clone()))
+        .map(ComicInSearchRespData::from)
+        .collect::<Vec<_>>();
+    let total = content.len() as i64;
+
+    SearchRespData {
+        search_query: String::new(),
+        total,
+        content,
     }
 }
 
@@ -295,13 +338,7 @@ impl JmClient {
             let resp_data = self.get_promote_search_resp().await?;
             return Ok(SearchResp::SearchRespData(resp_data));
         }
-        let query = json!({
-            "main_tag": scope.as_i64(),
-            "search_query": keyword,
-            "page": page,
-            "o": sort.as_str(),
-            "t": time.as_str(),
-        });
+        let query = build_search_query(keyword, page, sort, scope, time);
         let ts = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
         // 发送搜索请求
         let http_resp = self.jm_get(ApiPath::Search, Some(query), ts).await?;
@@ -378,21 +415,7 @@ impl JmClient {
             format!("将解密后的数据解析为Vec<PromoteSectionRespData>失败: {data}"),
         )?;
 
-        // 同一个漫画可能出现在多个分区，按id去重
-        let mut seen_ids = HashSet::new();
-        let content = sections
-            .into_iter()
-            .flat_map(|section| section.content)
-            .filter(|comic| seen_ids.insert(comic.id.clone()))
-            .map(ComicInSearchRespData::from)
-            .collect::<Vec<_>>();
-        let total = content.len() as i64;
-
-        Ok(SearchRespData {
-            search_query: String::new(),
-            total,
-            content,
-        })
+        Ok(build_promote_search_resp(sections))
     }
 
     /// 热门排行，底层与分类筛选共用 `/categories/filter`。
@@ -404,12 +427,7 @@ impl JmClient {
         category: RankingCategory,
     ) -> eyre::Result<SearchRespData> {
         let ts = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
-        let query = json!({
-            "page": page,
-            "order": "",
-            "c": category.as_str(),
-            "o": period.order(),
-        });
+        let query = build_ranking_query(period, page, category);
         let http_resp = self
             .jm_get(ApiPath::CategoriesFilter, Some(query), ts)
             .await?;
@@ -855,4 +873,128 @@ fn decrypt_data(ts: u64, data: &str) -> eyre::Result<String> {
     // 将解密后的数据转换为UTF-8字符串，直接复用已解密的缓冲区
     let decrypted_data = String::from_utf8(buffer)?;
     Ok(decrypted_data)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn build_search_query_includes_scope_sort_and_time() {
+        let query = build_search_query(
+            "花",
+            2,
+            SearchSort::Like,
+            SearchScope::Author,
+            SearchTime::Month,
+        );
+
+        assert_eq!(query["main_tag"], 2);
+        assert_eq!(query["search_query"], "花");
+        assert_eq!(query["page"], 2);
+        assert_eq!(query["o"], "tf");
+        assert_eq!(query["t"], "m");
+    }
+
+    #[test]
+    fn build_search_query_maps_every_scope() {
+        for (scope, expected) in [
+            (SearchScope::Site, 0),
+            (SearchScope::Work, 1),
+            (SearchScope::Author, 2),
+            (SearchScope::Tag, 3),
+            (SearchScope::Actor, 4),
+        ] {
+            let query = build_search_query("x", 1, SearchSort::Latest, scope, SearchTime::All);
+            assert_eq!(query["main_tag"], expected);
+        }
+    }
+
+    #[test]
+    fn build_search_query_maps_every_time_range() {
+        for (time, expected) in [
+            (SearchTime::All, "a"),
+            (SearchTime::Day, "t"),
+            (SearchTime::Week, "w"),
+            (SearchTime::Month, "m"),
+        ] {
+            let query = build_search_query("x", 1, SearchSort::Latest, SearchScope::Site, time);
+            assert_eq!(query["t"], expected);
+        }
+    }
+
+    #[test]
+    fn build_ranking_query_maps_period_and_category() {
+        for (period, expected) in [
+            (RankingPeriod::Day, "mv_t"),
+            (RankingPeriod::Week, "mv_w"),
+            (RankingPeriod::Month, "mv_m"),
+        ] {
+            let query = build_ranking_query(period, 3, RankingCategory::All);
+            assert_eq!(query["page"], 3);
+            assert_eq!(query["order"], "");
+            assert_eq!(query["c"], "0");
+            assert_eq!(query["o"], expected);
+        }
+
+        for (category, expected) in [
+            (RankingCategory::All, "0"),
+            (RankingCategory::Doujin, "doujin"),
+            (RankingCategory::Single, "single"),
+            (RankingCategory::Short, "short"),
+            (RankingCategory::Another, "another"),
+            (RankingCategory::Hanman, "hanman"),
+            (RankingCategory::Meiman, "meiman"),
+            (RankingCategory::DoujinCosplay, "doujin_cosplay"),
+            (RankingCategory::ThreeD, "3D"),
+            (RankingCategory::EnglishSite, "english_site"),
+        ] {
+            let query = build_ranking_query(RankingPeriod::Day, 1, category);
+            assert_eq!(query["c"], expected);
+        }
+    }
+
+    #[test]
+    fn categories_filter_path_is_stable() {
+        assert_eq!(ApiPath::CategoriesFilter.as_str(), "/categories/filter");
+        assert_eq!(ApiPath::Search.as_str(), "/search");
+        assert_eq!(ApiPath::Promote.as_str(), "/promote");
+    }
+
+    #[test]
+    fn build_promote_resp_deduplicates_across_sections_and_keeps_first_item() {
+        let sections: Vec<PromoteSectionRespData> = serde_json::from_value(json!([
+            {
+                "content": [
+                    { "id": "1", "author": "作者A", "name": "第一本" },
+                    { "id": "2", "author": "作者B", "name": "第二本" }
+                ]
+            },
+            {
+                "content": [
+                    { "id": "1", "author": "作者A2", "name": "重复的同一本" },
+                    { "id": "3", "author": "作者C", "name": "第三本" }
+                ]
+            }
+        ]))
+        .unwrap();
+
+        let resp = build_promote_search_resp(sections);
+
+        assert_eq!(resp.search_query, "");
+        assert_eq!(resp.total, 3);
+        assert_eq!(resp.content.len(), 3);
+        assert_eq!(resp.content[0].id, "1");
+        assert_eq!(resp.content[0].name, "第一本");
+        assert_eq!(resp.content[1].id, "2");
+        assert_eq!(resp.content[2].id, "3");
+    }
+
+    #[test]
+    fn build_promote_resp_handles_empty_sections() {
+        let resp = build_promote_search_resp(Vec::new());
+
+        assert_eq!(resp.total, 0);
+        assert!(resp.content.is_empty());
+    }
 }

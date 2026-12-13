@@ -52,3 +52,51 @@ impl RankingCategory {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn maps_period_to_order_value() {
+        assert_eq!(RankingPeriod::Day.order(), "mv_t");
+        assert_eq!(RankingPeriod::Week.order(), "mv_w");
+        assert_eq!(RankingPeriod::Month.order(), "mv_m");
+    }
+
+    #[test]
+    fn maps_category_to_query_value() {
+        assert_eq!(RankingCategory::All.as_str(), "0");
+        assert_eq!(RankingCategory::Doujin.as_str(), "doujin");
+        assert_eq!(RankingCategory::Single.as_str(), "single");
+        assert_eq!(RankingCategory::Short.as_str(), "short");
+        assert_eq!(RankingCategory::Another.as_str(), "another");
+        assert_eq!(RankingCategory::Hanman.as_str(), "hanman");
+        assert_eq!(RankingCategory::Meiman.as_str(), "meiman");
+        assert_eq!(RankingCategory::DoujinCosplay.as_str(), "doujin_cosplay");
+        assert_eq!(RankingCategory::ThreeD.as_str(), "3D");
+        assert_eq!(RankingCategory::EnglishSite.as_str(), "english_site");
+    }
+
+    #[test]
+    fn all_category_is_default() {
+        assert_eq!(RankingCategory::default(), RankingCategory::All);
+    }
+
+    #[test]
+    fn serde_uses_variant_names() {
+        assert_eq!(
+            serde_json::to_value(RankingPeriod::Week).unwrap(),
+            serde_json::json!("Week")
+        );
+        assert_eq!(
+            serde_json::to_value(RankingCategory::DoujinCosplay).unwrap(),
+            serde_json::json!("DoujinCosplay")
+        );
+        assert_eq!(
+            serde_json::from_value::<RankingCategory>(serde_json::json!("ThreeD")).unwrap(),
+            RankingCategory::ThreeD
+        );
+        assert!(serde_json::from_value::<RankingCategory>(serde_json::json!("3D")).is_err());
+    }
+}

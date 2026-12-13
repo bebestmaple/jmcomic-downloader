@@ -21,3 +21,34 @@ impl SearchTime {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn maps_time_to_query_value() {
+        assert_eq!(SearchTime::All.as_str(), "a");
+        assert_eq!(SearchTime::Day.as_str(), "t");
+        assert_eq!(SearchTime::Week.as_str(), "w");
+        assert_eq!(SearchTime::Month.as_str(), "m");
+    }
+
+    #[test]
+    fn all_time_is_default() {
+        assert_eq!(SearchTime::default(), SearchTime::All);
+    }
+
+    #[test]
+    fn serde_uses_variant_names() {
+        assert_eq!(
+            serde_json::to_value(SearchTime::Month).unwrap(),
+            serde_json::json!("Month")
+        );
+        assert_eq!(
+            serde_json::from_value::<SearchTime>(serde_json::json!("Day")).unwrap(),
+            SearchTime::Day
+        );
+        assert!(serde_json::from_value::<SearchTime>(serde_json::json!("m")).is_err());
+    }
+}

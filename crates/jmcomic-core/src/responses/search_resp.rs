@@ -51,3 +51,122 @@ pub struct ComicInSearchRespData {
     #[serde(default, rename = "update_at")]
     pub update_at: i64,
 }
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn parses_full_search_response() {
+        let value = json!({
+            "search_query": "花",
+            "total": "1438",
+            "content": [{
+                "id": "477089",
+                "author": "作者",
+                "name": "作品",
+                "image": "https://example.test/cover.jpg",
+                "category": { "id": "1", "title": "同人" },
+                "category_sub": { "id": "2", "title": "单本" },
+                "liked": true,
+                "is_favorite": true,
+                "update_at": 123
+            }]
+        });
+
+        let resp: SearchRespData = serde_json::from_value(value).unwrap();
+
+        assert_eq!(resp.search_query, "花");
+        assert_eq!(resp.total, 1438);
+        assert_eq!(resp.content.len(), 1);
+        let comic = &resp.content[0];
+        assert_eq!(comic.id, "477089");
+        assert_eq!(comic.author, "作者");
+        assert_eq!(comic.name, "作品");
+        assert_eq!(comic.image, "https://example.test/cover.jpg");
+        assert_eq!(comic.category.title.as_deref(), Some("同人"));
+        assert_eq!(comic.category_sub.title.as_deref(), Some("单本"));
+        assert!(comic.liked);
+        assert!(comic.is_favorite);
+        assert_eq!(comic.update_at, 123);
+    }
+
+    #[test]
+    fn defaults_optional_comic_fields() {
+        let value = json!({
+            "search_query": "无封面",
+            "total": 1,
+            "content": [{ "id": "1", "name": "只有必填字段" }]
+        });
+
+        let resp: SearchRespData = serde_json::from_value(value).unwrap();
+        let comic = &resp.content[0];
+
+        assert_eq!(comic.author, "");
+        assert_eq!(comic.image, "");
+        assert_eq!(comic.category, CategoryRespData::default());
+        assert_eq!(comic.category_sub, CategorySubRespData::default());
+        assert!(!comic.liked);
+        assert!(!comic.is_favorite);
+        assert_eq!(comic.update_at, 0);
+    }
+
+    #[test]
+    fn accepts_null_or_invalid_total_as_zero() {
+        for total in [json!(null), json!("not-a-number"), json!("")] {
+            let resp: SearchRespData = serde_json::from_value(json!({
+                "search_query": "x",
+                "total": total,
+                "content": []
+            }))
+            .unwrap();
+            assert_eq!(resp.total, 0);
+        }
+    }
+
+    #[test]
+    fn uses_zero_when_total_is_missing() {
+        let resp: SearchRespData = serde_json::from_value(json!({
+            "search_query": "x",
+            "content": []
+        }))
+        .unwrap();
+
+        assert_eq!(resp.total, 0);
+    }
+
+    #[test]
+    fn rejects_non_scalar_total() {
+        let result = serde_json::from_value::<SearchRespData>(json!({
+            "search_query": "x",
+            "total": true,
+            "content": []
+        }));
+
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn serializes_with_api_field_names() {
+        let resp = SearchRespData {
+            search_query: "花".to_string(),
+            total: 1,
+            content: vec![ComicInSearchRespData {
+                id: "1".to_string(),
+                name: "作品".to_string(),
+                ..Default::default()
+            }],
+        };
+
+        let value = serde_json::to_value(&resp).unwrap();
+
+        assert_eq!(value["search_query"], "花");
+        assert_eq!(value["total"], 1);
+        assert!(value["content"][0].get("category_sub").is_some());
+        assert!(value["content"][0].get("categorySub").is_none());
+        assert!(value["content"][0].get("is_favorite").is_some());
+        assert!(value["content"][0].get("update_at").is_some());
+    }
+}

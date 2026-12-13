@@ -50,3 +50,69 @@ impl From<PromoteComicRespData> for ComicInSearchRespData {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn converts_all_optional_promote_fields() {
+        let comic = PromoteComicRespData {
+            id: "477089".to_string(),
+            author: "作者".to_string(),
+            name: "作品".to_string(),
+            image: Some("https://example.test/cover.jpg".to_string()),
+            category: Some(CategoryRespData {
+                id: Some("1".to_string()),
+                title: Some("同人".to_string()),
+            }),
+            category_sub: Some(CategorySubRespData {
+                id: Some("2".to_string()),
+                title: Some("单本".to_string()),
+            }),
+            liked: Some(true),
+            is_favorite: Some(true),
+            update_at: Some(123),
+        };
+
+        let converted = ComicInSearchRespData::from(comic);
+
+        assert_eq!(converted.id, "477089");
+        assert_eq!(converted.author, "作者");
+        assert_eq!(converted.name, "作品");
+        assert_eq!(converted.image, "https://example.test/cover.jpg");
+        assert_eq!(converted.category.title.as_deref(), Some("同人"));
+        assert_eq!(converted.category_sub.title.as_deref(), Some("单本"));
+        assert!(converted.liked);
+        assert!(converted.is_favorite);
+        assert_eq!(converted.update_at, 123);
+    }
+
+    #[test]
+    fn defaults_missing_promote_fields() {
+        let comic = PromoteComicRespData {
+            id: "1".to_string(),
+            author: "作者".to_string(),
+            name: "作品".to_string(),
+            ..Default::default()
+        };
+
+        let converted = ComicInSearchRespData::from(comic);
+
+        assert_eq!(converted.image, "");
+        assert_eq!(converted.category, CategoryRespData::default());
+        assert_eq!(converted.category_sub, CategorySubRespData::default());
+        assert!(!converted.liked);
+        assert!(!converted.is_favorite);
+        assert_eq!(converted.update_at, 0);
+    }
+
+    #[test]
+    fn parses_section_with_missing_content() {
+        let section: PromoteSectionRespData = serde_json::from_value(json!({})).unwrap();
+
+        assert!(section.content.is_empty());
+    }
+}
