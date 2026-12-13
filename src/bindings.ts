@@ -255,6 +255,9 @@ async authLogout() : Promise<void> {
 },
 async authChangePassword(currentPassword: string, newPassword: string) : Promise<void> {
     return await TAURI_INVOKE("auth_change_password", { currentPassword, newPassword });
+},
+async jmClearCredentials() : Promise<Config> {
+    return await TAURI_INVOKE("jm_clear_credentials");
 }
 }
 
@@ -408,6 +411,7 @@ function commandSpec(command: string, args: any): RequestSpec {
     case "auth_login": return { method: "POST", path: "/api/v1/auth/login", body: { username: a.username, password: a.password } }
     case "auth_logout": return { method: "POST", path: "/api/v1/auth/logout", transform: () => undefined }
     case "auth_change_password": return { method: "POST", path: "/api/v1/auth/password", body: { currentPassword: a.currentPassword, newPassword: a.newPassword }, transform: () => undefined }
+    case "jm_clear_credentials": return { method: "POST", path: "/api/v1/jm/credentials/clear" }
     case "show_path_in_file_manager": throw { err_title: "不支持", message: "Web 版不提供服务器文件管理器" }
     case "greet": return { method: "GET", path: "/api/v1/config", transform: () => "" }
     default: throw { err_title: "未知命令", message: `未知命令: ${command}` }

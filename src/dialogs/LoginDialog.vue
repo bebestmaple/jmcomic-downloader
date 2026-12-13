@@ -42,13 +42,17 @@ async function onLogin() {
   showing.value = false
 }
 
-function clearUsernameAndPasswordInConfig() {
-  if (store.config === undefined) {
-    return
+async function clearUsernameAndPasswordInConfig() {
+  try {
+    // 后端把空密码解释为“保持原密码”，所以必须调用专门的清除接口。
+    store.config = await commands.jmClearCredentials()
+    username.value = ''
+    password.value = ''
+    remember.value = false
+    message.success('已清除保存的 JM 用户名和密码')
+  } catch (error) {
+    message.error((error as { message?: string })?.message ?? '清除失败')
   }
-
-  store.config.username = ''
-  store.config.password = ''
 }
 </script>
 

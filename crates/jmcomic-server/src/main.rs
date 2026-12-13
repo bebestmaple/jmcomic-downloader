@@ -119,6 +119,10 @@ fn build_router(state: ServerState) -> Router {
             get(routes::get_config).put(routes::save_config),
         )
         .route("/api/v1/jm/login", post(routes::jm_login))
+        .route(
+            "/api/v1/jm/credentials/clear",
+            post(routes::clear_jm_credentials),
+        )
         .route("/api/v1/jm/search", get(routes::search))
         .route("/api/v1/jm/comics/:aid", get(routes::get_comic))
         .route(

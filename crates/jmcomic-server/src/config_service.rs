@@ -50,6 +50,19 @@ impl ConfigService {
         sanitized
     }
 
+    /// 显式清除已保存的 JM 账号密码。
+    ///
+    /// `save` 把空密码解释为“保持原密码”，所以“清除凭据”必须走单独入口，
+    /// 否则前端清空输入框后保存也无法真正删除数据库里的密码。
+    pub fn clear_credentials(&self) -> eyre::Result<Config> {
+        let mut config = self.load()?;
+        config.username.clear();
+        config.password.clear();
+        config.normalize();
+        self.db.save_config_json(&config.to_json()?)?;
+        Ok(config)
+    }
+
     pub fn save(&self, mut config: Config) -> eyre::Result<Config> {
         config.apply_paths(&self.paths);
         config.normalize();

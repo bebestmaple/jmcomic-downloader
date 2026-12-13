@@ -158,6 +158,26 @@ pub struct LogFileInfo {
 }
 
 #[instrument(level = "error", skip_all)]
+pub async fn clear_jm_credentials(
+    State(state): State<ServerState>,
+    Extension(user): Extension<CurrentUser>,
+) -> ApiResult<Json<Config>> {
+    let config = state
+        .config
+        .clear_credentials()
+        .map_err(|err| AppError::from_eyre("清除 JM 凭据失败", err))?;
+    state.app.replace_config(config.clone());
+    let _ = state.db.record_audit(
+        "jm_credentials_clear",
+        &user.username,
+        "清除已保存的 JM 凭据",
+    );
+    Ok(Json(crate::config_service::ConfigService::sanitize(
+        &config,
+    )))
+}
+
+#[instrument(level = "error", skip_all)]
 pub async fn get_config(State(state): State<ServerState>) -> Json<Config> {
     let config = state.app.config_ref().read().clone();
     Json(crate::config_service::ConfigService::sanitize(&config))
