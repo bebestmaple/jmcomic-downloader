@@ -14,6 +14,7 @@ use eyre::{eyre, WrapErr};
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 use crate::{
     db::{now_unix, Database},
@@ -28,6 +29,8 @@ const SESSION_TTL_SECONDS: i64 = 7 * 24 * 60 * 60;
 pub struct AuthService {
     db: Database,
     cookie_secure: bool,
+    // 登录会执行内存开销较大的 Argon2 校验；限制同时进行的尝试，避免并发爆破耗尽 CPU。
+    login_gate: std::sync::Arc<Semaphore>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -61,7 +64,11 @@ impl AuthService {
         let cookie_secure = std::env::var("COOKIE_SECURE")
             .map(|value| matches!(value.as_str(), "1" | "true" | "TRUE" | "yes"))
             .unwrap_or(false);
-        Self { db, cookie_secure }
+        Self {
+            db,
+            cookie_secure,
+            login_gate: std::sync::Arc::new(Semaphore::new(2)),
+        }
     }
 
     /// 首次启动必须由环境变量提供管理员账号；已有管理员后环境变量不再覆盖。
@@ -113,6 +120,16 @@ impl AuthService {
         self.db.update_password(user.id, &hash)?;
         self.db.delete_user_sessions(user.id)?;
         Ok(())
+    }
+
+    pub fn try_acquire_login(&self) -> Result<OwnedSemaphorePermit, AppError> {
+        self.login_gate.clone().try_acquire_owned().map_err(|_| {
+            AppError::new(
+                StatusCode::TOO_MANY_REQUESTS,
+                "too_many_requests",
+                "登录尝试过于频繁，请稍后再试",
+            )
+        })
     }
 
     pub fn login(&self, username: &str, password: &str) -> Result<LoginResult, AppError> {
@@ -284,6 +301,8 @@ pub async fn login_handler(
     Json(payload): Json<LoginRequest>,
 ) -> Result<Response, AppError> {
     let username = payload.username.trim();
+    // 认证成功或失败都会在离开作用域时释放名额。
+    let _permit = state.auth.try_acquire_login()?;
     match state.auth.login(username, &payload.password) {
         Ok(result) => {
             let body = Json(result.user);
