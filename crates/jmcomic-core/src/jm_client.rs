@@ -73,7 +73,7 @@ impl ApiPath {
 pub struct JmClient {
     app: AppHandle,
     api_client: Arc<RwLock<ClientWithMiddleware>>,
-    api_jar: Arc<Jar>,
+    api_jar: Arc<RwLock<Arc<Jar>>>,
     api_failover: Arc<ApiFailover>,
     img_client: Arc<RwLock<ClientWithMiddleware>>,
 }
@@ -83,6 +83,7 @@ impl JmClient {
         let api_jar = Arc::new(Jar::default());
         let api_client = create_api_client(&app, &api_jar);
         let api_client = Arc::new(RwLock::new(api_client));
+        let api_jar = Arc::new(RwLock::new(api_jar));
 
         let img_client = create_img_client(&app);
         let img_client = Arc::new(RwLock::new(img_client));
@@ -97,11 +98,24 @@ impl JmClient {
     }
 
     pub fn reload_client(&self) {
-        let api_client = create_api_client(&self.app, &self.api_jar);
+        // 代理模式等配置变化只重建客户端，沿用现有 Cookie Jar，保留 JM 登录状态。
+        let jar = self.api_jar.read().clone();
+        let api_client = create_api_client(&self.app, &jar);
         *self.api_client.write() = api_client;
         self.api_failover.reset();
         let img_client = create_img_client(&self.app);
         *self.img_client.write() = img_client;
+    }
+
+    /// 清除 JM 登录会话：换一个空的 Cookie Jar 并重建 API 客户端。
+    ///
+    /// reqwest 的 `Jar` 不支持删除单个 Cookie，所以只能整体替换。
+    pub fn clear_session(&self) {
+        let jar = Arc::new(Jar::default());
+        let api_client = create_api_client(&self.app, &jar);
+        *self.api_client.write() = api_client;
+        *self.api_jar.write() = jar;
+        self.api_failover.reset();
     }
 
     async fn jm_request(

@@ -47,10 +47,11 @@ async function clearUsernameAndPasswordInConfig() {
   try {
     // 后端把空密码解释为“保持原密码”，所以必须调用专门的清除接口。
     store.config = await commands.jmClearCredentials()
+    store.userProfile = undefined
     username.value = ''
     password.value = ''
     remember.value = false
-    message.success('已清除保存的 JM 用户名和密码')
+    message.success('已清除保存的 JM 用户名和密码，并退出 JM 登录')
   } catch (error) {
     message.error((error as { message?: string })?.message ?? '清除失败')
   }

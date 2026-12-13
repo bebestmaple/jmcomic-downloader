@@ -169,6 +169,8 @@ pub async fn clear_jm_credentials(
         .clear_credentials()
         .map_err(|err| AppError::from_eyre("清除 JM 凭据失败", err))?;
     state.app.replace_config(config.clone());
+    // 同时丢弃内存中的 JM Cookie，清除凭据后立即回到未登录状态。
+    state.app.jm_client_ref().clear_session();
     let _ = state.db.record_audit(
         "jm_credentials_clear",
         &user.username,
