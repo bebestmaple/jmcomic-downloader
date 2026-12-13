@@ -44,7 +44,7 @@ cp .env.example .env
 docker compose up -d
 ```
 
-打开 `http://服务器IP:9063`，使用管理员账号登录。端口可通过 `.env` 中的 `JMCOMIC_PORT` 修改，例如 `JMCOMIC_PORT=8080`。
+打开 `http://服务器IP:9063`，使用管理员账号登录。端口可通过 `.env` 中的 `PORT` 修改，例如 `PORT=8080`。
 
 `docker-compose.yml` 给容器自身的 `json-file` 日志设置了 10MB × 3 轮转，避免 Docker 日志无限增长；应用内的文件日志仍按设置页的保留天数轮转。
 
@@ -85,9 +85,8 @@ Dockerfile 使用 BuildKit 缓存 Cargo 依赖和 pnpm 包；需要 Docker 23+�
 | --- | --- | --- |
 | `ADMIN_USERNAME` | 无 | 首次初始化管理员用户名，必填 |
 | `ADMIN_PASSWORD` | 无 | 首次初始化管理员密码，必填 |
-| `PORT` | `9063` | 监听端口；未设置 `SERVER_ADDR` 时生效 |
+| `PORT` | `9063` | 监听端口；Docker Compose 同时用于宿主机映射，未设置 `SERVER_ADDR` 时生效 |
 | `SERVER_ADDR` | 空 | 完整监听地址，优先级高于 `PORT`，例如 `0.0.0.0:8080` |
-| `JMCOMIC_PORT` | `9063` | Docker Compose 的宿主机与容器映射端口 |
 | `DATA_DIR` | `/data` | 数据根目录 |
 | `DOWNLOAD_DIR` | `$DATA_DIR/downloads` | 下载目录 |
 | `EXPORT_DIR` | `$DATA_DIR/exports` | 导出目录 |
