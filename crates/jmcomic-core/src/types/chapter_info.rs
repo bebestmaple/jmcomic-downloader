@@ -85,8 +85,7 @@ impl ChapterInfo {
         let chapter_json = serde_json::to_string_pretty(&chapter_info)
             .wrap_err("将ChapterInfo序列化为json失败")?;
 
-        std::fs::write(&metadata_path, chapter_json)
-            .wrap_err(format!("写入文件`{}`失败", metadata_path.display()))?;
+        crate::utils::write_file_atomically(&metadata_path, chapter_json)?;
         // 章节元数据保存后增量更新章节扫描缓存，避免批量下载时每次都全量扫描。
         utils::update_scanned_comic_chapter(
             self.chapter_id,

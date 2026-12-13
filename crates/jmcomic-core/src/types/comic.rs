@@ -267,8 +267,7 @@ impl Comic {
         let comic_json =
             serde_json::to_string_pretty(&comic).wrap_err("将Comic序列化为json失败")?;
 
-        std::fs::write(&metadata_path, comic_json)
-            .wrap_err(format!("写入文件`{}`失败", metadata_path.display()))?;
+        crate::utils::write_file_atomically(&metadata_path, comic_json)?;
 
         Ok(())
     }

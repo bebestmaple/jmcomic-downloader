@@ -1,7 +1,12 @@
 use std::{
     collections::HashMap,
+    fs,
     path::{Path, PathBuf},
-    sync::{Arc, OnceLock},
+    process,
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc, OnceLock,
+    },
     time::{Duration, Instant},
 };
 
@@ -13,6 +18,27 @@ use tracing::instrument;
 use zhconv::{zhconv, Variant};
 
 use crate::{config::DirNameNormalization, extensions::AppHandleExt, types::Comic};
+
+static TEMP_FILE_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+
+/// 先写同目录临时文件再原子改名，避免进程在写入途中退出时留下半截 JSON。
+/// 元数据和章节元数据是库存扫描的唯一来源，损坏后很难人工恢复。
+pub fn write_file_atomically(path: &Path, contents: impl AsRef<[u8]>) -> eyre::Result<()> {
+    let parent = path
+        .parent()
+        .ok_or_eyre(format!("`{}`没有父目录", path.display()))?;
+    let file_name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_eyre(format!("`{}`文件名不是有效 UTF-8", path.display()))?;
+    let sequence = TEMP_FILE_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+    let temp_path = parent.join(format!(".{file_name}.tmp-{}-{sequence}", process::id()));
+    let result = fs::write(&temp_path, contents).and_then(|()| fs::rename(&temp_path, path));
+    if result.is_err() {
+        let _ = fs::remove_file(&temp_path);
+    }
+    result.wrap_err(format!("原子写入`{}`失败", path.display()))
+}
 
 pub fn filename_filter(s: &str) -> String {
     s.chars()
@@ -367,4 +393,25 @@ pub async fn get_comic(app: AppHandle, aid: i64) -> eyre::Result<Comic> {
     let comic = Comic::from_comic_resp_data(&app, comic_resp_data)?;
 
     Ok(comic)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::write_file_atomically;
+
+    #[test]
+    fn atomic_write_replaces_existing_file_without_leftovers() {
+        let dir = std::env::temp_dir().join(format!(
+            "jmcomic-atomic-write-{}-{}",
+            std::process::id(),
+            line!()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("元数据.json");
+        write_file_atomically(&path, "v1").unwrap();
+        write_file_atomically(&path, "v2").unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "v2");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }
