@@ -441,7 +441,14 @@ pub async fn download_all_favorites(State(state): State<ServerState>) -> ApiResu
         .total
         .parse::<i64>()
         .map_err(|err| AppError::from_eyre("获取收藏夹失败", err.into()))?;
-    let page_count = (total / count) + 1;
+    if count <= 0 {
+        return Err(AppError::from_eyre(
+            "获取收藏夹失败",
+            eyre!("收藏夹返回的每页数量为 {count}"),
+        ));
+    }
+    // 收藏夹接口从 1 开始分页，第一页已经取过，剩余页数用向上取整计算。
+    let page_count = total / count + i64::from(total % count != 0);
 
     let sem = Arc::new(Semaphore::new(5));
     let mut join_set = JoinSet::new();

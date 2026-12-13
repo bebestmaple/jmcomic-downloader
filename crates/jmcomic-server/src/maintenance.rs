@@ -41,10 +41,12 @@ pub async fn run_startup_cleanup(state: ServerState) -> eyre::Result<()> {
             * 3600,
     );
     tokio::task::spawn_blocking(move || {
+        // 先恢复“旧章节目录已备份、新目录尚未改名”的中断现场，再清理临时文件。
+        let (recovered, discarded) = recover_chapter_backups(&paths.download_dir)?;
         let removed = cleanup_part_files(&paths.download_dir, &paths.temp_dir)?;
         let zero = cleanup_zero_byte_images(&paths.download_dir)?;
         let orphan = cleanup_orphan_temp_dirs(&paths.download_dir, &active, retention)?;
-        info!(removed, zero, orphan, "启动清理完成");
+        info!(recovered, discarded, removed, zero, orphan, "启动清理完成");
         Ok::<_, eyre::Report>(())
     })
     .await??;
@@ -102,6 +104,72 @@ fn active_temp_dirs(state: &ServerState) -> eyre::Result<HashSet<PathBuf>> {
         }
     }
     Ok(active)
+}
+
+/// 恢复章节替换中途崩溃留下的备份目录。
+///
+/// `rename_temp_download_dir` 会先把旧章节目录改名为 `.<章节名>.replacing-<uuid>`，
+/// 再把新目录改名为正式名称。如果进程在两次 rename 之间退出，就会留下备份目录：
+/// 正式目录不存在时把备份改回去，正式目录已存在时删除旧备份。
+fn recover_chapter_backups(root: &Path) -> eyre::Result<(usize, usize)> {
+    if !root.exists() {
+        return Ok((0, 0));
+    }
+
+    let mut recovered = 0;
+    let mut discarded = 0;
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let entries = match std::fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(_) => continue,
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Ok(file_type) = entry.file_type() else {
+                continue;
+            };
+            if file_type.is_symlink() || !file_type.is_dir() {
+                continue;
+            }
+
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            let Some((prefix, _)) = name.rsplit_once(".replacing-") else {
+                // 不进入下载中的临时目录，避免把其中的文件误当成章节备份。
+                if !name.starts_with(".下载中-") {
+                    stack.push(path);
+                }
+                continue;
+            };
+            if !prefix.starts_with('.') || prefix.len() <= 1 {
+                stack.push(path);
+                continue;
+            }
+
+            let original = path.with_file_name(&prefix[1..]);
+            if original.is_dir() {
+                // 新目录已经替换成功，旧备份可以直接删除。
+                if std::fs::remove_dir_all(&path).is_ok() {
+                    discarded += 1;
+                }
+            } else if !original.exists() {
+                // 新目录尚未替换，恢复旧章节目录。
+                if std::fs::rename(&path, &original).is_ok() {
+                    recovered += 1;
+                } else {
+                    warn!(backup = %path.display(), "恢复章节目录备份失败");
+                }
+            } else {
+                warn!(
+                    backup = %path.display(),
+                    original = %original.display(),
+                    "章节目录备份与正式路径冲突，已保留备份"
+                );
+            }
+        }
+    }
+    Ok((recovered, discarded))
 }
 
 fn cleanup_part_files(download_dir: &Path, temp_dir: &Path) -> eyre::Result<usize> {
@@ -261,4 +329,49 @@ fn walk_files(root: &Path, action: &mut impl FnMut(&Path) -> bool) -> eyre::Resu
         }
     }
     Ok(removed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_root() -> PathBuf {
+        let root = std::env::temp_dir().join(format!("jm-maintenance-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        root
+    }
+
+    #[test]
+    fn restores_chapter_backup_when_original_is_missing() {
+        let root = temp_root();
+        let original = root.join("第1话");
+        let backup = root.join(".第1话.replacing-test");
+        std::fs::create_dir_all(&backup).unwrap();
+        std::fs::write(backup.join("0001.webp"), b"old").unwrap();
+
+        let (recovered, discarded) = recover_chapter_backups(&root).unwrap();
+
+        assert_eq!((recovered, discarded), (1, 0));
+        assert!(!backup.exists());
+        assert_eq!(std::fs::read(original.join("0001.webp")).unwrap(), b"old");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn discards_backup_when_replacement_already_succeeded() {
+        let root = temp_root();
+        let original = root.join("第1话");
+        let backup = root.join(".第1话.replacing-test");
+        std::fs::create_dir_all(&original).unwrap();
+        std::fs::create_dir_all(&backup).unwrap();
+        std::fs::write(original.join("0001.webp"), b"new").unwrap();
+        std::fs::write(backup.join("0001.webp"), b"old").unwrap();
+
+        let (recovered, discarded) = recover_chapter_backups(&root).unwrap();
+
+        assert_eq!((recovered, discarded), (0, 1));
+        assert!(!backup.exists());
+        assert_eq!(std::fs::read(original.join("0001.webp")).unwrap(), b"new");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
 }
