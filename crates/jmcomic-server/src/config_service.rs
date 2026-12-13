@@ -28,7 +28,15 @@ impl ConfigService {
         let raw = self.db.load_config_json()?;
         let mut config = Config::from_json(&raw, &self.paths);
         if config.password.starts_with(ENC_PREFIX) {
-            config.password = self.cipher.decrypt(&config.password)?;
+            // 恢复备份时可能只带走了数据库、漏掉 secrets/jm.key。此时不要让整个服务启动失败，
+            // 清空 JM 密码让用户重新登录即可。
+            match self.cipher.decrypt(&config.password) {
+                Ok(password) => config.password = password,
+                Err(err) => {
+                    tracing::warn!(error = ?err, "JM 密码解密失败，已清空，请在设置中重新登录 JM");
+                    config.password.clear();
+                }
+            }
         }
         config.apply_paths(&self.paths);
         config.normalize();

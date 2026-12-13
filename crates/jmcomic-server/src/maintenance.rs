@@ -74,7 +74,8 @@ async fn run_daily_maintenance(state: ServerState) -> eyre::Result<()> {
     tokio::task::spawn_blocking(move || {
         let orphan = cleanup_orphan_temp_dirs(&paths.download_dir, &active, retention)?;
         let zips = cleanup_old_files(&paths.temp_dir.join("downloads"), zip_ttl, Some("zip"))?
-            + cleanup_old_files(&paths.temp_dir, zip_ttl, Some("zip"))?;
+            + cleanup_old_files(&paths.temp_dir, zip_ttl, Some("zip"))?
+            + cleanup_old_backups(&paths.temp_dir, Duration::from_secs(3600))?;
         let exports = if export_days > 0 {
             cleanup_old_files(
                 &paths.export_dir,
@@ -277,6 +278,30 @@ fn find_temp_dirs(root: &Path) -> eyre::Result<Vec<PathBuf>> {
         }
     }
     Ok(dirs)
+}
+
+/// 清理异常退出后遗留的数据库备份文件（正常下载会在 10 分钟后自行删除）。
+fn cleanup_old_backups(root: &Path, retention: Duration) -> eyre::Result<usize> {
+    if !root.exists() {
+        return Ok(0);
+    }
+    let cutoff = SystemTime::now()
+        .checked_sub(retention)
+        .unwrap_or(SystemTime::UNIX_EPOCH);
+    walk_files(root, &mut |path| {
+        let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+            return false;
+        };
+        if !name.starts_with("jmcomic-backup-") || !name.ends_with(".db") {
+            return false;
+        }
+        let Some(metadata) = path.metadata().ok() else {
+            return false;
+        };
+        metadata.is_file()
+            && metadata.modified().unwrap_or(SystemTime::UNIX_EPOCH) < cutoff
+            && std::fs::remove_file(path).is_ok()
+    })
 }
 
 fn cleanup_old_files(

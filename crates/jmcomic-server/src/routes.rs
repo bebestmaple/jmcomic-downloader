@@ -883,7 +883,8 @@ fn zip_directory(source: &Path, output: &Path) -> eyre::Result<()> {
 
     let file = std::fs::File::create(output)
         .wrap_err_with(|| format!("创建临时 ZIP `{}` 失败", output.display()))?;
-    let mut zip_writer = zip::ZipWriter::new(std::io::BufWriter::new(file));
+    // 目录打包主要是大文件顺序拷贝，1MB 缓冲能明显减少系统调用次数。
+    let mut zip_writer = zip::ZipWriter::new(std::io::BufWriter::with_capacity(1024 * 1024, file));
     let options =
         zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
 
@@ -964,6 +965,41 @@ async fn run_export(
             Err(AppError::from_eyre("导出失败", err))
         }
     }
+}
+
+/// 下载数据库的一致性快照。备份文件放在临时目录，10 分钟后自动删除。
+pub async fn download_database_backup(
+    State(state): State<ServerState>,
+    Extension(user): Extension<CurrentUser>,
+) -> ApiResult<Response> {
+    let filename = format!(
+        "jmcomic-backup-{}.db",
+        chrono::Local::now().format("%Y%m%d-%H%M%S")
+    );
+    let backup_path = state.paths.temp_dir.join(&filename);
+    if let Some(parent) = backup_path.parent() {
+        tokio::fs::create_dir_all(parent)
+            .await
+            .map_err(AppError::internal)?;
+    }
+    let db = state.db.clone();
+    let path = backup_path.clone();
+    tokio::task::spawn_blocking(move || db.backup_to(&path))
+        .await
+        .map_err(AppError::internal)??;
+
+    state
+        .db
+        .record_audit("database_backup", &user.username, &filename)
+        .ok();
+
+    let cleanup_path = backup_path.clone();
+    tokio::spawn(async move {
+        sleep(Duration::from_secs(600)).await;
+        let _ = tokio::fs::remove_file(cleanup_path).await;
+    });
+
+    stream_path(&backup_path, &filename, "application/x-sqlite3").await
 }
 
 pub async fn get_logs_dir_size(State(state): State<ServerState>) -> ApiResult<Json<u64>> {

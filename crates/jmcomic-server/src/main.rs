@@ -10,6 +10,7 @@ use std::{fs::OpenOptions, sync::Arc};
 
 use axum::{
     extract::{DefaultBodyLimit, State},
+    http::{header, HeaderValue},
     middleware,
     routing::{delete, get, post},
     Router,
@@ -18,7 +19,9 @@ use eyre::{eyre, WrapErr};
 use fs2::FileExt;
 use jmcomic_core::{logger, paths::AppPaths, AppHandle};
 use tokio::net::TcpListener;
+use tower::ServiceBuilder;
 use tower_http::{
+    compression::CompressionLayer,
     services::{ServeDir, ServeFile},
     trace::TraceLayer,
 };
@@ -173,6 +176,10 @@ fn build_router(state: ServerState) -> Router {
         .route("/api/v1/logs/files", get(routes::list_log_files))
         .route("/api/v1/logs/content", get(routes::read_log_file))
         .route("/api/v1/logs/download", get(routes::download_log_file))
+        .route(
+            "/api/v1/admin/backup",
+            get(routes::download_database_backup),
+        )
         .route("/api/v1/sync/comic", post(routes::get_synced_comic))
         .route(
             "/api/v1/sync/favorite",
@@ -207,16 +214,43 @@ async fn spa_or_api_not_found(
 ) -> axum::response::Response {
     use axum::response::IntoResponse;
 
-    let path = request.uri().path();
+    let path = request.uri().path().to_string();
     if path == "/api" || path.starts_with("/api/") {
         return crate::error::AppError::not_found("接口不存在").into_response();
     }
 
-    let static_service = ServeDir::new(&state.paths.static_dir)
-        .fallback(ServeFile::new(state.paths.static_dir.join("index.html")));
+    // 带哈希的静态资源可以长期缓存；入口 HTML 必须每次校验，否则升级后可能加载到已删除的旧资源。
+    let is_html = path == "/" || path.ends_with(".html");
+    let is_asset = path.starts_with("/assets/");
+    // 只对静态资源启用压缩；SSE 走独立路由，不会被压缩层缓冲。
+    let static_service = ServiceBuilder::new()
+        .layer(CompressionLayer::new())
+        .service(
+            ServeDir::new(&state.paths.static_dir)
+                .fallback(ServeFile::new(state.paths.static_dir.join("index.html"))),
+        );
     match tower::ServiceExt::oneshot(static_service, request).await {
         // ServeDir 的响应体类型和 axum 的 Body 不同，这里做一次包装。
-        Ok(response) => response.map(axum::body::Body::new),
+        Ok(mut response) => {
+            // SPA 回退也会把 index.html 返回给 `/comics/123` 之类的路径，
+            // 因此不能只看请求路径，还要看实际响应类型。
+            let response_is_html = response
+                .headers()
+                .get(header::CONTENT_TYPE)
+                .and_then(|value| value.to_str().ok())
+                .is_some_and(|value| value.starts_with("text/html"));
+            if is_html || response_is_html {
+                response
+                    .headers_mut()
+                    .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+            } else if is_asset {
+                response.headers_mut().insert(
+                    header::CACHE_CONTROL,
+                    HeaderValue::from_static("public, max-age=31536000, immutable"),
+                );
+            }
+            response.map(axum::body::Body::new)
+        }
         Err(_) => crate::error::AppError::internal("读取前端静态文件失败").into_response(),
     }
 }

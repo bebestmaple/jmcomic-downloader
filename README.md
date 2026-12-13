@@ -100,6 +100,8 @@ location / {
 
 ## 备份与升级
 
+也可以在 Web 设置页点击“下载数据库备份”，后端会用 `VACUUM INTO` 生成一致性快照（包含 WAL 中尚未落盘的数据）。
+
 升级前备份整个 `/data`，至少包含 `db/jmcomic.db` 和 `secrets/jm.key`。SQLite 使用 WAL 模式，在线备份请同时复制 `jmcomic.db`、`jmcomic.db-wal`、`jmcomic.db-shm`，或先停止容器再复制。不要将 SQLite 放在 NFS/SMB 等网络文件系统上。
 
 恢复时把备份目录放回 `/data`，保持文件所有者 UID 1000，然后启动容器。

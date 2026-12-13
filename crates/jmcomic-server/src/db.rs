@@ -293,6 +293,17 @@ impl Database {
         Ok(())
     }
 
+    /// 使用 `VACUUM INTO` 生成一致性快照，WAL 中尚未落盘的数据也会包含在内。
+    pub fn backup_to(&self, path: &Path) -> eyre::Result<()> {
+        if path.exists() {
+            return Err(eyre!("备份目标已存在: {}", path.display()));
+        }
+        let conn = self.lock()?;
+        conn.execute("VACUUM INTO ?1", params![path.to_string_lossy()])
+            .wrap_err("生成数据库备份失败")?;
+        Ok(())
+    }
+
     /// 删除已经结束且超过保留期的下载任务快照。
     ///
     /// 每条任务记录都带有整本漫画的 JSON，数量多了以后数据库会迅速膨胀；
