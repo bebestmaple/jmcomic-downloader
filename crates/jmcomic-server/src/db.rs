@@ -46,7 +46,7 @@ pub struct SessionRow {
 }
 
 fn encode_task_json(value: &str) -> eyre::Result<String> {
-    let mut encoder = GzEncoder::new(Vec::new(), Compression::new(3));
+    let mut encoder = GzEncoder::new(Vec::new(), Compression::fast());
     encoder
         .write_all(value.as_bytes())
         .wrap_err("压缩任务快照失败")?;

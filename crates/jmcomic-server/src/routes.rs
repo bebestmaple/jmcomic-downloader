@@ -12,7 +12,7 @@ use axum::{
     http::{header, HeaderValue, StatusCode},
     response::{
         sse::{Event, KeepAlive, Sse},
-        Response,
+        IntoResponse, Response,
     },
     Json,
 };
@@ -974,7 +974,7 @@ pub async fn download_database_backup(
 ) -> ApiResult<Response> {
     let filename = format!(
         "jmcomic-backup-{}.db",
-        chrono::Local::now().format("%Y%m%d-%H%M%S")
+        chrono::Local::now().format("%Y%m%d-%H%M%S-%3f")
     );
     let backup_path = state.paths.temp_dir.join(&filename);
     if let Some(parent) = backup_path.parent() {
@@ -1180,26 +1180,34 @@ pub async fn get_synced_comic_in_weekly(
 }
 
 /// SSE 事件流。断线后客户端重新拉取 `/download-tasks` 快照即可恢复进度。
-pub async fn events(
-    State(state): State<ServerState>,
-) -> Sse<impl futures_util::Stream<Item = Result<Event, Infallible>>> {
+pub async fn events(State(state): State<ServerState>) -> Response {
     let receiver = state.app.events().subscribe();
     let stream = BroadcastStream::new(receiver).filter_map(|message| async move {
         match message {
             Ok(event) => {
                 let data =
                     serde_json::to_string(&event.data).unwrap_or_else(|_| "null".to_string());
-                Some(Ok(Event::default().event(event.event).data(data)))
+                Some(Ok::<Event, Infallible>(
+                    Event::default().event(event.event).data(data),
+                ))
             }
             Err(tokio_stream::wrappers::errors::BroadcastStreamRecvError::Lagged(skipped)) => {
                 tracing::warn!(skipped, "SSE 客户端落后，发送重同步事件");
-                Some(Ok(Event::default()
-                    .event("resync")
-                    .data(skipped.to_string())))
+                Some(Ok::<Event, Infallible>(
+                    Event::default().event("resync").data(skipped.to_string()),
+                ))
             }
         }
     });
-    Sse::new(stream).keep_alive(KeepAlive::default())
+    let mut response = Sse::new(stream)
+        .keep_alive(KeepAlive::default())
+        .into_response();
+    // 让 Nginx 等反向代理不要缓冲事件流，否则进度会延迟到连接结束才显示。
+    response.headers_mut().insert(
+        "x-accel-buffering",
+        axum::http::HeaderValue::from_static("no"),
+    );
+    response
 }
 
 fn default_page() -> i64 {
