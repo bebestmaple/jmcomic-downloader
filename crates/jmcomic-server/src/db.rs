@@ -130,6 +130,13 @@ impl Database {
         self.conn.lock().map_err(|_| eyre!("数据库连接锁已中毒"))
     }
 
+    pub fn ping(&self) -> eyre::Result<()> {
+        let conn = self.lock()?;
+        conn.query_row("SELECT 1", [], |_| Ok(()))
+            .wrap_err("数据库健康检查失败")?;
+        Ok(())
+    }
+
     pub fn load_config_json(&self) -> eyre::Result<String> {
         let conn = self.lock()?;
         conn.query_row("SELECT config_json FROM settings WHERE id = 1", [], |row| {

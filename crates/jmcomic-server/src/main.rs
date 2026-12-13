@@ -312,8 +312,18 @@ fn spawn_jm_auto_login(app: AppHandle) {
     });
 }
 
-async fn health(State(state): State<ServerState>) -> axum::Json<routes::HealthResponse> {
-    axum::Json(routes::health_response(&state))
+async fn health(State(state): State<ServerState>) -> Response {
+    use axum::response::IntoResponse;
+
+    if let Err(err) = state.db.ping() {
+        warn!(error = ?err, "健康检查失败");
+        return (
+            axum::http::StatusCode::SERVICE_UNAVAILABLE,
+            axum::Json(serde_json::json!({"status": "unhealthy"})),
+        )
+            .into_response();
+    }
+    axum::Json(routes::health_response(&state)).into_response()
 }
 
 fn acquire_instance_lock(paths: &AppPaths) -> eyre::Result<std::fs::File> {
