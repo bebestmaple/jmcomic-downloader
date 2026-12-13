@@ -9,6 +9,22 @@ export const useStore = defineStore('store', () => {
   const pickedComic = ref<Comic>()
   const currentTabName = ref<CurrentTabName>('search')
   const progresses = ref<Map<number, ProgressData>>(new Map())
+  // 下载事件不再携带整本Comic，按id缓存一份，供失败任务重试时重新创建任务
+  const comicCache = ref<Map<number, Comic>>(new Map())
+  const COMIC_CACHE_MAX_ENTRIES = 16
+
+  // 只保留最近使用的少量漫画，避免长时间使用后缓存整本漫画导致内存持续增长
+  function cacheComic(comic: Comic) {
+    comicCache.value.delete(comic.id)
+    comicCache.value.set(comic.id, comic)
+    while (comicCache.value.size > COMIC_CACHE_MAX_ENTRIES) {
+      const oldestComicId = comicCache.value.keys().next().value
+      if (oldestComicId === undefined) {
+        break
+      }
+      comicCache.value.delete(oldestComicId)
+    }
+  }
   const getFavoriteResult = ref<GetFavoriteResult>()
   const searchResult = ref<SearchResult>()
   const progressesPaneTabName = ref<ProgressesPaneTabName>('uncompleted')
@@ -21,6 +37,8 @@ export const useStore = defineStore('store', () => {
     pickedComic,
     currentTabName,
     progresses,
+    comicCache,
+    cacheComic,
     getFavoriteResult,
     searchResult,
     progressesPaneTabName,

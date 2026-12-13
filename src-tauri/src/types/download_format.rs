@@ -17,4 +17,12 @@ impl DownloadFormat {
             DownloadFormat::Webp => "webp",
         }
     }
+
+    pub fn to_image_format(self) -> image::ImageFormat {
+        match self {
+            DownloadFormat::Jpeg => image::ImageFormat::Jpeg,
+            DownloadFormat::Png => image::ImageFormat::Png,
+            DownloadFormat::Webp => image::ImageFormat::WebP,
+        }
+    }
 }

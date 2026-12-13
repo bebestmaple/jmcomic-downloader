@@ -192,7 +192,11 @@ fn cbz_internal(
         // 创建cbz文件
         let zip_file = std::fs::File::create(&zip_path)
             .wrap_err(format!("创建文件`{}`失败", zip_path.display()))?;
-        let mut zip_writer = ZipWriter::new(zip_file);
+        // BufWriter 减少小写入次数；图片本身已经压缩，ZIP 内直接使用 Stored，
+        // 避免对 JPEG/WebP/PNG 再做一次无意义的 Deflate 压缩，导出CPU占用会明显下降。
+        let mut zip_writer = ZipWriter::new(std::io::BufWriter::new(zip_file));
+        let image_options =
+            SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
         // 把ComicInfo.xml写入cbz
         zip_writer
             .start_file("ComicInfo.xml", SimpleFileOptions::default())
@@ -213,7 +217,7 @@ fn cbz_internal(
                 .ok_or_eyre(format!("获取`{}`的文件名失败", image_path.display()))?;
             // 将文件写入cbz
             zip_writer
-                .start_file(filename, SimpleFileOptions::default())
+                .start_file(filename, image_options)
                 .wrap_err(format!("在`{}`创建`{filename}`失败", zip_path.display()))?;
             let mut file = std::fs::File::open(&image_path)
                 .wrap_err(format!("打开`{}`失败", image_path.display()))?;
@@ -224,9 +228,12 @@ fn cbz_internal(
             ))?;
         }
 
-        zip_writer
+        let mut buffered_writer = zip_writer
             .finish()
             .wrap_err(format!("关闭`{}`失败", zip_path.display()))?;
+        buffered_writer
+            .flush()
+            .wrap_err(format!("刷新`{}`失败", zip_path.display()))?;
 
         // 更新章节导出状态
         chapter_info.is_cbz_exported = true;

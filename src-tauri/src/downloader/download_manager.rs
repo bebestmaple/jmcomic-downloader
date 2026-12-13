@@ -11,7 +11,7 @@ use eyre::{eyre, WrapErr};
 use parking_lot::RwLock;
 use tauri::{AppHandle, Manager};
 use tauri_specta::Event;
-use tokio::sync::Semaphore;
+use tokio::sync::{Mutex, Semaphore};
 use tracing::instrument;
 
 use crate::{
@@ -26,6 +26,9 @@ pub struct DownloadManager {
     pub app: AppHandle,
     pub chapter_sem: Arc<Semaphore>,
     pub img_sem: Arc<Semaphore>,
+    /// 同一本漫画的多个章节可能同时开始下载，用按漫画ID区分的锁避免重复请求同一张封面；
+    /// 不同漫画之间不互相阻塞，避免批量下载收藏夹时封面请求被全局串行化。
+    pub cover_locks: parking_lot::Mutex<HashMap<i64, Arc<Mutex<()>>>>,
     pub byte_per_sec: Arc<AtomicU64>,
     pub download_tasks: RwLock<HashMap<i64, Arc<DownloadTask>>>,
 }
@@ -42,6 +45,7 @@ impl DownloadManager {
             app: app.clone(),
             chapter_sem: Arc::new(Semaphore::new(chapter_concurrency)),
             img_sem: Arc::new(Semaphore::new(img_concurrency)),
+            cover_locks: parking_lot::Mutex::new(HashMap::new()),
             byte_per_sec: Arc::new(AtomicU64::new(0)),
             download_tasks: RwLock::new(HashMap::new()),
         };
@@ -54,20 +58,32 @@ impl DownloadManager {
         manager
     }
 
+    /// 获取指定漫画的封面锁。不同漫画使用不同锁，同一漫画的章节共享同一把锁。
+    pub fn cover_lock(&self, comic_id: i64) -> Arc<Mutex<()>> {
+        self.cover_locks
+            .lock()
+            .entry(comic_id)
+            .or_insert_with(|| Arc::new(Mutex::new(())))
+            .clone()
+    }
+
     #[instrument(
         level = "error",
         skip_all,
         fields(comic_id = comic.id, comic_title = comic.name)
     )]
-    pub fn create_download_tasks(&self, mut comic: Comic, chapter_ids: &[i64]) {
+    pub fn create_download_tasks(&self, mut comic: Comic, chapter_ids: &[i64]) -> eyre::Result<()> {
         use DownloadTaskState::{Downloading, Paused, Pending};
 
-        if let Err(err) = comic.ensure_download_dir_fields(&self.app) {
-            let err_title = "批量创建下载任务失败";
-            let message = err.to_message();
-            tracing::error!(err_title, message);
-            return;
-        }
+        comic
+            .ensure_download_dir_fields(&self.app)
+            .wrap_err("更新下载目录字段失败")?;
+        // 整本漫画的元数据只需在创建任务时保存一次。
+        // 旧实现会在每个章节开始时重复克隆并序列化整本漫画，
+        // 章节数较多时会产生大量重复的JSON序列化和磁盘写入。
+        comic.save_comic_metadata().wrap_err("保存漫画元数据失败")?;
+        // 所有章节任务共享同一份Comic，避免每个任务克隆整本漫画（含全部章节信息）。
+        let comic = Arc::new(comic);
 
         let mut tasks = self.download_tasks.write();
         for chapter_id in chapter_ids {
@@ -109,6 +125,8 @@ impl DownloadManager {
 
             tasks.insert(*chapter_id, task);
         }
+
+        Ok(())
     }
 
     async fn emit_download_speed_loop(app: AppHandle, byte_per_sec: Arc<AtomicU64>) {
@@ -133,8 +151,15 @@ impl DownloadManager {
             chapter_id = chapter_id
         )
     )]
-    pub fn create_download_task(&self, comic: Comic, chapter_id: i64) -> eyre::Result<()> {
+    pub fn create_download_task(&self, mut comic: Comic, chapter_id: i64) -> eyre::Result<()> {
         use DownloadTaskState::{Downloading, Paused, Pending};
+
+        comic
+            .ensure_download_dir_fields(&self.app)
+            .wrap_err("更新下载目录字段失败")?;
+        // 与批量创建保持一致：先保存一次漫画元数据，章节开始时只需检查文件是否存在。
+        comic.save_comic_metadata().wrap_err("保存漫画元数据失败")?;
+        let comic = Arc::new(comic);
 
         let comic_title = comic.name.clone();
         let mut tasks = self.download_tasks.write();

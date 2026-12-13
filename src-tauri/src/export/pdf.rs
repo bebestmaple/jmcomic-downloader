@@ -1,6 +1,6 @@
 use std::{
     collections::BTreeMap,
-    io::Read,
+    io::Cursor,
     path::{Path, PathBuf},
     sync::{atomic::AtomicU32, Arc},
 };
@@ -279,7 +279,7 @@ fn merge_pdf_files(
     comic_export_dir: &Path,
     mut chapter_and_pdf_path_pairs: Vec<(ChapterInfo, PathBuf)>,
 ) -> eyre::Result<()> {
-    chapter_and_pdf_path_pairs.sort_by(|(a, _), (b, _)| a.order.cmp(&b.order));
+    chapter_and_pdf_path_pairs.sort_by_key(|(a, _)| a.order);
     let chapter_pdf_paths: Vec<PathBuf> = chapter_and_pdf_path_pairs
         .into_iter()
         .map(|(_, pdf_path)| pdf_path)
@@ -343,7 +343,11 @@ fn create_pdf(image_paths: Vec<PathBuf>, pdf_path: &Path) -> eyre::Result<()> {
 
         let buffer = read_image_to_buffer(&image_path)
             .wrap_err(format!("将`{}`读取到buffer失败", image_path.display()))?;
-        let (width, height) = image::image_dimensions(&image_path)
+        // 直接从已读入内存的图片头解析尺寸，避免再次打开并读取同一个文件。
+        let (width, height) = image::ImageReader::new(Cursor::new(&buffer))
+            .with_guessed_format()
+            .wrap_err(format!("读取`{}`的图片格式失败", image_path.display()))?
+            .into_dimensions()
             .wrap_err(format!("获取`{}`的尺寸失败", image_path.display()))?;
         let image_stream = lopdf::xobject::image_from(buffer)
             .wrap_err(format!("创建`{}`的图片流失败", image_path.display()))?;
@@ -408,14 +412,8 @@ fn create_pdf(image_paths: Vec<PathBuf>, pdf_path: &Path) -> eyre::Result<()> {
 /// 读取`image_path`中的图片数据到buffer中
 #[instrument(level = "error", skip_all, fields(image_path = %image_path.display()))]
 fn read_image_to_buffer(image_path: &Path) -> eyre::Result<Vec<u8>> {
-    let file =
-        std::fs::File::open(image_path).wrap_err(format!("打开`{}`失败", image_path.display()))?;
-    let mut reader = std::io::BufReader::new(file);
-    let mut buffer = vec![];
-    reader
-        .read_to_end(&mut buffer)
-        .wrap_err(format!("读取`{}`失败", image_path.display()))?;
-    Ok(buffer)
+    // std::fs::read 会根据文件长度预分配缓冲区，比手动创建BufReader再read_to_end更直接。
+    std::fs::read(image_path).wrap_err(format!("读取`{}`失败", image_path.display()))
 }
 
 /// 将`chapter_pdf_paths`中的PDF按顺序合并成一个，保存到`pdf_path`中

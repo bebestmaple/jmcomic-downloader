@@ -4,11 +4,16 @@ use eyre::{eyre, OptionExt};
 use parking_lot::RwLock;
 use reqwest::{StatusCode, Url};
 use reqwest_middleware::RequestBuilder;
+use serde::Deserialize;
+
+use crate::responses::JmResp;
 
 #[derive(Debug)]
 pub struct ApiResponse {
     pub status: StatusCode,
     pub body: String,
+    /// 已经解析好的API响应，调用方直接复用，避免对同一响应体重复做JSON解析
+    pub jm_resp: Option<JmResp>,
 }
 
 #[derive(Default)]
@@ -80,13 +85,33 @@ impl ApiFailover {
                 let status = response.status();
                 response_status = Some(status);
                 let body = response.text().await?;
-                Ok::<_, eyre::Report>(ApiResponse { status, body })
+                // 成功响应只解析一次，后续业务方法直接复用这里的JmResp。
+                let jm_resp = if expects_json {
+                    serde_json::from_str::<JmResp>(&body).ok()
+                } else {
+                    None
+                };
+                Ok::<_, eyre::Report>(ApiResponse {
+                    status,
+                    body,
+                    jm_resp,
+                })
             })
             .await;
 
             let reason = match attempt {
                 Ok(Ok(response)) => {
-                    let code = api_code(&response.body);
+                    let code = response
+                        .jm_resp
+                        .as_ref()
+                        .map(|jm_resp| jm_resp.code)
+                        .or_else(|| {
+                            if expects_json {
+                                api_code(&response.body)
+                            } else {
+                                None
+                            }
+                        });
                     let unavailable =
                         response.status.is_server_error() || (expects_json && code.is_none());
                     // Authentication and rate limits are not reasons to rotate hosts.
@@ -134,12 +159,18 @@ fn is_protected_status(status: StatusCode) -> bool {
 }
 
 fn api_code(body: &str) -> Option<i64> {
-    let value: serde_json::Value = serde_json::from_str(body).ok()?;
-    let code = value.get("code")?.as_i64()?;
-    if code == 200 {
-        value.get("data")?;
+    #[derive(Deserialize)]
+    struct ApiProbe {
+        code: i64,
+        #[serde(default)]
+        data: Option<serde::de::IgnoredAny>,
     }
-    Some(code)
+
+    let probe: ApiProbe = serde_json::from_str(body).ok()?;
+    if probe.code == 200 && probe.data.is_none() {
+        return None;
+    }
+    Some(probe.code)
 }
 
 #[cfg(test)]

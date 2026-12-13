@@ -11,7 +11,7 @@ use tracing_appender::{
 };
 use tracing_error::ErrorLayer;
 use tracing_subscriber::{
-    filter::{filter_fn, FilterExt, Targets},
+    filter::{filter_fn, LevelFilter, Targets},
     fmt::{format::JsonFields, layer, time::LocalTime, MakeWriter},
     layer::SubscriberExt,
     registry::LookupSpan,
@@ -22,6 +22,7 @@ use tracing_subscriber::{
 use crate::{
     events::LogEvent,
     extensions::{AppHandleExt, EyreReportToMessage},
+    types::LogLevel,
 };
 
 struct LogEventWriter {
@@ -55,7 +56,19 @@ impl MakeWriter<'_> for LogEventWriterFactory {
 }
 
 static RELOAD_FN: OnceLock<Box<dyn Fn() -> eyre::Result<()> + Send + Sync>> = OnceLock::new();
+static SET_LOG_LEVEL_FN: OnceLock<Box<dyn Fn(Level) -> eyre::Result<()> + Send + Sync>> =
+    OnceLock::new();
 static GUARD: OnceLock<parking_lot::Mutex<Option<WorkerGuard>>> = OnceLock::new();
+
+fn to_tracing_level(level: LogLevel) -> Level {
+    match level {
+        LogLevel::Trace => Level::TRACE,
+        LogLevel::Debug => Level::DEBUG,
+        LogLevel::Info => Level::INFO,
+        LogLevel::Warn => Level::WARN,
+        LogLevel::Error => Level::ERROR,
+    }
+}
 
 #[instrument(level = "error", skip_all)]
 pub fn init(app: &AppHandle) -> eyre::Result<()> {
@@ -64,7 +77,11 @@ pub fn init(app: &AppHandle) -> eyre::Result<()> {
         "解析lib_target失败: lib_module_path={lib_module_path}"
     ))?;
     // 过滤掉来自其他库的日志
-    let target_filter = Targets::new().with_target(lib_target, Level::TRACE);
+    // 日志级别由配置中的`log_level`控制，并支持运行时通过`set_log_level`热更新。
+    let max_level = to_tracing_level(app.get_config().read().log_level);
+    let target_filter = Targets::new().with_target(lib_target, max_level);
+    let (target_filter_layer, target_filter_handle) =
+        tracing_subscriber::reload::Layer::new(target_filter);
     // 输出到文件
     let (file_layer, guard) = create_file_layer(app)?;
     let (reloadable_file_layer, reload_handle) = tracing_subscriber::reload::Layer::new(file_layer);
@@ -84,12 +101,12 @@ pub fn init(app: &AppHandle) -> eyre::Result<()> {
         .with_line_number(true)
         .json()
         // 过滤掉来自这个文件的日志，避免无限递归
-        .with_filter(target_filter.clone().and(filter_fn(|metadata| {
+        .with_filter(filter_fn(|metadata| {
             metadata.module_path() != Some(lib_module_path)
-        })));
+        }));
 
     Registry::default()
-        .with(target_filter)
+        .with(target_filter_layer)
         .with(reloadable_file_layer)
         .with(console_layer)
         .with(log_event_layer)
@@ -106,6 +123,17 @@ pub fn init(app: &AppHandle) -> eyre::Result<()> {
             Ok(())
         })
     });
+
+    let lib_target = lib_target.to_string();
+    SET_LOG_LEVEL_FN.get_or_init(move || {
+        Box::new(move |level| {
+            let target_filter = Targets::new().with_target(lib_target.clone(), level);
+            target_filter_handle
+                .reload(target_filter)
+                .wrap_err("重载日志级别失败")
+        })
+    });
+
     tauri::async_runtime::spawn(file_log_watcher(app.clone()));
 
     Ok(())
@@ -117,11 +145,11 @@ pub fn reload_file_logger() -> eyre::Result<()> {
 }
 
 #[instrument(level = "error", skip_all)]
-pub fn disable_file_logger() -> eyre::Result<()> {
-    if let Some(guard) = GUARD.get().ok_or_eyre("GUARD未初始化")?.lock().take() {
-        drop(guard);
-    }
-    Ok(())
+pub fn set_log_level(level: LogLevel) -> eyre::Result<()> {
+    let set_level = SET_LOG_LEVEL_FN
+        .get()
+        .ok_or_eyre("SET_LOG_LEVEL_FN未初始化")?;
+    set_level(to_tracing_level(level))
 }
 
 #[instrument(level = "error", skip_all)]
@@ -140,7 +168,9 @@ where
             .with_ansi(false)
             .with_file(true)
             .with_line_number(true)
-            .json();
+            .json()
+            // 关闭文件日志时直接过滤掉所有事件，避免仍然进行日志格式化
+            .with_filter(LevelFilter::OFF);
         return Ok((Box::new(sink_layer), None));
     }
     let logs_dir = logs_dir(app).wrap_err("获取日志目录失败")?;

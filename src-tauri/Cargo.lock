@@ -2238,7 +2238,6 @@ dependencies = [
  "tracing-error",
  "tracing-subscriber",
  "uuid",
- "walkdir",
  "yaserde",
  "zhconv",
  "zip",

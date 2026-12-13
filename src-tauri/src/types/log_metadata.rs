@@ -24,10 +24,11 @@ pub struct LogSpan {
     pub other_fields: HashMap<String, serde_json::Value>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
+#[derive(Default, Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Type)]
 pub enum LogLevel {
     #[serde(rename = "TRACE")]
     Trace,
+    #[default]
     #[serde(rename = "DEBUG")]
     Debug,
     #[serde(rename = "INFO")]

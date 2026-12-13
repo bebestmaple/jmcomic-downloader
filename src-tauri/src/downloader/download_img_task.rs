@@ -107,7 +107,12 @@ impl DownloadImgTask {
         let url = &self.url;
 
         let index_filename = format!("{:04}", self.index + 1);
-        let download_format = self.app.get_config().read().download_format;
+        // 单张图片内配置不会热更新，读一次即可，避免每张图重复获取配置锁。
+        let (download_format, img_download_interval_sec) = {
+            let config = self.app.get_config();
+            let config = config.read();
+            (config.download_format, config.img_download_interval_sec)
+        };
         let extension = download_format.extension();
 
         let user_format_path = self
@@ -175,8 +180,9 @@ impl DownloadImgTask {
 
         self.download_task.emit_download_task_progress_event();
 
-        let img_download_interval_sec = self.app.get_config().read().img_download_interval_sec;
-        sleep(Duration::from_secs(img_download_interval_sec)).await;
+        if img_download_interval_sec > 0 {
+            sleep(Duration::from_secs(img_download_interval_sec)).await;
+        }
     }
 
     #[instrument(level = "error", skip_all)]
@@ -253,7 +259,8 @@ pub fn calculate_block_num(scramble_id: i64, id: i64, filename: &str) -> u32 {
         let x = if id < 421_926 { 10 } else { 8 };
         let s = format!("{id}{filename}");
         let s = utils::md5_hex(&s);
-        let mut block_num = s.chars().last().unwrap() as u32;
+        // md5十六进制字符串一定非空且只包含ASCII字符，直接取最后一个字节即可。
+        let mut block_num = u32::from(*s.as_bytes().last().unwrap());
         block_num %= x;
         block_num = block_num * 2 + 2;
         block_num
@@ -278,30 +285,41 @@ async fn save_img(
     src_format: ImageFormat,
 ) -> eyre::Result<()> {
     if src_format == ImageFormat::Gif {
-        std::fs::write(save_path, src_img_data)
+        tokio::fs::write(save_path, src_img_data)
+            .await
             .wrap_err(format!("保存图片`{}`失败", save_path.display()))?;
         tracing::trace!("图片成功保存到磁盘");
         return Ok(());
     }
 
-    let save_path = save_path.to_path_buf();
-    let current_span = tracing::Span::current();
-    let process_img = move || -> eyre::Result<()> {
-        let _enter = current_span.enter();
-        let mut src_img = image::load_from_memory(&src_img_data)
-            .wrap_err("解码图片失败")?
-            .to_rgb8();
+    // 未被分割且源格式与目标格式一致时，原始数据已经是最终文件，直接落盘。
+    // 这样能省掉一次解码和一次重新编码，对不需要拼接的旧漫画尤其明显。
+    if block_num == 0 && src_format == download_format.to_image_format() {
+        tokio::fs::write(save_path, src_img_data)
+            .await
+            .wrap_err(format!("保存图片`{}`失败", save_path.display()))?;
+        tracing::trace!("图片格式无需转换，直接保存到磁盘");
+        return Ok(());
+    }
 
-        let dst_img = if block_num == 0 {
-            src_img
-        } else {
-            stitch_img(&mut src_img, block_num)
-        };
+    let current_span = tracing::Span::current();
+    // 解码、拼接和编码放到rayon线程池；磁盘写入留在异步运行时，
+    // 避免在 rayon 工作线程里做阻塞文件IO，也避免在 Tokio 工作线程里做CPU密集解码。
+    let process_img = move || -> eyre::Result<Vec<u8>> {
+        let _enter = current_span.enter();
+        let mut src_img = image::load_from_memory_with_format(&src_img_data, src_format)
+            .wrap_err("解码图片失败")?
+            .into_rgb8();
+
+        if block_num != 0 {
+            // 原地反转块顺序，省掉第二张完整图片的分配和拷贝
+            stitch_img_in_place(&mut src_img, block_num);
+        }
 
         let mut dst_img_data = Vec::new();
         match download_format {
             DownloadFormat::Jpeg => {
-                dst_img.write_to(&mut Cursor::new(&mut dst_img_data), ImageFormat::Jpeg)?;
+                src_img.write_to(&mut Cursor::new(&mut dst_img_data), ImageFormat::Jpeg)?;
             }
             DownloadFormat::Png => {
                 let encoder = PngEncoder::new_with_quality(
@@ -309,50 +327,73 @@ async fn save_img(
                     png::CompressionType::Best,
                     png::FilterType::default(),
                 );
-                dst_img.write_with_encoder(encoder)?;
+                src_img.write_with_encoder(encoder)?;
             }
             DownloadFormat::Webp => {
-                dst_img.write_to(&mut Cursor::new(&mut dst_img_data), ImageFormat::WebP)?;
+                src_img.write_to(&mut Cursor::new(&mut dst_img_data), ImageFormat::WebP)?;
             }
         }
 
-        std::fs::write(&save_path, dst_img_data)
-            .wrap_err(format!("保存图片`{}`失败", save_path.display()))?;
-        Ok(())
+        Ok(dst_img_data)
     };
 
-    let (sender, receiver) = tokio::sync::oneshot::channel::<eyre::Result<()>>();
+    let (sender, receiver) = tokio::sync::oneshot::channel::<eyre::Result<Vec<u8>>>();
     rayon::spawn(move || {
         let _ = sender.send(process_img());
     });
 
-    let result = receiver.await?;
+    let dst_img_data = receiver.await??;
+    tokio::fs::write(save_path, dst_img_data)
+        .await
+        .wrap_err(format!("保存图片`{}`失败", save_path.display()))?;
     tracing::trace!("图片成功保存到磁盘");
-    result
+    Ok(())
 }
 
-fn stitch_img(src_img: &mut RgbImage, block_num: u32) -> RgbImage {
+/// 原地按原来的“从最后一块到第一块”的顺序重排图片。
+///
+/// 原实现为每个块计算源/目标行区间并复制到一张新图；这里先整图上下翻转，
+/// 再把每个块内部翻转，结果与原实现逐字节一致，但只需要一行交换缓冲。
+fn stitch_img_in_place(src_img: &mut RgbImage, block_num: u32) {
     let (width, height) = src_img.dimensions();
-    let mut stitched_img = image::ImageBuffer::new(width, height);
-    let remainder_height = height % block_num;
-    for i in 0..block_num {
-        let mut block_height = height / block_num;
-        let src_img_y_start = height - (block_height * (i + 1)) - remainder_height;
-        let mut dst_img_y_start = block_height * i;
-        if i == 0 {
-            block_height += remainder_height;
-        } else {
-            dst_img_y_start += remainder_height;
-        }
-
-        for y in 0..block_height {
-            let src_y = src_img_y_start + y;
-            let dst_y = dst_img_y_start + y;
-            for x in 0..width {
-                stitched_img.put_pixel(x, dst_y, *src_img.get_pixel(x, src_y));
-            }
-        }
+    if block_num <= 1 || width == 0 || height == 0 {
+        return;
     }
 
-    stitched_img
+    let remainder_height = height % block_num;
+    let block_height = height / block_num;
+    let row_bytes = width as usize * 3;
+    let data = src_img.as_mut();
+
+    reverse_rows(data, 0, height, row_bytes);
+
+    let mut y = 0;
+    for i in 0..block_num {
+        let rows = if i == 0 {
+            block_height + remainder_height
+        } else {
+            block_height
+        };
+        reverse_rows(data, y, rows, row_bytes);
+        y += rows;
+    }
+}
+
+/// 原地反转从`start_row`开始的`rows`行，使用`swap_with_slice`逐行交换。
+fn reverse_rows(data: &mut [u8], start_row: u32, rows: u32, row_bytes: usize) {
+    if rows <= 1 {
+        return;
+    }
+
+    let mut top = start_row as usize;
+    let mut bottom = top + rows as usize - 1;
+
+    while top < bottom {
+        let top_start = top * row_bytes;
+        let bottom_start = bottom * row_bytes;
+        let (left, right) = data.split_at_mut(bottom_start);
+        left[top_start..top_start + row_bytes].swap_with_slice(&mut right[..row_bytes]);
+        top += 1;
+        bottom -= 1;
+    }
 }

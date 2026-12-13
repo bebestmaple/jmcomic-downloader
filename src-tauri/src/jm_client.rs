@@ -24,8 +24,8 @@ use crate::api_failover::{ApiFailover, ApiResponse};
 use crate::extensions::{AppHandleExt, EyreReportToMessage};
 use crate::responses::{
     ComicInSearchRespData, GetChapterRespData, GetComicRespData, GetFavoriteRespData,
-    GetUserProfileRespData, GetWeeklyInfoRespData, GetWeeklyRespData, JmResp,
-    PromoteSectionRespData, RedirectRespData, SearchResp, SearchRespData, ToggleFavoriteRespData,
+    GetUserProfileRespData, GetWeeklyInfoRespData, GetWeeklyRespData, PromoteSectionRespData,
+    RedirectRespData, SearchResp, SearchRespData, ToggleFavoriteRespData,
 };
 use crate::types::{FavoriteSort, ProxyMode, SearchSort};
 use crate::utils;
@@ -192,8 +192,9 @@ impl JmClient {
             ));
         }
         // 尝试将body解析为JmResp
-        let jm_resp = serde_json::from_str::<JmResp>(&body)
-            .wrap_err(format!("将body解析为JmResp失败: {body}"))?;
+        let jm_resp = http_resp
+            .jm_resp
+            .ok_or_eyre(format!("将body解析为JmResp失败: {body}"))?;
         // 检查JmResp的code字段
         if jm_resp.code != 200 {
             return Err(eyre!("使用账号密码登录失败，预料之外的code: {jm_resp:?}"));
@@ -231,8 +232,9 @@ impl JmClient {
             ));
         }
         // 尝试将body解析为JmResp
-        let jm_resp = serde_json::from_str::<JmResp>(&body)
-            .wrap_err(format!("将body解析为JmResp失败: {body}"))?;
+        let jm_resp = http_resp
+            .jm_resp
+            .ok_or_eyre(format!("将body解析为JmResp失败: {body}"))?;
         // 检查JmResp的code字段
         if jm_resp.code != 200 {
             return Err(eyre!("获取用户信息失败，预料之外的code: {jm_resp:?}"));
@@ -284,8 +286,9 @@ impl JmClient {
             return Err(eyre!("搜索失败，预料之外的状态码({status}): {body}"));
         }
         // 尝试将body解析为JmResp
-        let jm_resp = serde_json::from_str::<JmResp>(&body)
-            .wrap_err(format!("将body解析为JmResp失败: {body}"))?;
+        let jm_resp = http_resp
+            .jm_resp
+            .ok_or_eyre(format!("将body解析为JmResp失败: {body}"))?;
         // 检查JmResp的code字段
         if jm_resp.code != 200 {
             return Err(eyre!("搜索失败，预料之外的code: {jm_resp:?}"));
@@ -325,8 +328,9 @@ impl JmClient {
             ));
         }
         // 尝试将body解析为JmResp
-        let jm_resp = serde_json::from_str::<JmResp>(&body)
-            .wrap_err(format!("将body解析为JmResp失败: {body}"))?;
+        let jm_resp = http_resp
+            .jm_resp
+            .ok_or_eyre(format!("将body解析为JmResp失败: {body}"))?;
         // 检查JmResp的code字段
         if jm_resp.code != 200 {
             return Err(eyre!("获取推荐列表失败，预料之外的code: {jm_resp:?}"));
@@ -373,8 +377,9 @@ impl JmClient {
             return Err(eyre!("获取漫画失败，预料之外的状态码({status}): {body}"));
         }
         // 尝试将body解析为JmResp
-        let jm_resp = serde_json::from_str::<JmResp>(&body)
-            .wrap_err(format!("将body解析为JmResp失败: {body}"))?;
+        let jm_resp = http_resp
+            .jm_resp
+            .ok_or_eyre(format!("将body解析为JmResp失败: {body}"))?;
         // 检查JmResp的code字段
         if jm_resp.code != 200 {
             return Err(eyre!("获取漫画失败，预料之外的code: {jm_resp:?}"));
@@ -406,8 +411,9 @@ impl JmClient {
             return Err(eyre!("获取章节失败，预料之外的状态码({status}): {body}"));
         }
         // 尝试将body解析为JmResp
-        let jm_resp = serde_json::from_str::<JmResp>(&body)
-            .wrap_err(format!("将body解析为JmResp失败: {body}"))?;
+        let jm_resp = http_resp
+            .jm_resp
+            .ok_or_eyre(format!("将body解析为JmResp失败: {body}"))?;
         // 检查JmResp的code字段
         if jm_resp.code != 200 {
             return Err(eyre!("获取章节失败，预料之外的code: {jm_resp:?}"));
@@ -485,8 +491,9 @@ impl JmClient {
             return Err(eyre!("获取收藏夹失败，预料之外的状态码({status}): {body}"));
         }
         // 尝试将body解析为JmResp
-        let jm_resp = serde_json::from_str::<JmResp>(&body)
-            .wrap_err(format!("将body解析为JmResp失败: {body}"))?;
+        let jm_resp = http_resp
+            .jm_resp
+            .ok_or_eyre(format!("将body解析为JmResp失败: {body}"))?;
         // 检查JmResp的code字段
         if jm_resp.code != 200 {
             return Err(eyre!("获取收藏夹失败，预料之外的code: {jm_resp:?}"));
@@ -518,8 +525,9 @@ impl JmClient {
             ));
         }
         // 尝试将body解析为JmResp
-        let jm_resp = serde_json::from_str::<JmResp>(&body)
-            .wrap_err(format!("将body解析为JmResp失败: {body}"))?;
+        let jm_resp = http_resp
+            .jm_resp
+            .ok_or_eyre(format!("将body解析为JmResp失败: {body}"))?;
         // 检查JmResp的code字段
         if jm_resp.code != 200 {
             return Err(eyre!("获取每周必看信息失败，预料之外的code: {jm_resp:?}"));
@@ -562,8 +570,9 @@ impl JmClient {
             ));
         }
         // 尝试将body解析为JmResp
-        let jm_resp = serde_json::from_str::<JmResp>(&body)
-            .wrap_err(format!("将body解析为JmResp失败: {body}"))?;
+        let jm_resp = http_resp
+            .jm_resp
+            .ok_or_eyre(format!("将body解析为JmResp失败: {body}"))?;
         // 检查JmResp的code字段
         if jm_resp.code != 200 {
             return Err(eyre!("获取每周必看信息失败，预料之外的code: {jm_resp:?}"));
@@ -600,8 +609,9 @@ impl JmClient {
             ));
         }
         // 尝试将body解析为JmResp
-        let jm_resp = serde_json::from_str::<JmResp>(&body)
-            .wrap_err(format!("将body解析为JmResp失败: {body}"))?;
+        let jm_resp = http_resp
+            .jm_resp
+            .ok_or_eyre(format!("将body解析为JmResp失败: {body}"))?;
         // 检查JmResp的code字段
         if jm_resp.code != 200 {
             return Err(eyre!("收藏/取消收藏 失败，预料之外的code: {jm_resp:?}"));
@@ -642,7 +652,12 @@ impl JmClient {
             // 如果图片为空，说明jm那边缓存失效了，带上时间戳再次请求，以避免缓存
             let ts = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
             let query = json!({"ts": ts});
-            let request = self.img_client.read().get(url).query(&query);
+            let request = self
+                .img_client
+                .read()
+                .get(url)
+                .header("user-agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36")
+                .query(&query);
 
             let http_resp = request.send().await?;
             let status = http_resp.status();
@@ -663,7 +678,10 @@ impl JmClient {
 }
 
 pub fn create_api_client(app: &AppHandle, jar: &Arc<Jar>) -> ClientWithMiddleware {
-    let builder = reqwest::ClientBuilder::new().cookie_provider(jar.clone());
+    let builder = reqwest::ClientBuilder::new()
+        .cookie_provider(jar.clone())
+        // 章节解析会并发请求章节信息和模板，复用连接可以减少握手开销。
+        .pool_max_idle_per_host(8);
 
     let proxy_mode = app.get_config().read().proxy_mode.clone();
     let builder = match proxy_mode {
@@ -699,7 +717,12 @@ pub fn create_api_client(app: &AppHandle, jar: &Arc<Jar>) -> ClientWithMiddlewar
 }
 
 pub fn create_img_client(app: &AppHandle) -> ClientWithMiddleware {
-    let builder = reqwest::ClientBuilder::new();
+    let builder = reqwest::ClientBuilder::new()
+        // 图片下载并发较高，扩大连接池并限制单次请求的等待时间，
+        // 避免少数卡住的连接长期占用并发名额。
+        .pool_max_idle_per_host(32)
+        .connect_timeout(Duration::from_secs(10))
+        .timeout(Duration::from_secs(60));
 
     let proxy_mode = app.get_config().read().proxy_mode.clone();
     let builder = match proxy_mode {
@@ -733,24 +756,29 @@ pub fn create_img_client(app: &AppHandle) -> ClientWithMiddleware {
 
 fn decrypt_data(ts: u64, data: &str) -> eyre::Result<String> {
     // 使用Base64解码传入的数据，得到AES-256-ECB加密的数据
-    let aes256_ecb_encrypted_data = general_purpose::STANDARD.decode(data)?;
+    let mut buffer = general_purpose::STANDARD.decode(data)?;
+    if buffer.is_empty() {
+        return Ok(String::new());
+    }
+    if buffer.len() % 16 != 0 {
+        return Err(eyre!("待解密的AES数据长度不是16的倍数"));
+    }
     // 生成密钥
     let key = utils::md5_hex(&format!("{ts}{APP_DATA_SECRET}"));
-    // 使用AES-256-ECB进行解密
+    // 使用AES-256-ECB进行解密。直接在原缓冲区上按块解密，
+    // 避免旧实现中每16字节分配一次Vec带来的大量堆分配。
     let cipher = Aes256::new(GenericArray::from_slice(key.as_bytes()));
-    let decrypted_data_with_padding: Vec<u8> = aes256_ecb_encrypted_data
-        .chunks(16)
-        .map(GenericArray::clone_from_slice)
-        .flat_map(|mut block| {
-            cipher.decrypt_block(&mut block);
-            block.to_vec()
-        })
-        .collect();
+    for chunk in buffer.chunks_exact_mut(16) {
+        let block = GenericArray::from_mut_slice(chunk);
+        cipher.decrypt_block(block);
+    }
     // 去除PKCS#7填充，根据最后一个字节的值确定填充长度
-    let padding_length = decrypted_data_with_padding.last().copied().unwrap() as usize;
-    let decrypted_data_without_padding =
-        decrypted_data_with_padding[..decrypted_data_with_padding.len() - padding_length].to_vec();
-    // 将解密后的数据转换为UTF-8字符串
-    let decrypted_data = String::from_utf8(decrypted_data_without_padding)?;
+    let padding_length = usize::from(*buffer.last().unwrap());
+    if padding_length == 0 || padding_length > 16 || padding_length > buffer.len() {
+        return Err(eyre!("解密后的数据使用了无效的PKCS#7填充"));
+    }
+    buffer.truncate(buffer.len() - padding_length);
+    // 将解密后的数据转换为UTF-8字符串，直接复用已解密的缓冲区
+    let decrypted_data = String::from_utf8(buffer)?;
     Ok(decrypted_data)
 }

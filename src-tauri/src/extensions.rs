@@ -28,43 +28,22 @@ impl PathIsImg for std::path::Path {
     fn is_img(&self) -> bool {
         self.extension()
             .and_then(|ext| ext.to_str())
-            .map(str::to_lowercase)
-            .is_some_and(|ext| matches!(ext.as_str(), "jpg" | "png" | "webp" | "gif"))
+            .is_some_and(|ext| {
+                ext.eq_ignore_ascii_case("jpg")
+                    || ext.eq_ignore_ascii_case("png")
+                    || ext.eq_ignore_ascii_case("webp")
+                    || ext.eq_ignore_ascii_case("gif")
+            })
     }
 
     fn is_common_img(&self) -> bool {
         self.extension()
             .and_then(|ext| ext.to_str())
-            .map(str::to_lowercase)
-            .is_some_and(|ext| matches!(ext.as_str(), "jpg" | "png" | "webp"))
-    }
-}
-
-pub trait WalkDirEntryExt {
-    fn is_comic_metadata(&self) -> bool;
-    fn is_chapter_metadata(&self) -> bool;
-}
-impl WalkDirEntryExt for walkdir::DirEntry {
-    fn is_comic_metadata(&self) -> bool {
-        if !self.file_type().is_file() {
-            return false;
-        }
-        if self.file_name() != "元数据.json" {
-            return false;
-        }
-
-        true
-    }
-
-    fn is_chapter_metadata(&self) -> bool {
-        if !self.file_type().is_file() {
-            return false;
-        }
-        if self.file_name() != "章节元数据.json" {
-            return false;
-        }
-
-        true
+            .is_some_and(|ext| {
+                ext.eq_ignore_ascii_case("jpg")
+                    || ext.eq_ignore_ascii_case("png")
+                    || ext.eq_ignore_ascii_case("webp")
+            })
     }
 }
 

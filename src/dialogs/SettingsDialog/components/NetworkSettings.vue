@@ -83,6 +83,20 @@ watch([() => store.config?.apiDomainMode, () => store.config?.customApiDomain], 
           :parse="(x: string) => Number(x)" />
         <n-input-group-label size="small">秒</n-input-group-label>
       </n-input-group>
+      <n-input-group>
+        <n-input-group-label
+          size="small"
+          title="同一目录在有效期内复用一次扫描结果；设为0表示每次都重新扫描">
+          下载目录扫描缓存有效期
+        </n-input-group-label>
+        <n-input-number
+          class="w-full"
+          v-model:value="store.config.dirScanCacheTtlSec"
+          size="small"
+          :min="0"
+          :parse="(x: string) => Number(x)" />
+        <n-input-group-label size="small">秒</n-input-group-label>
+      </n-input-group>
     </div>
 
     <span class="font-bold mt-2">API域名</span>

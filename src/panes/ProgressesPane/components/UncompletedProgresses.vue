@@ -198,7 +198,22 @@ const UncompletedProgress = defineComponent({
         if (progressData === undefined) {
           return
         }
-        const { comic } = progressData
+        let comic =
+          store.comicCache.get(progressData.comicId) ??
+          (store.pickedComic?.id === progressData.comicId
+            ? store.pickedComic
+            : store.downloadedComics.find((comic) => comic.id === progressData.comicId))
+        if (comic === undefined) {
+          // 一键下载、收藏夹批量等由后端发起的任务不会经过前端缓存，
+          // 这里按漫画ID补取一次，避免用户必须重新打开漫画才能重试。
+          const result = await commands.getComic(progressData.comicId)
+          if (result.status === 'error') {
+            console.error(result.error)
+            return
+          }
+          comic = result.data
+          store.cacheComic(comic)
+        }
         const result = await commands.createDownloadTask(comic, chapterId)
         if (result.status === 'error') {
           console.error(result.error)
@@ -268,8 +283,8 @@ const UncompletedProgress = defineComponent({
         onDblclick={onDoubleClick}
         onContextmenu={onContextMenu}>
         <div class="grid grid-cols-[1fr_1fr]">
-          <div class="text-ellipsis whitespace-nowrap overflow-hidden" title={props.p.comic.name}>
-            {props.p.comic.name}
+          <div class="text-ellipsis whitespace-nowrap overflow-hidden" title={props.p.comicName}>
+            {props.p.comicName}
           </div>
           <div class="text-ellipsis whitespace-nowrap overflow-hidden" title={props.p.chapterInfo.chapterTitle}>
             {props.p.chapterInfo.chapterTitle}

@@ -76,8 +76,19 @@ const currentFileName = ref<string>('')
 const liveLogRecords = shallowRef<LogRecord[]>([])
 const fileLogRecords = shallowRef<LogRecord[]>([])
 
+// 实时日志只保留最近一部分，避免长时间下载后无限增长导致内存和筛选开销持续上升
+const MAX_LIVE_LOG_RECORDS = 2000
+
 const filterText = ref<string>('')
-const selectedLevel = ref<LogLevel>('INFO')
+// 这个下拉框同时作为后端日志级别设置：选择 TRACE 后才会产生逐图 TRACE 日志
+const selectedLevel = computed<LogLevel>({
+  get: () => store.config?.logLevel ?? 'INFO',
+  set: (level) => {
+    if (store.config !== undefined) {
+      store.config.logLevel = level
+    }
+  },
+})
 const logsDirSize = ref<number>(0)
 
 const formatedLogsDirSize = computed<string>(() => {
@@ -171,6 +182,9 @@ onMounted(() => {
 
       const logRecord = logMetadataToLogRecord(logMetadata)
       liveLogRecords.value.push(logRecord)
+      if (liveLogRecords.value.length > MAX_LIVE_LOG_RECORDS) {
+        liveLogRecords.value.splice(0, liveLogRecords.value.length - MAX_LIVE_LOG_RECORDS)
+      }
       triggerRef(liveLogRecords)
 
       if (logRecord.level === 'ERROR') {
@@ -450,7 +464,11 @@ const LogRecordComponent = defineComponent({
       <div class="mb-2 flex flex-wrap">
         <n-input-group class="flex-1 mr-4">
           <n-input v-model:value="filterText" placeholder="关键词过滤..." clearable />
-          <n-select v-model:value="selectedLevel" :options="logLevelOptions" style="width: 120px" />
+          <n-select
+            v-model:value="selectedLevel"
+            :options="logLevelOptions"
+            style="width: 120px"
+            title="调整后端日志级别，立即生效；TRACE 会产生大量日志" />
         </n-input-group>
 
         <n-button v-if="viewMode === 'file'" class="mr-2" type="primary" secondary @click="exitFileMode">

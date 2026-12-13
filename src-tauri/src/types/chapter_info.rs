@@ -1,12 +1,14 @@
-use std::{collections::HashMap, path::PathBuf};
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+};
 
 use eyre::{eyre, OptionExt, WrapErr};
 use serde::{Deserialize, Serialize};
 use specta::Type;
-use tauri::AppHandle;
 use tracing::instrument;
 
-use crate::{extensions::AppHandleExt, utils};
+use crate::{config::DirNameNormalization, utils};
 
 use super::Comic;
 
@@ -85,6 +87,13 @@ impl ChapterInfo {
 
         std::fs::write(&metadata_path, chapter_json)
             .wrap_err(format!("写入文件`{}`失败", metadata_path.display()))?;
+        // 章节元数据保存后增量更新章节扫描缓存，避免批量下载时每次都全量扫描。
+        utils::update_scanned_comic_chapter(
+            self.chapter_id,
+            chapter_download_dir,
+            self.is_pdf_exported,
+            self.is_cbz_exported,
+        );
 
         Ok(())
     }
@@ -122,6 +131,7 @@ impl ChapterInfo {
         Ok(relative_dir.to_path_buf())
     }
 
+    /// 使用预先读取的配置格式化章节下载目录，批量处理时避免每个章节重复获取配置锁。
     #[instrument(
         level = "error",
         skip_all,
@@ -134,35 +144,26 @@ impl ChapterInfo {
             order = fmt_params.order
         )
     )]
-    pub fn get_chapter_download_dir_by_fmt(
-        app: &AppHandle,
+    pub fn format_chapter_download_dir(
         fmt_params: &DirFmtParams,
+        download_dir: &Path,
+        dir_fmt: &str,
+        dir_name_normalization: DirNameNormalization,
     ) -> eyre::Result<PathBuf> {
         use strfmt::strfmt;
 
-        let json_value =
-            serde_json::to_value(fmt_params).wrap_err("将DirFmtParams转为serde_json::Value失败")?;
-
-        let json_map = json_value
-            .as_object()
-            .ok_or_eyre("DirFmtParams不是JSON对象")?;
-
-        let vars: HashMap<String, String> = json_map
-            .iter()
-            .map(|(k, v)| {
-                let value = match v {
-                    serde_json::Value::String(s) => s.clone(),
-                    _ => v.to_string(),
-                };
-                (k.clone(), value)
-            })
-            .collect();
-
-        let (download_dir, dir_fmt) = {
-            let config = app.get_config();
-            let config = config.read();
-            (config.download_dir.clone(), config.dir_fmt.clone())
-        };
+        // 直接构造strfmt需要的变量表，避免把参数序列化成JSON后再逐项复制。
+        let vars = HashMap::from([
+            ("comic_id".to_string(), fmt_params.comic_id.to_string()),
+            ("comic_title".to_string(), fmt_params.comic_title.clone()),
+            ("author".to_string(), fmt_params.author.clone()),
+            ("chapter_id".to_string(), fmt_params.chapter_id.to_string()),
+            (
+                "chapter_title".to_string(),
+                fmt_params.chapter_title.clone(),
+            ),
+            ("order".to_string(), fmt_params.order.to_string()),
+        ]);
 
         let dir_fmt_parts: Vec<&str> = dir_fmt.split('/').collect();
 
@@ -170,7 +171,7 @@ impl ChapterInfo {
         for fmt in dir_fmt_parts {
             let dir_name = strfmt(fmt, &vars).wrap_err("格式化目录名失败")?;
             let dir_name = utils::filename_filter(&dir_name);
-            let dir_name = utils::normalize_dir_name(app, &dir_name);
+            let dir_name = utils::normalize_dir_name_with_mode(dir_name_normalization, &dir_name);
             if !dir_name.is_empty() {
                 dir_names.push(dir_name);
             }
@@ -182,7 +183,7 @@ impl ChapterInfo {
             return Err(eyre!(err_msg));
         }
 
-        let mut chapter_download_dir = download_dir;
+        let mut chapter_download_dir = download_dir.to_path_buf();
         for dir_name in dir_names {
             chapter_download_dir = chapter_download_dir.join(dir_name);
         }

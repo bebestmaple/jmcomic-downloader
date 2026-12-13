@@ -8,10 +8,9 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 use tauri::AppHandle;
 use tracing::instrument;
-use walkdir::WalkDir;
 
 use crate::{
-    extensions::{AppHandleExt, WalkDirEntryExt},
+    extensions::AppHandleExt,
     responses::{GetComicRespData, RelatedListRespData},
     utils,
 };
@@ -119,6 +118,7 @@ impl Comic {
         };
 
         let id_to_dir_map = utils::create_id_to_dir_map(app)?;
+        let cache_ttl_sec = app.get_config().read().dir_scan_cache_ttl_sec;
 
         // TODO: 这是为了兼容v0.15.4及之前的版本，后续需要移除，计划在v0.17.0之后移除
         if let Some(comic_download_dir) = id_to_dir_map.get(&comic.id) {
@@ -127,18 +127,22 @@ impl Comic {
                 .wrap_err("为旧版本创建章节元数据失败")?;
         }
 
-        comic.update_fields(&id_to_dir_map)?;
+        comic.update_fields(&id_to_dir_map, cache_ttl_sec)?;
 
         Ok(comic)
     }
 
     #[instrument(level = "error", skip_all, fields(comic_id = self.id, comic_title = self.name))]
-    pub fn update_fields(&mut self, id_to_dir_map: &HashMap<i64, PathBuf>) -> eyre::Result<()> {
+    pub fn update_fields(
+        &mut self,
+        id_to_dir_map: &HashMap<i64, PathBuf>,
+        cache_ttl_sec: u64,
+    ) -> eyre::Result<()> {
         if let Some(comic_download_dir) = id_to_dir_map.get(&self.id) {
             self.comic_download_dir = Some(comic_download_dir.clone());
             self.is_downloaded = Some(true);
 
-            self.update_chapter_infos_fields()
+            self.update_chapter_infos_fields(cache_ttl_sec)
                 .wrap_err("更新章节信息字段失败")?;
         }
 
@@ -146,7 +150,7 @@ impl Comic {
     }
 
     #[instrument(level = "error", skip_all, fields(metadata_path = %metadata_path.display()))]
-    pub fn from_metadata(metadata_path: &Path) -> eyre::Result<Comic> {
+    pub fn from_metadata(metadata_path: &Path, cache_ttl_sec: u64) -> eyre::Result<Comic> {
         let comic_json = std::fs::read_to_string(metadata_path)?;
         let mut comic = serde_json::from_str::<Comic>(&comic_json)
             .wrap_err("将元数据文件反序列化为Comic失败")?;
@@ -164,7 +168,8 @@ impl Comic {
         comic.comic_download_dir = Some(comic_download_dir);
         comic.is_downloaded = Some(true);
 
-        comic.update_chapter_infos_fields()?;
+        // from_metadata没有AppHandle，缓存有效期由调用方从配置传入
+        comic.update_chapter_infos_fields(cache_ttl_sec)?;
 
         Ok(comic)
     }
@@ -233,9 +238,9 @@ impl Comic {
 
     #[instrument(level = "error", skip_all, fields(comic_id = self.id, comic_title = self.name))]
     pub fn save_comic_metadata(&self) -> eyre::Result<()> {
+        // 将漫画的is_downloaded和comic_download_dir字段设置为None，
+        // 这样能使这些字段在序列化时被忽略。
         let mut comic = self.clone();
-        // 将漫画的is_downloaded和comic_download_dir字段设置为None
-        // 这样能使这些字段在序列化时被忽略
         comic.is_downloaded = None;
         comic.comic_download_dir = None;
         for chapter in &mut comic.chapter_infos {
@@ -251,8 +256,13 @@ impl Comic {
             .ok_or_eyre("`comic_download_dir`字段为`None`")?;
         let metadata_path = comic_download_dir.join("元数据.json");
 
+        let comic_download_dir_existed = comic_download_dir.exists();
         std::fs::create_dir_all(comic_download_dir)
             .wrap_err(format!("创建目录`{}`失败", comic_download_dir.display()))?;
+        if !comic_download_dir_existed {
+            utils::invalidate_id_to_dir_map_cache();
+            utils::invalidate_comic_chapter_cache();
+        }
 
         let comic_json =
             serde_json::to_string_pretty(&comic).wrap_err("将Comic序列化为json失败")?;
@@ -261,6 +271,25 @@ impl Comic {
             .wrap_err(format!("写入文件`{}`失败", metadata_path.display()))?;
 
         Ok(())
+    }
+
+    /// 只在漫画元数据文件不存在或为空时保存。
+    ///
+    /// 批量下载时，管理器会在创建任务前统一保存一次；章节开始时再调用这个方法，
+    /// 避免每个章节都克隆整本漫画并重新序列化上百KB的JSON。
+    #[instrument(level = "error", skip_all, fields(comic_id = self.id, comic_title = self.name))]
+    pub fn ensure_comic_metadata(&self) -> eyre::Result<()> {
+        let comic_download_dir = self
+            .comic_download_dir
+            .as_ref()
+            .ok_or_eyre("`comic_download_dir`字段为`None`")?;
+        let metadata_path = comic_download_dir.join("元数据.json");
+
+        if std::fs::metadata(&metadata_path).is_ok_and(|metadata| metadata.len() > 0) {
+            return Ok(());
+        }
+
+        self.save_comic_metadata()
     }
 
     #[instrument(level = "error", skip_all, fields(comic_id = self.id, comic_title = self.name))]
@@ -283,6 +312,16 @@ impl Comic {
 
         let author = self.author.join(", ");
         let mut first_chapter_download_dir = None;
+        // 批量格式化章节路径时只读取一次配置，避免每个章节都获取配置锁并克隆目录格式。
+        let (download_dir, dir_fmt, dir_name_normalization) = {
+            let config = app.get_config();
+            let config = config.read();
+            (
+                config.download_dir.clone(),
+                config.dir_fmt.clone(),
+                config.dir_name_normalization,
+            )
+        };
 
         for chapter_info in &mut self.chapter_infos {
             let chapter_title = &chapter_info.chapter_title;
@@ -296,9 +335,13 @@ impl Comic {
                 order: chapter_info.order,
             };
 
-            let chapter_download_dir =
-                ChapterInfo::get_chapter_download_dir_by_fmt(app, &dir_fmt_params)
-                    .wrap_err(format!("章节`{chapter_title}`根据fmt获取章节下载目录失败"))?;
+            let chapter_download_dir = ChapterInfo::format_chapter_download_dir(
+                &dir_fmt_params,
+                &download_dir,
+                &dir_fmt,
+                dir_name_normalization,
+            )
+            .wrap_err(format!("章节`{chapter_title}`根据fmt获取章节下载目录失败"))?;
 
             if first_chapter_download_dir.is_none() {
                 first_chapter_download_dir = Some(chapter_download_dir.clone());
@@ -324,7 +367,7 @@ impl Comic {
     }
 
     #[instrument(level = "error", skip_all, fields(comic_id = self.id, comic_title = self.name))]
-    fn update_chapter_infos_fields(&mut self) -> eyre::Result<()> {
+    fn update_chapter_infos_fields(&mut self, cache_ttl_sec: u64) -> eyre::Result<()> {
         let Some(comic_download_dir) = &self.comic_download_dir else {
             return Err(eyre!("`comic_download_dir`字段为`None`"));
         };
@@ -333,50 +376,19 @@ impl Comic {
             return Ok(());
         }
 
-        for entry in WalkDir::new(comic_download_dir)
-            .into_iter()
-            .filter_map(Result::ok)
-        {
-            if !entry.is_chapter_metadata() {
+        let scanned_chapters =
+            utils::get_scanned_comic_chapters(comic_download_dir, cache_ttl_sec)?;
+
+        for chapter_info in &mut self.chapter_infos {
+            let Some(scanned) = scanned_chapters.get(&chapter_info.chapter_id) else {
                 continue;
-            }
-
-            let metadata_path = entry.path();
-
-            let metadata_str = std::fs::read_to_string(metadata_path)
-                .wrap_err(format!("读取`{}`失败", metadata_path.display()))?;
-
-            let chapter_json: serde_json::Value =
-                serde_json::from_str(&metadata_str).wrap_err(format!(
-                    "将`{}`反序列化为serde_json::Value失败",
-                    metadata_path.display()
-                ))?;
-
-            let chapter_id = chapter_json
-                .get("chapterId")
-                .and_then(serde_json::Value::as_i64)
-                .ok_or_eyre(format!("`{}`没有`chapterId`字段", metadata_path.display()))?;
-
-            if let Some(chapter_info) = self
-                .chapter_infos
-                .iter_mut()
-                .find(|chapter| chapter.chapter_id == chapter_id)
-            {
-                let parent = metadata_path
-                    .parent()
-                    .ok_or_eyre(format!("`{}`没有父目录", metadata_path.display()))?;
-                chapter_info.chapter_download_dir = Some(parent.to_path_buf());
-                chapter_info.is_downloaded = Some(true);
-                chapter_info.is_pdf_exported = chapter_json
-                    .get("isPdfExported")
-                    .and_then(serde_json::Value::as_bool)
-                    .unwrap_or(false);
-                chapter_info.is_cbz_exported = chapter_json
-                    .get("isCbzExported")
-                    .and_then(serde_json::Value::as_bool)
-                    .unwrap_or(false);
-            }
+            };
+            chapter_info.chapter_download_dir = Some(scanned.chapter_download_dir.clone());
+            chapter_info.is_downloaded = Some(true);
+            chapter_info.is_pdf_exported = scanned.is_pdf_exported;
+            chapter_info.is_cbz_exported = scanned.is_cbz_exported;
         }
+
         Ok(())
     }
 

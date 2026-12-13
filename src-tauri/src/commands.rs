@@ -16,16 +16,15 @@ use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
 use tokio::time::sleep;
 use tracing::{instrument, Instrument};
-use walkdir::WalkDir;
 
 use crate::config::Config;
 use crate::errors::{CommandError, CommandResult};
 use crate::events::{DownloadAllFavoritesEvent, UpdateDownloadedComicsEvent};
-use crate::extensions::{AppHandleExt, EyreReportToMessage, WalkDirEntryExt};
+use crate::extensions::{AppHandleExt, EyreReportToMessage};
 use crate::responses::{GetUserProfileRespData, GetWeeklyInfoRespData};
 use crate::types::{
-    ChapterInfo, Comic, ComicInFavorite, ComicInSearch, ComicInWeekly, FavoriteSort,
-    GetFavoriteResult, GetWeeklyResult, LogMetadata, SearchResultVariant, SearchSort,
+    Comic, ComicInFavorite, ComicInSearch, ComicInWeekly, FavoriteSort, GetFavoriteResult,
+    GetWeeklyResult, LogMetadata, SearchResultVariant, SearchSort,
 };
 use crate::{export, logger, utils};
 
@@ -58,8 +57,18 @@ pub fn save_config(app: AppHandle, config: Config) -> CommandResult<()> {
             || config_state.proxy_port != config.proxy_port
     };
 
-    let enable_file_logger = config.enable_file_logger;
-    let file_logger_changed = config_state.read().enable_file_logger != enable_file_logger;
+    let log_level = config.log_level;
+    let (file_logger_changed, log_level_changed, scan_config_changed) = {
+        let config_state = config_state.read();
+        (
+            config_state.enable_file_logger != config.enable_file_logger,
+            config_state.log_level != log_level,
+            config_state.download_dir != config.download_dir
+                || config_state.dir_fmt != config.dir_fmt
+                || config_state.dir_name_normalization != config.dir_name_normalization
+                || config_state.dir_scan_cache_ttl_sec != config.dir_scan_cache_ttl_sec,
+        )
+    };
 
     {
         let mut config_state = config_state.write();
@@ -70,18 +79,23 @@ pub fn save_config(app: AppHandle, config: Config) -> CommandResult<()> {
         tracing::debug!("保存配置成功");
     }
 
+    if scan_config_changed {
+        // 下载目录或目录格式变化后，旧的扫描结果可能指向已失效的路径
+        utils::invalidate_id_to_dir_map_cache();
+        utils::invalidate_comic_chapter_cache();
+    }
+
     if proxy_changed {
         jm_client.reload_client();
     }
 
     if file_logger_changed {
-        if enable_file_logger {
-            logger::reload_file_logger()
-                .map_err(|err| CommandError::from("重新加载文件日志失败", err))?;
-        } else {
-            logger::disable_file_logger()
-                .map_err(|err| CommandError::from("禁用文件日志失败", err))?;
-        }
+        logger::reload_file_logger().map_err(|err| CommandError::from("切换文件日志失败", err))?;
+    }
+
+    if log_level_changed {
+        logger::set_log_level(log_level)
+            .map_err(|err| CommandError::from("设置日志级别失败", err))?;
     }
 
     Ok(())
@@ -242,10 +256,17 @@ pub fn create_download_task(app: AppHandle, comic: Comic, chapter_id: i64) -> Co
 #[tauri::command(async)]
 #[specta::specta]
 #[instrument(level = "error", skip_all, fields(comic_id = comic.id, comic_title = comic.name))]
-pub fn create_download_tasks(app: AppHandle, comic: Comic, chapter_ids: Vec<i64>) {
+pub fn create_download_tasks(
+    app: AppHandle,
+    comic: Comic,
+    chapter_ids: Vec<i64>,
+) -> CommandResult<()> {
     let download_manager = app.get_download_manager();
 
-    download_manager.create_download_tasks(comic, &chapter_ids);
+    download_manager
+        .create_download_tasks(comic, &chapter_ids)
+        .map_err(|err| CommandError::from("批量创建下载任务失败", err))?;
+    Ok(())
 }
 
 #[allow(clippy::needless_pass_by_value)]
@@ -311,11 +332,10 @@ pub async fn download_comic(app: AppHandle, aid: i64) -> CommandResult<()> {
         return Err(CommandError::from("一键下载漫画失败", err));
     }
 
-    for chapter_id in chapter_ids {
-        download_manager
-            .create_download_task(comic.clone(), chapter_id)
-            .map_err(|err| CommandError::from("一键下载漫画失败", err))?;
-    }
+    // 一次性创建所有章节任务，复用同一份Comic并只保存一次漫画元数据
+    download_manager
+        .create_download_tasks(comic, &chapter_ids)
+        .map_err(|err| CommandError::from("一键下载漫画失败", err))?;
 
     tracing::debug!("一键下载漫画成功，已为所有需要下载的章节创建下载任务");
     Ok(())
@@ -404,39 +424,45 @@ pub async fn download_all_favorites(app: AppHandle) -> CommandResult<()> {
         let _ = DownloadAllFavoritesEvent::GetComicsProgress { current, total }.emit(&app);
 
         // 给每个漫画未下载的章节创建下载任务
-        let chapter_infos: Vec<&ChapterInfo> = comic
+        let chapter_ids: Vec<i64> = comic
             .chapter_infos
             .iter()
             .filter(|chapter_info| chapter_info.is_downloaded != Some(true))
+            .map(|chapter_info| chapter_info.chapter_id)
             .collect();
 
-        if chapter_infos.is_empty() {
+        if chapter_ids.is_empty() {
             sleep(Duration::from_secs(interval_sec)).await;
             continue;
         }
 
+        let comic_id = comic.id;
         let _ = DownloadAllFavoritesEvent::StartCreateDownloadTasks {
-            comic_id: comic.id,
+            comic_id,
             comic_title: comic.name.clone(),
             current: 0,
-            total: chapter_infos.len() as i64,
+            total: chapter_ids.len() as i64,
         }
         .emit(&app);
 
-        for (current, chapter_info) in chapter_infos.into_iter().enumerate() {
-            let current = current as i64 + 1;
-            let _ = download_manager.create_download_task(comic.clone(), chapter_info.chapter_id);
-
-            let _ = DownloadAllFavoritesEvent::CreatingDownloadTask {
-                comic_id: comic.id,
-                current,
-            }
-            .emit(&app);
-
-            sleep(Duration::from_millis(100)).await;
+        // 一次性创建全部章节任务；旧实现每个章节都会克隆整本漫画并保存一次元数据，
+        // 还会固定等待100ms，章节多时任务创建阶段本身就会耗费几十秒。
+        if let Err(err) = download_manager.create_download_tasks(comic, &chapter_ids) {
+            let err_title =
+                format!("下载收藏夹过程中，为漫画`{comic_title}`创建下载任务失败，已跳过");
+            let message = err.to_message();
+            tracing::error!(err_title, message);
+            let _ = DownloadAllFavoritesEvent::EndCreateDownloadTasks { comic_id }.emit(&app);
+            sleep(Duration::from_secs(interval_sec)).await;
+            continue;
         }
 
-        let _ = DownloadAllFavoritesEvent::EndCreateDownloadTasks { comic_id: comic.id }.emit(&app);
+        for current in 1..=chapter_ids.len() as i64 {
+            let _ =
+                DownloadAllFavoritesEvent::CreatingDownloadTask { comic_id, current }.emit(&app);
+        }
+
+        let _ = DownloadAllFavoritesEvent::EndCreateDownloadTasks { comic_id }.emit(&app);
 
         sleep(Duration::from_secs(interval_sec)).await;
     }
@@ -493,42 +519,44 @@ pub async fn update_downloaded_comics(app: AppHandle) -> CommandResult<()> {
             continue;
         }
 
-        let chapter_infos: Vec<&ChapterInfo> = comic
+        let chapter_ids: Vec<i64> = comic
             .chapter_infos
             .iter()
             .filter(|chapter| chapter.is_downloaded != Some(true))
+            .map(|chapter| chapter.chapter_id)
             .collect();
 
-        if chapter_infos.is_empty() {
+        if chapter_ids.is_empty() {
             sleep(Duration::from_secs(interval_sec)).await;
             continue;
         }
 
+        let comic_id = comic.id;
         let _ = UpdateDownloadedComicsEvent::CreateDownloadTasksStart {
-            comic_id: comic.id,
+            comic_id,
             comic_title: comic.name.clone(),
             current: 0,
-            total: chapter_infos.len() as i64,
+            total: chapter_ids.len() as i64,
         }
         .emit(&app);
 
-        for (i, chapter_info) in chapter_infos.into_iter().enumerate() {
-            let chapter_id = chapter_info.chapter_id;
-            let current = (i + 1) as i64;
-
-            let _ = download_manager.create_download_task(comic.clone(), chapter_id);
-
-            let _ = UpdateDownloadedComicsEvent::CreateDownloadTaskProgress {
-                comic_id: comic.id,
-                current,
-            }
-            .emit(&app);
-
-            sleep(Duration::from_millis(100)).await;
+        // 批量创建任务，避免每个章节重复克隆Comic、重复保存漫画元数据
+        if let Err(err) = download_manager.create_download_tasks(comic, &chapter_ids) {
+            let err_title =
+                format!("更新库存过程中，为漫画`{comic_title}`创建下载任务失败，已跳过");
+            let message = err.to_message();
+            tracing::error!(err_title, message);
+            let _ = UpdateDownloadedComicsEvent::CreateDownloadTasksEnd { comic_id }.emit(&app);
+            sleep(Duration::from_secs(interval_sec)).await;
+            continue;
         }
 
-        let _ =
-            UpdateDownloadedComicsEvent::CreateDownloadTasksEnd { comic_id: comic.id }.emit(&app);
+        for current in 1..=chapter_ids.len() as i64 {
+            let _ = UpdateDownloadedComicsEvent::CreateDownloadTaskProgress { comic_id, current }
+                .emit(&app);
+        }
+
+        let _ = UpdateDownloadedComicsEvent::CreateDownloadTasksEnd { comic_id }.emit(&app);
 
         sleep(Duration::from_secs(interval_sec)).await;
     }
@@ -576,19 +604,15 @@ pub async fn sync_favorite_folder(app: AppHandle) -> CommandResult<()> {
 #[specta::specta]
 #[instrument(level = "error", skip_all)]
 pub fn get_downloaded_comics(app: AppHandle) -> Vec<Comic> {
-    let download_dir = app.get_config().read().download_dir.clone();
-    // 遍历下载目录，获取所有漫画元数据文件的路径和修改时间
+    let (download_dir, cache_ttl_sec) = {
+        let config = app.get_config();
+        let config = config.read();
+        (config.download_dir.clone(), config.dir_scan_cache_ttl_sec)
+    };
+    // 递归查找漫画元数据，找到后不再进入该漫画的章节目录，
+    // 避免把整库的图片文件都遍历一遍。
     let mut metadata_path_with_modify_time = Vec::new();
-    for entry in WalkDir::new(&download_dir)
-        .into_iter()
-        .filter_map(Result::ok)
-    {
-        let path = entry.path();
-
-        if !entry.is_comic_metadata() {
-            continue;
-        }
-
+    for path in utils::find_metadata_paths(&download_dir, "元数据.json") {
         let metadata = match path
             .metadata()
             .map_err(eyre::Report::from)
@@ -617,14 +641,14 @@ pub fn get_downloaded_comics(app: AppHandle) -> Vec<Comic> {
             }
         };
 
-        metadata_path_with_modify_time.push((path.to_path_buf(), modify_time));
+        metadata_path_with_modify_time.push((path, modify_time));
     }
     // 按照文件修改时间排序，最新的排在最前面
     metadata_path_with_modify_time.sort_by(|(_, a), (_, b)| b.cmp(a));
 
     let mut downloaded_comics = Vec::new();
     for (metadata_path, _) in metadata_path_with_modify_time {
-        match Comic::from_metadata(&metadata_path) {
+        match Comic::from_metadata(&metadata_path, cache_ttl_sec) {
             Ok(comic) => downloaded_comics.push(comic),
             Err(err) => {
                 let err_title = "获取已下载漫画的过程中遇到错误，已跳过";
@@ -757,9 +781,10 @@ pub fn get_logs_dir_size(app: AppHandle) -> CommandResult<u64> {
 pub fn get_synced_comic(app: AppHandle, mut comic: Comic) -> CommandResult<Comic> {
     let id_to_dir_map = utils::create_id_to_dir_map(&app)
         .map_err(|err| CommandError::from("同步Comic字段失败", err))?;
+    let cache_ttl_sec = app.get_config().read().dir_scan_cache_ttl_sec;
 
     comic
-        .update_fields(&id_to_dir_map)
+        .update_fields(&id_to_dir_map, cache_ttl_sec)
         .map_err(|err| CommandError::from("同步Comic字段失败", err))?;
 
     Ok(comic)

@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 
-use crate::types::{DownloadFormat, ProxyMode};
+use crate::types::{DownloadFormat, LogLevel, ProxyMode};
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use tauri::{AppHandle, Manager};
@@ -24,12 +24,16 @@ pub struct Config {
     pub proxy_host: String,
     pub proxy_port: u16,
     pub enable_file_logger: bool,
+    /// 日志级别，同时控制文件日志、控制台日志和前端实时日志
+    pub log_level: LogLevel,
     pub chapter_concurrency: usize,
     pub chapter_download_interval_sec: u64,
     pub img_concurrency: usize,
     pub img_download_interval_sec: u64,
     pub download_all_favorites_interval_sec: u64,
     pub update_downloaded_comics_interval_sec: u64,
+    /// 下载目录扫描结果缓存有效期，单位秒；0 表示每次都重新扫描
+    pub dir_scan_cache_ttl_sec: u64,
     pub api_domain_mode: ApiDomainMode,
     pub custom_api_domain: String,
     pub should_download_cover: bool,
@@ -137,12 +141,14 @@ impl Config {
             proxy_host: "127.0.0.1".to_string(),
             proxy_port: 7890,
             enable_file_logger: true,
+            log_level: LogLevel::default(),
             chapter_concurrency: 3,
             chapter_download_interval_sec: 0,
             img_concurrency: 20,
             img_download_interval_sec: 0,
             download_all_favorites_interval_sec: 0,
             update_downloaded_comics_interval_sec: 0,
+            dir_scan_cache_ttl_sec: 30,
             api_domain_mode: ApiDomainMode::Domain2,
             custom_api_domain: API_DOMAIN_2.to_string(),
             should_download_cover: true,
@@ -231,5 +237,16 @@ mod tests {
         config.api_domain_mode = ApiDomainMode::Custom;
         config.custom_api_domain = "api.example.test".to_string();
         assert_eq!(config.get_api_domains(), vec!["api.example.test"]);
+    }
+
+    #[test]
+    fn performance_config_defaults_and_serialized_names() {
+        let config = Config::default(Path::new("."));
+        assert_eq!(config.log_level, LogLevel::Debug);
+        assert_eq!(config.dir_scan_cache_ttl_sec, 30);
+
+        let value = serde_json::to_value(&config).unwrap();
+        assert_eq!(value["logLevel"], "DEBUG");
+        assert_eq!(value["dirScanCacheTtlSec"], 30);
     }
 }

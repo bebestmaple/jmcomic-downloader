@@ -50,7 +50,7 @@ onMounted(async () => {
 
         if (state === 'Completed') {
           progressData.chapterInfo.isDownloaded = true
-          await syncPickedComic()
+          await syncPickedComic(progressData)
           await syncComicInSearch(progressData)
           await syncComicInFavorite(progressData)
           await syncComicInWeekly(progressData)
@@ -88,8 +88,8 @@ onUnmounted(() => {
   unListenDownloadEvent?.()
 })
 
-async function syncPickedComic() {
-  if (store.pickedComic === undefined) {
+async function syncPickedComic(progressData: ProgressData) {
+  if (store.pickedComic === undefined || store.pickedComic.id !== progressData.comicId) {
     return
   }
   const result = await commands.getSyncedComic(store.pickedComic)
@@ -104,7 +104,7 @@ async function syncComicInSearch(progressData: ProgressData) {
   if (store.searchResult === undefined) {
     return
   }
-  const comic = store.searchResult.content.find((comic) => comic.id === progressData.comic.id)
+  const comic = store.searchResult.content.find((comic) => comic.id === progressData.comicId)
   if (comic === undefined) {
     return
   }
@@ -120,7 +120,7 @@ async function syncComicInFavorite(progressData: ProgressData) {
   if (store.getFavoriteResult === undefined) {
     return
   }
-  const comic = store.getFavoriteResult.list.find((comic) => comic.id === progressData.comic.id)
+  const comic = store.getFavoriteResult.list.find((comic) => comic.id === progressData.comicId)
   if (comic === undefined) {
     return
   }
@@ -136,7 +136,7 @@ async function syncComicInWeekly(progressData: ProgressData) {
   if (store.getWeeklyResult === undefined) {
     return
   }
-  const comic = store.getWeeklyResult.list.find((comic) => comic.id === progressData.comic.id)
+  const comic = store.getWeeklyResult.list.find((comic) => comic.id === progressData.comicId)
   if (comic === undefined) {
     return
   }

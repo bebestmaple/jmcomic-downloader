@@ -154,7 +154,11 @@ async function downloadCheckedChapters() {
     return
   }
 
-  await commands.createDownloadTasks(store.pickedComic, chapterIdsToDownload)
+  store.cacheComic(store.pickedComic)
+  const result = await commands.createDownloadTasks(store.pickedComic, chapterIdsToDownload)
+  if (result.status === 'error') {
+    console.error(result.error)
+  }
 }
 
 function getChapterState(chapter: ChapterInfo): State {

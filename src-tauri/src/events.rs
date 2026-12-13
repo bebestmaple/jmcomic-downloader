@@ -4,10 +4,7 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 use tauri_specta::Event;
 
-use crate::{
-    downloader::download_task_state::DownloadTaskState,
-    types::{ChapterInfo, Comic},
-};
+use crate::{downloader::download_task_state::DownloadTaskState, types::ChapterInfo};
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type, Event)]
 #[serde(tag = "event", content = "data")]
@@ -21,7 +18,9 @@ pub enum DownloadEvent {
     #[serde(rename_all = "camelCase")]
     TaskCreate {
         state: DownloadTaskState,
-        comic: Box<Comic>,
+        // 只发送前端真正需要的漫画标识，避免每个章节事件都序列化整本漫画。
+        comic_id: i64,
+        comic_name: String,
         chapter_info: Box<ChapterInfo>,
         downloaded_img_count: u32,
         total_img_count: u32,

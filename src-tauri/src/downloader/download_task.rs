@@ -59,11 +59,7 @@ impl DownloadTask {
             chapter_id = chapter_id
         )
     )]
-    pub fn new(app: AppHandle, mut comic: Comic, chapter_id: i64) -> eyre::Result<Arc<Self>> {
-        comic
-            .ensure_download_dir_fields(&app)
-            .wrap_err("更新下载目录字段失败")?;
-
+    pub fn new(app: AppHandle, comic: Arc<Comic>, chapter_id: i64) -> eyre::Result<Arc<Self>> {
         let chapter_info = comic
             .chapter_infos
             .iter()
@@ -76,7 +72,7 @@ impl DownloadTask {
 
         let task = Arc::new(Self {
             app,
-            comic: Arc::new(comic),
+            comic,
             chapter_info: Arc::new(chapter_info),
             state_sender,
             delete_sender,
@@ -156,7 +152,7 @@ impl DownloadTask {
         self.total_img_count.store(0, Ordering::Relaxed);
         self.last_progress_emit_ms.store(0, Ordering::Relaxed);
 
-        if let Err(err) = self.comic.save_comic_metadata() {
+        if let Err(err) = self.comic.ensure_comic_metadata() {
             let err_title = "保存元数据失败";
             let message = err.to_message();
             tracing::error!(err_title, message);
@@ -192,11 +188,11 @@ impl DownloadTask {
         // 尽快把本章的总图片数发给前端，避免第一张图片下载完成前界面一直显示 0/0
         self.emit_download_task_update_event();
 
-        let Some(temp_download_dir) = self.create_temp_download_dir() else {
+        let Some(temp_download_dir) = self.create_temp_download_dir().await else {
             return;
         };
 
-        self.clean_temp_download_dir(&temp_download_dir);
+        self.clean_temp_download_dir(&temp_download_dir).await;
 
         let mut join_set = JoinSet::new();
         for (i, (url, block_num)) in urls_with_block_num.into_iter().enumerate() {
@@ -224,7 +220,7 @@ impl DownloadTask {
             return;
         }
 
-        if let Err(err) = self.rename_temp_download_dir(&temp_download_dir) {
+        if let Err(err) = self.rename_temp_download_dir(&temp_download_dir).await {
             let err_title = "保存下载目录失败";
             let message = err.to_message();
             tracing::error!(err_title, message);
@@ -252,6 +248,19 @@ impl DownloadTask {
     async fn download_cover(&self) -> eyre::Result<()> {
         let cover_path = self.comic.get_cover_path().wrap_err("获取封面路径失败")?;
 
+        // 同一本漫画的多个章节可能同时开始，串行化封面检查与下载，
+        // 避免并发请求同一张封面，也避免重复写入同一个文件。
+        let download_manager = self.app.get_download_manager();
+        let cover_lock = download_manager.inner().cover_lock(self.comic.id);
+        let _cover_guard = cover_lock.lock().await;
+
+        // 同一本漫画的每个章节都会走到这里，封面已经存在时直接跳过，
+        // 避免批量下载时每个章节都重复下载并写入同一张封面。
+        if std::fs::metadata(&cover_path).is_ok_and(|metadata| metadata.len() > 0) {
+            tracing::trace!("封面已存在，跳过下载");
+            return Ok(());
+        }
+
         let comic_id = self.comic.id;
         let url = format!("https://cdn-msp3.18comic.vip/media/albums/{comic_id}.jpg");
 
@@ -262,14 +271,15 @@ impl DownloadTask {
             .await
             .wrap_err(format!("下载图片`{url}`失败"))?;
 
-        std::fs::write(&cover_path, img_data)
+        tokio::fs::write(&cover_path, img_data)
+            .await
             .wrap_err(format!("保存图片`{}`失败", cover_path.display()))?;
 
         Ok(())
     }
 
     #[instrument(level = "error", skip_all)]
-    fn create_temp_download_dir(&self) -> Option<PathBuf> {
+    async fn create_temp_download_dir(&self) -> Option<PathBuf> {
         let temp_download_dir = match self.chapter_info.get_temp_download_dir() {
             Ok(temp_download_dir) => temp_download_dir,
             Err(err) => {
@@ -284,7 +294,10 @@ impl DownloadTask {
             }
         };
 
-        if let Err(err) = std::fs::create_dir_all(&temp_download_dir).map_err(eyre::Report::from) {
+        if let Err(err) = tokio::fs::create_dir_all(&temp_download_dir)
+            .await
+            .map_err(eyre::Report::from)
+        {
             let err_title = "创建临时下载目录失败";
             let message = err.to_message();
             tracing::error!(err_title, message);
@@ -301,7 +314,7 @@ impl DownloadTask {
     }
 
     #[instrument(level = "error", skip_all, fields(temp_download_dir = %temp_download_dir.display()))]
-    fn rename_temp_download_dir(&self, temp_download_dir: &Path) -> eyre::Result<()> {
+    async fn rename_temp_download_dir(&self, temp_download_dir: &Path) -> eyre::Result<()> {
         let chapter_download_dir = self
             .chapter_info
             .chapter_download_dir
@@ -309,15 +322,18 @@ impl DownloadTask {
             .ok_or_eyre("`chapter_download_dir`字段为`None`")?;
 
         if chapter_download_dir.exists() {
-            std::fs::remove_dir_all(chapter_download_dir)
+            tokio::fs::remove_dir_all(chapter_download_dir)
+                .await
                 .wrap_err(format!("删除 `{}` 失败", chapter_download_dir.display()))?;
         }
 
-        std::fs::rename(temp_download_dir, chapter_download_dir).wrap_err(format!(
-            "将 `{}` 重命名为 `{}` 失败",
-            temp_download_dir.display(),
-            chapter_download_dir.display()
-        ))?;
+        tokio::fs::rename(temp_download_dir, chapter_download_dir)
+            .await
+            .wrap_err(format!(
+                "将 `{}` 重命名为 `{}` 失败",
+                temp_download_dir.display(),
+                chapter_download_dir.display()
+            ))?;
 
         Ok(())
     }
@@ -350,11 +366,11 @@ impl DownloadTask {
             .into_iter()
             .filter_map(|filename| {
                 let file_path = Path::new(&filename);
-                let ext = file_path.extension()?.to_str()?.to_lowercase();
+                let ext = file_path.extension()?.to_str()?;
                 let url = format!("https://{IMAGE_DOMAIN}/media/photos/{chapter_id}/{filename}");
-                if ext == "gif" {
+                if ext.eq_ignore_ascii_case("gif") {
                     return Some((url, 0));
-                } else if ext != "webp" {
+                } else if !ext.eq_ignore_ascii_case("webp") {
                     return None;
                 }
 
@@ -370,8 +386,11 @@ impl DownloadTask {
     }
 
     #[instrument(level = "error", skip_all, fields(temp_download_dir = %temp_download_dir.display()))]
-    fn clean_temp_download_dir(&self, temp_download_dir: &Path) {
-        let entries = match std::fs::read_dir(temp_download_dir).map_err(eyre::Report::from) {
+    async fn clean_temp_download_dir(&self, temp_download_dir: &Path) {
+        let mut entries = match tokio::fs::read_dir(temp_download_dir)
+            .await
+            .map_err(eyre::Report::from)
+        {
             Ok(entries) => entries,
             Err(err) => {
                 let err_title = "读取临时下载目录失败";
@@ -383,7 +402,18 @@ impl DownloadTask {
 
         let download_format = self.app.get_config().read().download_format;
         let extension = download_format.extension();
-        for path in entries.filter_map(Result::ok).map(|entry| entry.path()) {
+        loop {
+            let entry = match entries.next_entry().await {
+                Ok(Some(entry)) => entry,
+                Ok(None) => break,
+                Err(err) => {
+                    let err_title = "读取临时下载目录失败";
+                    let message = eyre::Report::from(err).to_message();
+                    tracing::error!(err_title, message);
+                    break;
+                }
+            };
+            let path = entry.path();
             let should_keep = path
                 .extension()
                 .and_then(|ext| ext.to_str())
@@ -392,7 +422,10 @@ impl DownloadTask {
                 continue;
             }
 
-            if let Err(err) = std::fs::remove_file(&path).map_err(eyre::Report::from) {
+            if let Err(err) = tokio::fs::remove_file(&path)
+                .await
+                .map_err(eyre::Report::from)
+            {
                 let err_title = "删除临时下载目录中的文件失败";
                 let message = err.to_message();
                 tracing::error!(err_title, message);
@@ -554,7 +587,8 @@ impl DownloadTask {
     fn emit_download_task_create_event(&self) {
         let _ = DownloadEvent::TaskCreate {
             state: *self.state_sender.borrow(),
-            comic: Box::new(self.comic.as_ref().clone()),
+            comic_id: self.comic.id,
+            comic_name: self.comic.name.clone(),
             chapter_info: Box::new(self.chapter_info.as_ref().clone()),
             downloaded_img_count: self.downloaded_img_count.load(Ordering::Relaxed),
             total_img_count: self.total_img_count.load(Ordering::Relaxed),
