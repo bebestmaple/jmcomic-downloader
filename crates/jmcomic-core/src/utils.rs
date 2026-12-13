@@ -1,0 +1,368 @@
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+    sync::{Arc, OnceLock},
+    time::{Duration, Instant},
+};
+
+use eyre::{OptionExt, WrapErr};
+use parking_lot::RwLock;
+use serde::Deserialize;
+use crate::app::AppHandle;
+use tracing::instrument;
+use zhconv::{zhconv, Variant};
+
+use crate::{config::DirNameNormalization, extensions::AppHandleExt, types::Comic};
+
+pub fn filename_filter(s: &str) -> String {
+    s.chars()
+        .map(|c| match c {
+            '\\' | '/' | '\n' => ' ',
+            ':' => '：',
+            '*' => '⭐',
+            '?' => '？',
+            '"' => '\'',
+            '<' => '《',
+            '>' => '》',
+            '|' => '丨',
+            _ => c,
+        })
+        .collect::<String>()
+        .trim()
+        .trim_end_matches('.')
+        .trim()
+        .to_string()
+}
+
+/// 使用配置值规范化目录名，`Disabled` 时原样返回
+pub fn normalize_dir_name_with_mode(mode: DirNameNormalization, name: &str) -> String {
+    match mode {
+        DirNameNormalization::Disabled => name.to_string(),
+        DirNameNormalization::Simplified => zhconv(name, Variant::ZhHans),
+        DirNameNormalization::Traditional => zhconv(name, Variant::ZhHant),
+    }
+}
+
+// 计算MD5哈希并返回十六进制字符串
+pub fn md5_hex(data: &str) -> String {
+    format!("{:x}", md5::compute(data))
+}
+
+/// 下载目录扫描结果的缓存。
+///
+/// 每完成一个章节，前端会连续调用多个`get_synced_comic*`命令，
+/// 每次调用都完整遍历下载目录会重复扫描整个漫画库。
+/// 在短时间内复用扫描结果，可以显著减少批量下载时的磁盘遍历。
+/// 实际有效期由配置项`dir_scan_cache_ttl_sec`控制（默认30秒，设为0表示禁用缓存）。
+/// 新建漫画目录时会主动让缓存失效，因此这里只需要兜底外部文件变更。
+struct IdToDirMapCache {
+    download_dir: PathBuf,
+    created_at: Instant,
+    map: HashMap<i64, PathBuf>,
+}
+
+static ID_TO_DIR_MAP_CACHE: OnceLock<RwLock<Option<IdToDirMapCache>>> = OnceLock::new();
+
+/// 新建漫画目录后主动让缓存失效，保证紧接着的同步能立即看到新目录
+pub fn invalidate_id_to_dir_map_cache() {
+    if let Some(cache) = ID_TO_DIR_MAP_CACHE.get() {
+        *cache.write() = None;
+    }
+}
+
+#[instrument(level = "error", skip_all)]
+pub fn create_id_to_dir_map(app: &AppHandle) -> eyre::Result<HashMap<i64, PathBuf>> {
+    let (download_dir, cache_ttl_sec) = {
+        let config = app.get_config();
+        let config = config.read();
+        (config.download_dir.clone(), config.dir_scan_cache_ttl_sec)
+    };
+    let cache = ID_TO_DIR_MAP_CACHE.get_or_init(|| RwLock::new(None));
+
+    if cache_ttl_sec > 0 {
+        if let Some(cached) = cache.read().as_ref() {
+            if cached.download_dir == download_dir
+                && cached.created_at.elapsed() < Duration::from_secs(cache_ttl_sec)
+            {
+                return Ok(cached.map.clone());
+            }
+        }
+    }
+
+    let map = scan_id_to_dir_map(&download_dir)?;
+    if cache_ttl_sec > 0 {
+        *cache.write() = Some(IdToDirMapCache {
+            download_dir,
+            created_at: Instant::now(),
+            map: map.clone(),
+        });
+    }
+
+    Ok(map)
+}
+
+/// 递归查找指定名称的元数据文件，但一旦在某个目录找到元数据就停止向下遍历。
+///
+/// 原实现用`WalkDir`递归，是因为自定义`dir_fmt`允许漫画目录前有任意层级的分类目录。
+/// 这里保留同样的递归能力；同时利用`dir_fmt`“最后一层是章节、倒数第二层是漫画”的约定：
+/// 找到元数据的目录已经是漫画/章节目录，不需要再进入其中枚举图片文件。
+/// 根目录例外，仍会继续扫描子目录，避免下载目录自身带有元数据时漏掉嵌套漫画。
+pub fn find_metadata_paths(root: &Path, file_name: &str) -> Vec<PathBuf> {
+    fn collect(dir: &Path, file_name: &str, is_root: bool, paths: &mut Vec<PathBuf>) {
+        // 先直接检查当前目录，命中后无需读取该目录里的任何子项。
+        // 常规目录格式（下载目录/漫画/章节）下，这能避免读取章节目录中的全部图片文件名。
+        let direct_metadata_path = dir.join(file_name);
+        let direct_metadata_exists = direct_metadata_path.is_file();
+        if direct_metadata_exists {
+            paths.push(direct_metadata_path.clone());
+            if !is_root {
+                return;
+            }
+        }
+
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+
+        let mut subdirs = Vec::new();
+        let mut metadata_path = None;
+        for entry in entries.filter_map(Result::ok) {
+            let Ok(file_type) = entry.file_type() else {
+                continue;
+            };
+            let path = entry.path();
+            if file_type.is_file() {
+                if entry.file_name() == file_name {
+                    metadata_path = Some(path);
+                }
+            } else if file_type.is_dir() {
+                subdirs.push(path);
+            }
+        }
+
+        // 元数据所在目录已经是漫画目录/章节目录，继续向下只会遍历图片文件。
+        if let Some(path) = metadata_path {
+            if !direct_metadata_exists {
+                paths.push(path);
+            }
+            if !is_root {
+                return;
+            }
+        }
+
+        for subdir in subdirs {
+            collect(&subdir, file_name, false, paths);
+        }
+    }
+
+    let mut paths = Vec::new();
+    collect(root, file_name, true, &mut paths);
+    paths
+}
+
+fn scan_id_to_dir_map(download_dir: &Path) -> eyre::Result<HashMap<i64, PathBuf>> {
+    #[derive(Deserialize)]
+    struct ComicMetadataProbe {
+        id: i64,
+    }
+
+    let mut id_to_dir_map: HashMap<i64, PathBuf> = HashMap::new();
+    if !download_dir.exists() {
+        return Ok(id_to_dir_map);
+    }
+
+    for metadata_path in find_metadata_paths(download_dir, "元数据.json") {
+        let comic_download_dir = metadata_path
+            .parent()
+            .ok_or_eyre(format!("`{}`没有父目录", metadata_path.display()))?;
+
+        let metadata_str = std::fs::read_to_string(&metadata_path)
+            .wrap_err(format!("读取`{}`失败", metadata_path.display()))?;
+        // 只反序列化需要的id，避免为整份漫画元数据（包含全部章节）创建Value和大量临时对象
+        let probe: ComicMetadataProbe = serde_json::from_str(&metadata_str).wrap_err(format!(
+            "将`{}`反序列化为ComicMetadataProbe失败",
+            metadata_path.display()
+        ))?;
+
+        id_to_dir_map
+            .entry(probe.id)
+            .or_insert(comic_download_dir.to_path_buf());
+    }
+    Ok(id_to_dir_map)
+}
+
+/// 同步单个漫画时扫描到的章节元数据。
+///
+/// 批量下载时，每完成一章前端会连续触发多个同步命令；如果每次都遍历并解析
+/// 整本漫画的所有`章节元数据.json`，章节数越多重复开销越大。这里按漫画目录
+/// 缓存扫描结果，并在章节元数据写入时主动失效，既保证界面及时刷新，又避免重复IO。
+#[derive(Debug, Clone)]
+pub struct ScannedChapterInfo {
+    pub chapter_download_dir: PathBuf,
+    pub is_pdf_exported: bool,
+    pub is_cbz_exported: bool,
+}
+
+struct ComicChapterCache {
+    created_at: Instant,
+    chapters: Arc<HashMap<i64, ScannedChapterInfo>>,
+}
+
+/// 缓存少量漫画目录的章节扫描结果，避免刷新“已下载漫画”时，
+/// 单条缓存被不同漫画反复覆盖，导致每本漫画都要重新扫描。
+const COMIC_CHAPTER_CACHE_MAX_ENTRIES: usize = 16;
+
+static COMIC_CHAPTER_CACHE: OnceLock<RwLock<HashMap<PathBuf, ComicChapterCache>>> = OnceLock::new();
+
+/// 章节元数据写入后主动失效缓存，保证紧接着的同步能立即看到最新状态。
+pub fn invalidate_comic_chapter_cache() {
+    if let Some(cache) = COMIC_CHAPTER_CACHE.get() {
+        cache.write().clear();
+    }
+}
+
+/// 章节元数据写入后主动更新缓存，避免每完成一章都重新扫描整本漫画的所有章节文件。
+pub fn update_scanned_comic_chapter(
+    chapter_id: i64,
+    chapter_download_dir: &Path,
+    is_pdf_exported: bool,
+    is_cbz_exported: bool,
+) {
+    let Some(cache) = COMIC_CHAPTER_CACHE.get() else {
+        return;
+    };
+    let mut cache = cache.write();
+
+    // 目录格式允许嵌套时，取匹配到的最长漫画目录，避免错更新到父目录的缓存。
+    let Some(comic_download_dir) = cache
+        .keys()
+        .filter(|comic_download_dir| chapter_download_dir.starts_with(comic_download_dir))
+        .max_by_key(|comic_download_dir| comic_download_dir.as_os_str().len())
+        .cloned()
+    else {
+        return;
+    };
+    let Some(cached) = cache.get_mut(&comic_download_dir) else {
+        return;
+    };
+
+    // 章节数量通常只有几百条。缓存Arc通常已经没有其他持有者，
+    // Arc::make_mut可以直接原地更新；只有仍有读取者时才复制一份map。
+    let chapters = Arc::make_mut(&mut cached.chapters);
+    chapters.insert(
+        chapter_id,
+        ScannedChapterInfo {
+            chapter_download_dir: chapter_download_dir.to_path_buf(),
+            is_pdf_exported,
+            is_cbz_exported,
+        },
+    );
+    cached.created_at = Instant::now();
+}
+
+/// 获取一本漫画的章节元数据扫描结果，`cache_ttl_sec`为0时禁用缓存。
+pub fn get_scanned_comic_chapters(
+    comic_download_dir: &Path,
+    cache_ttl_sec: u64,
+) -> eyre::Result<Arc<HashMap<i64, ScannedChapterInfo>>> {
+    let cache = COMIC_CHAPTER_CACHE.get_or_init(|| RwLock::new(HashMap::new()));
+
+    if cache_ttl_sec > 0 {
+        // 命中时只拿读锁，避免多个同步命令同时读取同一本漫画时被写锁串行化。
+        let cached = cache
+            .read()
+            .get(comic_download_dir)
+            .filter(|cached| cached.created_at.elapsed() < Duration::from_secs(cache_ttl_sec))
+            .map(|cached| cached.chapters.clone());
+        if let Some(chapters) = cached {
+            return Ok(chapters);
+        }
+    }
+
+    let chapters = Arc::new(scan_comic_chapters(comic_download_dir)?);
+    if cache_ttl_sec > 0 {
+        let mut cache = cache.write();
+        // 扫描期间可能已有其他线程写入同一本漫画的最新结果，直接复用，避免重复扫描和覆盖。
+        if let Some(cached) = cache
+            .get(comic_download_dir)
+            .filter(|cached| cached.created_at.elapsed() < Duration::from_secs(cache_ttl_sec))
+        {
+            return Ok(cached.chapters.clone());
+        }
+
+        if cache.len() >= COMIC_CHAPTER_CACHE_MAX_ENTRIES {
+            if let Some(oldest_key) = cache
+                .iter()
+                .min_by_key(|(_, cached)| cached.created_at)
+                .map(|(comic_download_dir, _)| comic_download_dir.clone())
+            {
+                cache.remove(&oldest_key);
+            }
+        }
+        cache.insert(
+            comic_download_dir.to_path_buf(),
+            ComicChapterCache {
+                created_at: Instant::now(),
+                chapters: chapters.clone(),
+            },
+        );
+    }
+
+    Ok(chapters)
+}
+
+fn scan_comic_chapters(
+    comic_download_dir: &Path,
+) -> eyre::Result<HashMap<i64, ScannedChapterInfo>> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct ChapterMetadataProbe {
+        chapter_id: i64,
+        #[serde(default)]
+        is_pdf_exported: bool,
+        #[serde(default)]
+        is_cbz_exported: bool,
+    }
+
+    let mut chapters = HashMap::new();
+    if !comic_download_dir.exists() {
+        return Ok(chapters);
+    }
+
+    // 章节目录通常直接位于漫画目录下；自定义目录格式可能有多层。
+    // 找到章节元数据后不再进入章节目录，避免遍历其中全部图片文件。
+    for metadata_path in find_metadata_paths(comic_download_dir, "章节元数据.json") {
+        let chapter_download_dir = metadata_path
+            .parent()
+            .ok_or_eyre(format!("`{}`没有父目录", metadata_path.display()))?;
+
+        let metadata_str = std::fs::read_to_string(&metadata_path)
+            .wrap_err(format!("读取`{}`失败", metadata_path.display()))?;
+        let probe: ChapterMetadataProbe = serde_json::from_str(&metadata_str).wrap_err(format!(
+            "将`{}`反序列化为ChapterMetadataProbe失败",
+            metadata_path.display()
+        ))?;
+
+        chapters.insert(
+            probe.chapter_id,
+            ScannedChapterInfo {
+                chapter_download_dir: chapter_download_dir.to_path_buf(),
+                is_pdf_exported: probe.is_pdf_exported,
+                is_cbz_exported: probe.is_cbz_exported,
+            },
+        );
+    }
+
+    Ok(chapters)
+}
+
+#[instrument(level = "error", skip_all, fields(aid = aid))]
+pub async fn get_comic(app: AppHandle, aid: i64) -> eyre::Result<Comic> {
+    let jm_client = app.get_jm_client();
+
+    let comic_resp_data = jm_client.get_comic(aid).await?;
+
+    let comic = Comic::from_comic_resp_data(&app, comic_resp_data)?;
+
+    Ok(comic)
+}

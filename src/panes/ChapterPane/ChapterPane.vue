@@ -2,8 +2,6 @@
 import { ref, watch } from 'vue'
 import { commands } from '../../bindings.ts'
 import { useStore } from '../../store.ts'
-import { PhFolderOpen } from '@phosphor-icons/vue'
-import IconButton from '../../components/IconButton.vue'
 import ChapterDownloadPanel from './components/ChapterDownloadPanel.vue'
 import ChapterExportPanel from './components/ChapterExportPanel.vue'
 import { NEmpty } from 'naive-ui'
@@ -34,23 +32,6 @@ async function reloadPickedComic() {
 
   store.pickedComic = result.data
 }
-
-async function showComicDownloadDirInFileManager() {
-  if (store.pickedComic === undefined) {
-    return
-  }
-
-  const comicDownloadDir = store.pickedComic.comicDownloadDir
-  if (comicDownloadDir === undefined || comicDownloadDir === null) {
-    console.error('comicDownloadDir的值为undefined或null')
-    return
-  }
-
-  const result = await commands.showPathInFileManager(comicDownloadDir)
-  if (result.status === 'error') {
-    console.error(result.error)
-  }
-}
 </script>
 
 <template>
@@ -73,13 +54,6 @@ async function showComicDownloadDirInFileManager() {
           <span class="font-bold text-lg line-clamp-2">{{ store.pickedComic.name }}</span>
           <span class="text-red">作者：{{ store.pickedComic.author }}</span>
           <span class="text-gray">标签：{{ store.pickedComic.tags }}</span>
-          <IconButton
-            v-if="store.pickedComic.isDownloaded"
-            class="mt-auto mr-auto"
-            title="打开下载目录"
-            @click="showComicDownloadDirInFileManager">
-            <PhFolderOpen :size="24" />
-          </IconButton>
         </div>
       </div>
     </template>

@@ -237,6 +237,21 @@ async openLogFile(path: string) : Promise<Result<LogMetadata[], CommandError>> {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
 }
+},
+async getDownloadTasks() : Promise<TaskSnapshot[]> {
+    return await TAURI_INVOKE("get_download_tasks");
+},
+async getLogFiles() : Promise<LogFileInfo[]> {
+    return await TAURI_INVOKE("get_log_files");
+},
+async authMe() : Promise<CurrentUser | null> {
+    return await TAURI_INVOKE("auth_me");
+},
+async authLogin(username: string, password: string) : Promise<CurrentUser> {
+    return await TAURI_INVOKE("auth_login", { username, password });
+},
+async authLogout() : Promise<void> {
+    return await TAURI_INVOKE("auth_logout");
 }
 }
 
@@ -285,7 +300,7 @@ export type ComicInFavorite = { id: number; author: string; description: string 
 export type ComicInSearch = { id: number; author: string; name: string; image: string; category: CategoryRespData; categorySub: CategorySubRespData; liked: boolean; isFavorite: boolean; updateAt: number; isDownloaded: boolean; comicDownloadDir: string }
 export type ComicInWeekly = { id: number; author: string; description: string; name: string; image: string; category: Category; category_sub: CategorySub; liked: boolean; is_favorite: boolean; update_at: number; is_downloaded: boolean; comic_download_dir: string }
 export type CommandError = { err_title: string; message: string }
-export type Config = { username: string; password: string; downloadDir: string; exportDir: string; downloadFormat: DownloadFormat; dirFmt: string; proxyMode: ProxyMode; proxyHost: string; proxyPort: number; enableFileLogger: boolean; logLevel: LogLevel; chapterConcurrency: number; chapterDownloadIntervalSec: number; imgConcurrency: number; imgDownloadIntervalSec: number; downloadAllFavoritesIntervalSec: number; updateDownloadedComicsIntervalSec: number; dirScanCacheTtlSec: number; apiDomainMode: ApiDomainMode; customApiDomain: string; shouldDownloadCover: boolean; dirNameNormalization: DirNameNormalization; createPdfConcurrency: number; enableMergePdf: boolean;
+export type Config = { username: string; password: string; downloadDir: string; exportDir: string; downloadFormat: DownloadFormat; dirFmt: string; proxyMode: ProxyMode; proxyHost: string; proxyPort: number; enableFileLogger: boolean; logLevel: LogLevel; chapterConcurrency: number; chapterDownloadIntervalSec: number; imgConcurrency: number; imgDownloadIntervalSec: number; downloadAllFavoritesIntervalSec: number; updateDownloadedComicsIntervalSec: number; dirScanCacheTtlSec: number; apiDomainMode: ApiDomainMode; customApiDomain: string; shouldDownloadCover: boolean; dirNameNormalization: DirNameNormalization; createPdfConcurrency: number; enableMergePdf: boolean; exportRetentionDays: number; maintenanceIntervalHours: number; orphanTempRetentionHours: number; logRetentionDays: number; downloadTempZipTtlMinutes: number;
 /**
  * 导出跳过模式
  */
@@ -335,62 +350,192 @@ export type SearchSort = "Latest" | "View" | "Picture" | "Like"
 export type UpdateDownloadedComicsEvent = { event: "GetComicStart"; data: { total: number } } | { event: "GetComicProgress"; data: { current: number; total: number } } | { event: "CreateDownloadTasksStart"; data: { comicId: number; comicTitle: string; current: number; total: number } } | { event: "CreateDownloadTaskProgress"; data: { comicId: number; current: number } } | { event: "CreateDownloadTasksEnd"; data: { comicId: number } } | { event: "GetComicEnd" }
 export type WeeklyType = { id: string; title: string }
 
-/** tauri-specta globals **/
 
-import {
-	invoke as TAURI_INVOKE,
-	Channel as TAURI_CHANNEL,
-} from "@tauri-apps/api/core";
-import * as TAURI_API_EVENT from "@tauri-apps/api/event";
-import { type WebviewWindow as __WebviewWindow__ } from "@tauri-apps/api/webviewWindow";
+export type CurrentUser = { id: number; username: string }
+export type TaskSnapshot = { state: DownloadTaskState; comicId: number; comicName: string; chapterInfo: ChapterInfo; downloadedImgCount: number; totalImgCount: number }
+export type LogFileInfo = { name: string; path: string; size: number; modifiedAt: number }
 
-type __EventObj__<T> = {
-	listen: (
-		cb: TAURI_API_EVENT.EventCallback<T>,
-	) => ReturnType<typeof TAURI_API_EVENT.listen<T>>;
-	once: (
-		cb: TAURI_API_EVENT.EventCallback<T>,
-	) => ReturnType<typeof TAURI_API_EVENT.once<T>>;
-	emit: null extends T
-		? (payload?: T) => ReturnType<typeof TAURI_API_EVENT.emit>
-		: (payload: T) => ReturnType<typeof TAURI_API_EVENT.emit>;
-};
+/** Web API runtime **/
+
+type HttpMethod = "GET" | "POST" | "PUT" | "DELETE"
+
+type RequestSpec = {
+  method: HttpMethod
+  path: string
+  body?: unknown
+  query?: Record<string, string | number | undefined>
+  transform?: (value: any) => any
+}
+
+function commandSpec(command: string, args: any): RequestSpec {
+  const a = args ?? {}
+  switch (command) {
+    case "get_config": return { method: "GET", path: "/api/v1/config" }
+    case "save_config": return { method: "PUT", path: "/api/v1/config", body: a.config, transform: () => null }
+    case "login": return { method: "POST", path: "/api/v1/jm/login", body: { username: a.username, password: a.password } }
+    case "search": return { method: "GET", path: "/api/v1/jm/search", query: { keyword: a.keyword ?? "", page: a.page, sort: a.sort } }
+    case "get_comic": return { method: "GET", path: `/api/v1/jm/comics/${a.aid}` }
+    case "get_favorite_folder": return { method: "GET", path: `/api/v1/jm/favorites/${a.folderId}`, query: { page: a.page, sort: a.sort } }
+    case "get_weekly_info": return { method: "GET", path: "/api/v1/jm/weekly-info" }
+    case "get_weekly": return { method: "GET", path: "/api/v1/jm/weekly", query: { categoryId: a.categoryId, typeId: a.typeId } }
+    case "get_user_profile": return { method: "GET", path: "/api/v1/jm/profile" }
+    case "create_download_task": return { method: "POST", path: "/api/v1/download-tasks", body: { comic: a.comic, chapterId: a.chapterId } }
+    case "create_download_tasks": return { method: "POST", path: "/api/v1/download-tasks/batch", body: { comic: a.comic, chapterIds: a.chapterIds } }
+    case "pause_download_task": return { method: "POST", path: `/api/v1/download-tasks/${a.chapterId}/pause` }
+    case "resume_download_task": return { method: "POST", path: `/api/v1/download-tasks/${a.chapterId}/resume` }
+    case "delete_download_task": return { method: "DELETE", path: `/api/v1/download-tasks/${a.chapterId}` }
+    case "download_comic": return { method: "POST", path: `/api/v1/jm/comics/${a.aid}/download` }
+    case "download_all_favorites": return { method: "POST", path: "/api/v1/downloads/favorites" }
+    case "update_downloaded_comics": return { method: "POST", path: "/api/v1/downloaded/update" }
+    case "sync_favorite_folder": return { method: "POST", path: "/api/v1/jm/favorites/sync" }
+    case "get_downloaded_comics": return { method: "GET", path: "/api/v1/downloaded" }
+    case "export_cbz": return { method: "POST", path: "/api/v1/exports/cbz", body: { comic: a.comic } }
+    case "export_pdf": return { method: "POST", path: "/api/v1/exports/pdf", body: { comic: a.comic } }
+    case "export_cbz_chapters": return { method: "POST", path: "/api/v1/exports/cbz/chapters", body: { comic: a.comic, chapterIds: a.chapterIds } }
+    case "export_pdf_chapters": return { method: "POST", path: "/api/v1/exports/pdf/chapters", body: { comic: a.comic, chapterIds: a.chapterIds } }
+    case "get_logs_dir_size": return { method: "GET", path: "/api/v1/logs/size" }
+    case "get_log_files": return { method: "GET", path: "/api/v1/logs/files" }
+    case "open_log_file": return { method: "GET", path: "/api/v1/logs/content", query: { path: a.path } }
+    case "get_synced_comic": return { method: "POST", path: "/api/v1/sync/comic", body: { comic: a.comic } }
+    case "get_synced_comic_in_favorite": return { method: "POST", path: "/api/v1/sync/favorite", body: { comic: a.comic } }
+    case "get_synced_comic_in_search": return { method: "POST", path: "/api/v1/sync/search", body: { comic: a.comic } }
+    case "get_synced_comic_in_weekly": return { method: "POST", path: "/api/v1/sync/weekly", body: { comic: a.comic } }
+    case "get_download_tasks": return { method: "GET", path: "/api/v1/download-tasks" }
+    case "auth_me": return { method: "GET", path: "/api/v1/auth/me" }
+    case "auth_login": return { method: "POST", path: "/api/v1/auth/login", body: { username: a.username, password: a.password } }
+    case "auth_logout": return { method: "POST", path: "/api/v1/auth/logout", transform: () => undefined }
+    case "show_path_in_file_manager": throw { err_title: "不支持", message: "Web 版不提供服务器文件管理器" }
+    case "greet": return { method: "GET", path: "/api/v1/config", transform: () => "" }
+    default: throw { err_title: "未知命令", message: `未知命令: ${command}` }
+  }
+}
+
+async function TAURI_INVOKE<T = any>(command: string, args?: any): Promise<T> {
+  const spec = commandSpec(command, args)
+  const url = new URL(spec.path, window.location.origin)
+  if (spec.query) {
+    for (const [key, value] of Object.entries(spec.query)) {
+      if (value !== undefined && value !== null) url.searchParams.set(key, String(value))
+    }
+  }
+  const response = await fetch(url.toString(), {
+    method: spec.method,
+    credentials: "include",
+    headers: spec.body === undefined ? undefined : { "Content-Type": "application/json" },
+    body: spec.body === undefined ? undefined : JSON.stringify(spec.body),
+  })
+  if (response.status === 401) {
+    window.dispatchEvent(new CustomEvent("jm:auth-required"))
+    throw { err_title: "未登录", message: "登录已失效，请重新登录" }
+  }
+  if (!response.ok) {
+    let message = `请求失败 (${response.status})`
+    try {
+      const body = await response.json()
+      message = body?.error?.message ?? message
+    } catch {
+      // 非 JSON 错误响应保留状态码
+    }
+    throw { err_title: "请求失败", message }
+  }
+  if (response.status === 204) return null as T
+  const value = await response.json()
+  return (spec.transform ? spec.transform(value) : value) as T
+}
 
 export type Result<T, E> =
-	| { status: "ok"; data: T }
-	| { status: "error"; error: E };
+  | { status: "ok"; data: T }
+  | { status: "error"; error: E }
 
-function __makeEvents__<T extends Record<string, any>>(
-	mappings: Record<keyof T, string>,
-) {
-	return new Proxy(
-		{} as unknown as {
-			[K in keyof T]: __EventObj__<T[K]> & {
-				(handle: __WebviewWindow__): __EventObj__<T[K]>;
-			};
-		},
-		{
-			get: (_, event) => {
-				const name = mappings[event as keyof T];
+type EventPayload<T> = { event: string; id: number; payload: T }
+type EventCallback<T> = (event: EventPayload<T>) => void
+type EventObj<T> = {
+  listen: (cb: EventCallback<T>) => Promise<() => void>
+  once: (cb: EventCallback<T>) => Promise<() => void>
+  emit: (payload?: T) => Promise<void>
+}
 
-				return new Proxy((() => {}) as any, {
-					apply: (_, __, [window]: [__WebviewWindow__]) => ({
-						listen: (arg: any) => window.listen(name, arg),
-						once: (arg: any) => window.once(name, arg),
-						emit: (arg: any) => window.emit(name, arg),
-					}),
-					get: (_, command: keyof __EventObj__<any>) => {
-						switch (command) {
-							case "listen":
-								return (arg: any) => TAURI_API_EVENT.listen(name, arg);
-							case "once":
-								return (arg: any) => TAURI_API_EVENT.once(name, arg);
-							case "emit":
-								return (arg: any) => TAURI_API_EVENT.emit(name, arg);
-						}
-					},
-				});
-			},
-		},
-	);
+const eventMappings: Record<string, string> = {
+  downloadAllFavoritesEvent: "download-all-favorites-event",
+  downloadEvent: "download-event",
+  exportCbzEvent: "export-cbz-event",
+  exportPdfEvent: "export-pdf-event",
+  logEvent: "log-event",
+  updateDownloadedComicsEvent: "update-downloaded-comics-event",
+}
+
+const eventListeners = new Map<string, Set<EventCallback<any>>>()
+let eventSource: EventSource | undefined
+let eventSourceRetry: number | undefined
+let eventSourceStarted = false
+
+function ensureEventSource() {
+  if (eventSourceStarted) return
+  eventSourceStarted = true
+  connectEventSource()
+}
+
+function connectEventSource() {
+  if (eventSource) eventSource.close()
+  eventSource = new EventSource("/api/v1/events")
+  for (const name of Object.values(eventMappings)) {
+    eventSource.addEventListener(name, (raw) => {
+      try {
+        const payload = JSON.parse((raw as MessageEvent).data)
+        const callbacks = eventListeners.get(name)
+        if (!callbacks) return
+        for (const callback of Array.from(callbacks)) {
+          callback({ event: name, id: 0, payload })
+        }
+      } catch (error) {
+        console.error("解析 SSE 事件失败", error)
+      }
+    })
+  }
+  eventSource.addEventListener("resync", () => {
+    window.dispatchEvent(new CustomEvent("jm:resync"))
+  })
+  eventSource.onerror = () => {
+    eventSource?.close()
+    eventSource = undefined
+    if (eventSourceRetry !== undefined) window.clearTimeout(eventSourceRetry)
+    eventSourceRetry = window.setTimeout(connectEventSource, 3000)
+  }
+}
+
+function __makeEvents__<T extends Record<string, any>>(mappings: Record<keyof T, string>) {
+  const events: Record<string, EventObj<any>> = {}
+  for (const key of Object.keys(mappings)) {
+    const name = mappings[key as keyof T] as string
+    events[key] = {
+      listen(callback) {
+        ensureEventSource()
+        let callbacks = eventListeners.get(name)
+        if (!callbacks) {
+          callbacks = new Set()
+          eventListeners.set(name, callbacks)
+        }
+        callbacks.add(callback)
+        return Promise.resolve(() => callbacks?.delete(callback))
+      },
+      once(callback) {
+        ensureEventSource()
+        let callbacks = eventListeners.get(name)
+        if (!callbacks) {
+          callbacks = new Set()
+          eventListeners.set(name, callbacks)
+        }
+        const wrapped = (event: EventPayload<any>) => {
+          callbacks?.delete(wrapped)
+          callback(event)
+        }
+        callbacks.add(wrapped)
+        return Promise.resolve(() => callbacks?.delete(wrapped))
+      },
+      emit() {
+        return Promise.resolve()
+      },
+    }
+  }
+  return events as { [K in keyof T]: EventObj<T[K]> }
 }

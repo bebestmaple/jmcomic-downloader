@@ -1,8 +1,7 @@
 <script setup lang="ts">
 import { onMounted, onUnmounted, ref } from 'vue'
 import { commands, events } from '../../bindings.ts'
-import { open } from '@tauri-apps/plugin-dialog'
-import { PhFolderOpen, PhGearSix } from '@phosphor-icons/vue'
+import { PhGearSix } from '@phosphor-icons/vue'
 import { useStore } from '../../store.ts'
 import SettingsDialog from '../../dialogs/SettingsDialog/SettingsDialog.vue'
 import UncompletedProgresses from './components/UncompletedProgresses.vue'
@@ -18,7 +17,21 @@ const settingsDialogShowing = ref<boolean>(false)
 const downloadSpeed = ref<string>('')
 
 let unListenDownloadEvent: (() => void) | undefined
+async function loadTaskSnapshot() {
+  const tasks = await commands.getDownloadTasks()
+  store.progresses.clear()
+  for (const task of tasks) {
+    store.progresses.set(task.chapterInfo.chapterId, {
+      ...task,
+      percentage: task.totalImgCount > 0 ? (task.downloadedImgCount / task.totalImgCount) * 100 : 0,
+      indicator: task.state === 'Completed' ? '下载完成' : task.state === 'Failed' ? '下载失败' : '排队中',
+    })
+  }
+}
+
 onMounted(async () => {
+  await loadTaskSnapshot()
+  window.addEventListener('jm:resync', loadTaskSnapshot)
   await events.downloadEvent
     .listen(async ({ payload: { event, data } }) => {
       if (event === 'Speed') {
@@ -86,6 +99,7 @@ onMounted(async () => {
 
 onUnmounted(() => {
   unListenDownloadEvent?.()
+  window.removeEventListener('jm:resync', loadTaskSnapshot)
 })
 
 async function syncPickedComic(progressData: ProgressData) {
@@ -147,29 +161,6 @@ async function syncComicInWeekly(progressData: ProgressData) {
   }
   Object.assign(comic, result.data)
 }
-
-async function showDownloadDirInFileManager() {
-  if (store.config === undefined) {
-    return
-  }
-  const result = await commands.showPathInFileManager(store.config.downloadDir)
-  if (result.status === 'error') {
-    console.error(result.error)
-  }
-}
-
-async function selectDownloadDir() {
-  if (store.config === undefined) {
-    return
-  }
-
-  const selectedDirPath = await open({ directory: true })
-  if (selectedDirPath === null) {
-    return
-  }
-
-  store.config.downloadDir = selectedDirPath
-}
 </script>
 
 <template>
@@ -177,14 +168,7 @@ async function selectDownloadDir() {
     <div class="flex gap-1 box-border px-2 pt-2.5">
       <n-input-group class="">
         <n-input-group-label size="small">下载目录</n-input-group-label>
-        <n-input v-model:value="store.config.downloadDir" size="small" readonly @click="selectDownloadDir" />
-        <n-button class="w-10" size="small" @click="showDownloadDirInFileManager">
-          <template #icon>
-            <n-icon size="20">
-              <PhFolderOpen />
-            </n-icon>
-          </template>
-        </n-button>
+        <n-input v-model:value="store.config.downloadDir" size="small" readonly />
       </n-input-group>
       <n-button size="small" @click="settingsDialogShowing = true">
         <template #icon>

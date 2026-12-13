@@ -1,0 +1,571 @@
+use std::{
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+
+use chrono::Utc;
+use eyre::{WrapErr, eyre};
+use jmcomic_core::{
+    config::Config,
+    downloader::download_task_state::DownloadTaskState,
+    paths::AppPaths,
+    task::{TaskRecord, TaskStore},
+    types::{ChapterInfo, Comic},
+};
+use rusqlite::{params, Connection, OptionalExtension};
+
+const CURRENT_SCHEMA_VERSION: i64 = 1;
+
+#[derive(Clone)]
+pub struct Database {
+    conn: Arc<Mutex<Connection>>,
+    path: PathBuf,
+}
+
+#[derive(Debug, Clone)]
+pub struct UserRow {
+    pub id: i64,
+    pub username: String,
+    pub password_hash: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct SessionRow {
+    pub user_id: i64,
+    pub username: String,
+    pub expires_at: i64,
+    pub last_seen_at: i64,
+}
+
+impl Database {
+    pub fn open(path: &Path, paths: &AppPaths) -> eyre::Result<Self> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)
+                .wrap_err(format!("创建数据库目录 `{}` 失败", parent.display()))?;
+        }
+        let existed = path.exists();
+        if existed {
+            let conn = Connection::open(path).wrap_err("打开数据库失败")?;
+            let version: i64 = conn
+                .pragma_query_value(None, "user_version", |row| row.get(0))
+                .unwrap_or(0);
+            if version < CURRENT_SCHEMA_VERSION {
+                let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
+                drop(conn);
+                backup_database(path)?;
+            }
+        }
+
+        let conn = Connection::open(path).wrap_err("打开数据库失败")?;
+        conn.busy_timeout(Duration::from_secs(5))
+            .wrap_err("设置 SQLite busy_timeout 失败")?;
+        conn.pragma_update(None, "journal_mode", "WAL")
+            .wrap_err("开启 SQLite WAL 失败")?;
+        conn.pragma_update(None, "synchronous", "NORMAL")
+            .wrap_err("设置 SQLite synchronous 失败")?;
+        conn.pragma_update(None, "foreign_keys", "ON")
+            .wrap_err("开启 SQLite 外键失败")?;
+        migrate(&conn)?;
+
+        let db = Self {
+            conn: Arc::new(Mutex::new(conn)),
+            path: path.to_path_buf(),
+        };
+        db.ensure_default_config(paths)?;
+        Ok(db)
+    }
+
+    fn ensure_default_config(&self, paths: &AppPaths) -> eyre::Result<()> {
+        let conn = self.lock()?;
+        let exists: bool = conn
+            .query_row("SELECT 1 FROM settings WHERE id = 1", [], |_| Ok(true))
+            .optional()?
+            .unwrap_or(false);
+        if !exists {
+            let config = Config::default_for(paths);
+            conn.execute(
+                "INSERT INTO settings (id, config_json, updated_at) VALUES (1, ?1, ?2)",
+                params![config.to_json()?, now_unix()],
+            )?;
+        }
+        Ok(())
+    }
+
+    fn lock(&self) -> eyre::Result<std::sync::MutexGuard<'_, Connection>> {
+        self.conn
+            .lock()
+            .map_err(|_| eyre!("数据库连接锁已中毒"))
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub fn load_config_json(&self) -> eyre::Result<String> {
+        let conn = self.lock()?;
+        conn.query_row(
+            "SELECT config_json FROM settings WHERE id = 1",
+            [],
+            |row| row.get(0),
+        )
+        .wrap_err("读取配置失败")
+    }
+
+    pub fn save_config_json(&self, config_json: &str) -> eyre::Result<()> {
+        let conn = self.lock()?;
+        conn.execute(
+            "UPDATE settings SET config_json = ?1, updated_at = ?2 WHERE id = 1",
+            params![config_json, now_unix()],
+        )
+        .wrap_err("保存配置失败")?;
+        Ok(())
+    }
+
+    pub fn count_users(&self) -> eyre::Result<i64> {
+        let conn = self.lock()?;
+        Ok(conn.query_row("SELECT COUNT(*) FROM users", [], |row| row.get(0))?)
+    }
+
+    pub fn create_user(&self, username: &str, password_hash: &str) -> eyre::Result<i64> {
+        let conn = self.lock()?;
+        let now = now_unix();
+        conn.execute(
+            "INSERT INTO users (username, password_hash, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?3)",
+            params![username, password_hash, now],
+        )
+        .wrap_err("创建管理员失败")?;
+        Ok(conn.last_insert_rowid())
+    }
+
+    pub fn find_user(&self, username: &str) -> eyre::Result<Option<UserRow>> {
+        let conn = self.lock()?;
+        conn.query_row(
+            "SELECT id, username, password_hash FROM users WHERE username = ?1",
+            params![username],
+            |row| {
+                Ok(UserRow {
+                    id: row.get(0)?,
+                    username: row.get(1)?,
+                    password_hash: row.get(2)?,
+                })
+            },
+        )
+        .optional()
+        .wrap_err("查询管理员失败")
+    }
+
+    pub fn first_user(&self) -> eyre::Result<Option<UserRow>> {
+        let conn = self.lock()?;
+        conn.query_row(
+            "SELECT id, username, password_hash FROM users ORDER BY id LIMIT 1",
+            [],
+            |row| {
+                Ok(UserRow {
+                    id: row.get(0)?,
+                    username: row.get(1)?,
+                    password_hash: row.get(2)?,
+                })
+            },
+        )
+        .optional()
+        .wrap_err("查询管理员失败")
+    }
+
+    pub fn update_password(&self, user_id: i64, password_hash: &str) -> eyre::Result<()> {
+        let conn = self.lock()?;
+        conn.execute(
+            "UPDATE users SET password_hash = ?1, updated_at = ?2 WHERE id = ?3",
+            params![password_hash, now_unix(), user_id],
+        )
+        .wrap_err("更新管理员密码失败")?;
+        Ok(())
+    }
+
+    pub fn create_session(
+        &self,
+        token_hash: &str,
+        user_id: i64,
+        expires_at: i64,
+    ) -> eyre::Result<()> {
+        let conn = self.lock()?;
+        let now = now_unix();
+        conn.execute(
+            "INSERT INTO sessions (token_hash, user_id, created_at, expires_at, last_seen_at)
+             VALUES (?1, ?2, ?3, ?4, ?3)",
+            params![token_hash, user_id, now, expires_at],
+        )
+        .wrap_err("创建会话失败")?;
+        Ok(())
+    }
+
+    pub fn find_session(&self, token_hash: &str) -> eyre::Result<Option<SessionRow>> {
+        let conn = self.lock()?;
+        conn.query_row(
+            "SELECT s.user_id, u.username, s.expires_at, s.last_seen_at
+             FROM sessions s JOIN users u ON u.id = s.user_id
+             WHERE s.token_hash = ?1",
+            params![token_hash],
+            |row| {
+                Ok(SessionRow {
+                    user_id: row.get(0)?,
+                    username: row.get(1)?,
+                    expires_at: row.get(2)?,
+                    last_seen_at: row.get(3)?,
+                })
+            },
+        )
+        .optional()
+        .wrap_err("查询会话失败")
+    }
+
+    pub fn touch_session(&self, token_hash: &str, last_seen_at: i64) -> eyre::Result<()> {
+        let conn = self.lock()?;
+        conn.execute(
+            "UPDATE sessions SET last_seen_at = ?1 WHERE token_hash = ?2",
+            params![last_seen_at, token_hash],
+        )?;
+        Ok(())
+    }
+
+    pub fn delete_session(&self, token_hash: &str) -> eyre::Result<()> {
+        let conn = self.lock()?;
+        conn.execute(
+            "DELETE FROM sessions WHERE token_hash = ?1",
+            params![token_hash],
+        )?;
+        Ok(())
+    }
+
+    pub fn delete_user_sessions(&self, user_id: i64) -> eyre::Result<()> {
+        let conn = self.lock()?;
+        conn.execute("DELETE FROM sessions WHERE user_id = ?1", params![user_id])?;
+        Ok(())
+    }
+
+    pub fn prune_sessions(&self) -> eyre::Result<u64> {
+        let conn = self.lock()?;
+        let deleted = conn.execute(
+            "DELETE FROM sessions WHERE expires_at <= ?1",
+            params![now_unix()],
+        )?;
+        Ok(deleted as u64)
+    }
+
+    pub fn mark_export_tasks_interrupted(&self) -> eyre::Result<u64> {
+        let conn = self.lock()?;
+        let changed = conn.execute(
+            "UPDATE export_tasks
+             SET state = 'Interrupted', updated_at = ?1
+             WHERE state IN ('Pending', 'Running')",
+            params![now_unix()],
+        )?;
+        Ok(changed as u64)
+    }
+
+    pub fn record_export_start(
+        &self,
+        id: &str,
+        comic_id: i64,
+        comic_title: &str,
+        format: &str,
+    ) -> eyre::Result<()> {
+        let conn = self.lock()?;
+        let now = now_unix();
+        conn.execute(
+            "INSERT INTO export_tasks
+                (id, comic_id, comic_title, format, state, output_path, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, 'Running', NULL, ?5, ?5)",
+            params![id, comic_id, comic_title, format, now],
+        )?;
+        Ok(())
+    }
+
+    pub fn record_export_end(
+        &self,
+        id: &str,
+        state: &str,
+        output_path: Option<&Path>,
+    ) -> eyre::Result<()> {
+        let conn = self.lock()?;
+        conn.execute(
+            "UPDATE export_tasks
+             SET state = ?1, output_path = ?2, updated_at = ?3
+             WHERE id = ?4",
+            params![
+                state,
+                output_path.map(|path| path.to_string_lossy().to_string()),
+                now_unix(),
+                id
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn record_audit(&self, event: &str, actor: &str, detail: &str) -> eyre::Result<()> {
+        let conn = self.lock()?;
+        conn.execute(
+            "INSERT INTO audit_events (event, actor, detail, created_at)
+             VALUES (?1, ?2, ?3, ?4)",
+            params![event, actor, detail, now_unix()],
+        )?;
+        Ok(())
+    }
+
+    pub fn prune_audit_events(&self, retention_days: u64) -> eyre::Result<u64> {
+        if retention_days == 0 {
+            return Ok(0);
+        }
+        let cutoff = now_unix() - (retention_days as i64 * 86_400);
+        let conn = self.lock()?;
+        let deleted = conn.execute(
+            "DELETE FROM audit_events WHERE created_at < ?1",
+            params![cutoff],
+        )?;
+        Ok(deleted as u64)
+    }
+}
+
+impl TaskStore for Database {
+    fn upsert_task(&self, record: &TaskRecord) -> eyre::Result<()> {
+        let conn = self.lock()?;
+        let comic_json = serde_json::to_string(&record.comic)?;
+        let chapter_json = serde_json::to_string(&record.chapter_info)?;
+        let state = serde_json::to_string(&record.state)?;
+        conn.execute(
+            "INSERT INTO download_tasks
+                (chapter_id, comic_id, comic_name, comic_json, chapter_json, state,
+                 downloaded_img_count, total_img_count, error, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+             ON CONFLICT(chapter_id) DO UPDATE SET
+                comic_id = excluded.comic_id,
+                comic_name = excluded.comic_name,
+                comic_json = excluded.comic_json,
+                chapter_json = excluded.chapter_json,
+                state = excluded.state,
+                downloaded_img_count = excluded.downloaded_img_count,
+                total_img_count = excluded.total_img_count,
+                error = excluded.error,
+                updated_at = excluded.updated_at",
+            params![
+                record.chapter_id,
+                record.comic_id,
+                record.comic_name,
+                comic_json,
+                chapter_json,
+                state,
+                record.downloaded_img_count,
+                record.total_img_count,
+                record.error,
+                record.created_at,
+                record.updated_at,
+            ],
+        )
+        .wrap_err("保存下载任务失败")?;
+        Ok(())
+    }
+
+    fn update_task_progress(
+        &self,
+        chapter_id: i64,
+        state: DownloadTaskState,
+        downloaded_img_count: u32,
+        total_img_count: u32,
+    ) -> eyre::Result<()> {
+        let conn = self.lock()?;
+        let state = serde_json::to_string(&state)?;
+        conn.execute(
+            "UPDATE download_tasks
+             SET state = ?1, downloaded_img_count = ?2, total_img_count = ?3, updated_at = ?4
+             WHERE chapter_id = ?5",
+            params![state, downloaded_img_count, total_img_count, now_unix(), chapter_id],
+        )?;
+        Ok(())
+    }
+
+    fn delete_task(&self, chapter_id: i64) -> eyre::Result<()> {
+        let conn = self.lock()?;
+        conn.execute(
+            "DELETE FROM download_tasks WHERE chapter_id = ?1",
+            params![chapter_id],
+        )?;
+        Ok(())
+    }
+
+    fn load_tasks(&self) -> eyre::Result<Vec<TaskRecord>> {
+        let conn = self.lock()?;
+        let mut stmt = conn.prepare(
+            "SELECT chapter_id, comic_id, comic_name, comic_json, chapter_json, state,
+                    downloaded_img_count, total_img_count, error, created_at, updated_at
+             FROM download_tasks ORDER BY created_at ASC",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            let comic_json: String = row.get(3)?;
+            let chapter_json: String = row.get(4)?;
+            let state: String = row.get(5)?;
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, i64>(1)?,
+                row.get::<_, String>(2)?,
+                comic_json,
+                chapter_json,
+                state,
+                row.get::<_, u32>(6)?,
+                row.get::<_, u32>(7)?,
+                row.get::<_, Option<String>>(8)?,
+                row.get::<_, i64>(9)?,
+                row.get::<_, i64>(10)?,
+            ))
+        })?;
+
+        let mut tasks = Vec::new();
+        for row in rows {
+            let (
+                chapter_id,
+                comic_id,
+                comic_name,
+                comic_json,
+                chapter_json,
+                state,
+                downloaded,
+                total,
+                error,
+                created_at,
+                updated_at,
+            ) = row?;
+            let (Ok(comic), Ok(chapter_info), Ok(state)) = (
+                serde_json::from_str::<Comic>(&comic_json),
+                serde_json::from_str::<ChapterInfo>(&chapter_json),
+                serde_json::from_str::<DownloadTaskState>(&state),
+            ) else {
+                tracing::warn!(chapter_id, "下载任务快照解析失败，已跳过");
+                continue;
+            };
+            tasks.push(TaskRecord {
+                chapter_id,
+                comic_id,
+                comic_name,
+                chapter_info,
+                comic,
+                state,
+                downloaded_img_count: downloaded,
+                total_img_count: total,
+                error,
+                created_at,
+                updated_at,
+            });
+        }
+        Ok(tasks)
+    }
+}
+
+fn migrate(conn: &Connection) -> eyre::Result<()> {
+    conn.execute_batch(
+        r#"
+        CREATE TABLE IF NOT EXISTS settings (
+            id INTEGER PRIMARY KEY CHECK (id = 1),
+            config_json TEXT NOT NULL,
+            updated_at INTEGER NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS users (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            username TEXT NOT NULL UNIQUE,
+            password_hash TEXT NOT NULL,
+            created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS sessions (
+            token_hash TEXT PRIMARY KEY,
+            user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            created_at INTEGER NOT NULL,
+            expires_at INTEGER NOT NULL,
+            last_seen_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_sessions_user_id ON sessions(user_id);
+        CREATE INDEX IF NOT EXISTS idx_sessions_expires_at ON sessions(expires_at);
+
+        CREATE TABLE IF NOT EXISTS download_tasks (
+            chapter_id INTEGER PRIMARY KEY,
+            comic_id INTEGER NOT NULL,
+            comic_name TEXT NOT NULL,
+            comic_json TEXT NOT NULL,
+            chapter_json TEXT NOT NULL,
+            state TEXT NOT NULL,
+            downloaded_img_count INTEGER NOT NULL DEFAULT 0,
+            total_img_count INTEGER NOT NULL DEFAULT 0,
+            error TEXT,
+            created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_download_tasks_state ON download_tasks(state);
+
+        CREATE TABLE IF NOT EXISTS export_tasks (
+            id TEXT PRIMARY KEY,
+            comic_id INTEGER NOT NULL,
+            comic_title TEXT NOT NULL,
+            format TEXT NOT NULL,
+            state TEXT NOT NULL,
+            output_path TEXT,
+            created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS audit_events (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            event TEXT NOT NULL,
+            actor TEXT NOT NULL,
+            detail TEXT NOT NULL,
+            created_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_audit_events_created_at ON audit_events(created_at);
+        "#,
+    )?;
+    conn.pragma_update(None, "user_version", CURRENT_SCHEMA_VERSION)?;
+    Ok(())
+}
+
+fn backup_database(path: &Path) -> eyre::Result<()> {
+    if !path.exists() {
+        return Ok(());
+    }
+    let stamp = Utc::now().format("%Y%m%d%H%M%S");
+    let backup_path = path.with_file_name(format!(
+        "{}.bak-{stamp}",
+        path.file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("jmcomic.db")
+    ));
+    std::fs::copy(path, &backup_path)
+        .wrap_err(format!("备份数据库到 `{}` 失败", backup_path.display()))?;
+    tracing::info!(path = %backup_path.display(), "数据库升级前备份完成");
+
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    let prefix = format!(
+        "{}.bak-",
+        path.file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("jmcomic.db")
+    );
+    let mut backups = std::fs::read_dir(parent)?
+        .filter_map(Result::ok)
+        .filter(|entry| {
+            entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with(prefix.as_str())
+        })
+        .collect::<Vec<_>>();
+    backups.sort_by_key(|entry| entry.metadata().and_then(|m| m.modified()).ok());
+    while backups.len() > 3 {
+        let entry = backups.remove(0);
+        let _ = std::fs::remove_file(entry.path());
+    }
+    Ok(())
+}
+
+pub fn now_unix() -> i64 {
+    Utc::now().timestamp()
+}

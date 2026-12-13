@@ -10,6 +10,10 @@ const host = process.env.TAURI_DEV_HOST
 // https://vitejs.dev/config/
 export default defineConfig(async () => ({
   plugins: [vue(), UnoCSS(), vueJsx(), vueDevTools()],
+  define: {
+    // @ts-expect-error process is a nodejs global
+    __APP_VERSION__: JSON.stringify(process.env.APP_VERSION ?? 'dev'),
+  },
 
   // Vite options tailored for Tauri development and only applied in `tauri dev` or `tauri build`
   //

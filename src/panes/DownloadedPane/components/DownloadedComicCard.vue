@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { Comic, commands } from '../../../bindings.ts'
 import { useStore } from '../../../store.ts'
-import { PhFilePdf, PhFileZip, PhFolderOpen } from '@phosphor-icons/vue'
+import { PhFilePdf, PhFileZip } from '@phosphor-icons/vue'
 import { NCheckbox } from 'naive-ui'
 import IconButton from '../../../components/IconButton.vue'
 
@@ -36,24 +36,6 @@ async function exportPdf() {
     return
   }
 }
-
-async function showComicDownloadDirInFileManager() {
-  if (store.config === undefined) {
-    return
-  }
-
-  const comicDownloadDir = props.comic.comicDownloadDir
-
-  if (comicDownloadDir === undefined || comicDownloadDir === null) {
-    console.error('comicDownloadDir的值为undefined或null')
-    return
-  }
-
-  const result = await commands.showPathInFileManager(comicDownloadDir)
-  if (result.status === 'error') {
-    console.error(result.error)
-  }
-}
 </script>
 
 <template>
@@ -77,10 +59,6 @@ async function showComicDownloadDirInFileManager() {
       </span>
       <span class="text-red">作者：{{ comic.author }}</span>
       <div class="flex mt-auto gap-col-2">
-        <IconButton title="打开下载目录" @click="showComicDownloadDirInFileManager">
-          <PhFolderOpen :size="24" />
-        </IconButton>
-
         <IconButton class="ml-auto" title="导出cbz" @click="exportCbz">
           <PhFileZip :size="24" />
         </IconButton>

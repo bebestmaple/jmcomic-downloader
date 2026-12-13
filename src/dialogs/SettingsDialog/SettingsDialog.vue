@@ -1,10 +1,7 @@
 <script setup lang="ts">
-import { commands } from '../../bindings.ts'
 import { ref } from 'vue'
-import { path } from '@tauri-apps/api'
-import { appDataDir } from '@tauri-apps/api/path'
 import { useStore } from '../../store.ts'
-import { NButton, NDialog, NTabs, NTabPane, NModal } from 'naive-ui'
+import { NDialog, NTabs, NTabPane, NModal } from 'naive-ui'
 import DownloadSettings from './components/DownloadSettings.vue'
 import NetworkSettings from './components/NetworkSettings.vue'
 import ExportSettings from './components/ExportSettings.vue'
@@ -14,15 +11,6 @@ const store = useStore()
 const showing = defineModel<boolean>('showing', { required: true })
 
 const currentTabName = ref<string>('download_settings')
-
-async function showConfigInFileManager() {
-  const configName = 'config.json'
-  const configPath = await path.join(await appDataDir(), configName)
-  const result = await commands.showPathInFileManager(configPath)
-  if (result.status === 'error') {
-    console.error(result.error)
-  }
-}
 </script>
 
 <template>
@@ -40,8 +28,6 @@ async function showConfigInFileManager() {
             <ExportSettings />
           </n-tab-pane>
         </n-tabs>
-
-        <n-button class="ml-auto mt-2" size="small" @click="showConfigInFileManager">打开配置目录</n-button>
       </div>
     </n-dialog>
   </n-modal>

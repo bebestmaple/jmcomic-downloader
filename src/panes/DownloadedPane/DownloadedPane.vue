@@ -2,8 +2,6 @@
 import { Comic, commands } from '../../bindings.ts'
 import { computed, nextTick, ref, watch, watchEffect, useTemplateRef } from 'vue'
 import DownloadedComicCard from './components/DownloadedComicCard.vue'
-import { open } from '@tauri-apps/plugin-dialog'
-import { PhFolderOpen } from '@phosphor-icons/vue'
 import { useStore } from '../../store.ts'
 import { DropdownOption, NButton, NDropdown, NIcon, NInput, NInputGroup, NInputGroupLabel, NPagination } from 'naive-ui'
 import { PartialSelectionOptions, SelectionArea, SelectionEvent } from '@viselect/vue'
@@ -65,28 +63,6 @@ watch(
   { immediate: true },
 )
 
-async function selectExportDir() {
-  if (store.config === undefined) {
-    return
-  }
-
-  const selectedDirPath = await open({ directory: true })
-  if (selectedDirPath === null) {
-    return
-  }
-
-  store.config.exportDir = selectedDirPath
-}
-
-async function showExportDirInFileManager() {
-  if (store.config === undefined) {
-    return
-  }
-  const result = await commands.showPathInFileManager(store.config.exportDir)
-  if (result.status === 'error') {
-    console.error(result.error)
-  }
-}
 
 function extractIds(elements: Element[]): number[] {
   return elements
@@ -239,14 +215,7 @@ function useDropdown() {
     <div class="flex gap-1 box-border px-2 pt-2">
       <n-input-group>
         <n-input-group-label size="small">导出目录</n-input-group-label>
-        <n-input v-model:value="store.config.exportDir" size="small" readonly @click="selectExportDir" />
-        <n-button class="w-10" size="small" @click="showExportDirInFileManager">
-          <template #icon>
-            <n-icon size="20">
-              <PhFolderOpen />
-            </n-icon>
-          </template>
-        </n-button>
+        <n-input v-model:value="store.config.exportDir" size="small" readonly />
       </n-input-group>
       <update-downloaded-comics-button />
     </div>

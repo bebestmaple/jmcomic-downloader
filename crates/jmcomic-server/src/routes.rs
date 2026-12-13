@@ -1,0 +1,910 @@
+use std::{
+    convert::Infallible,
+    io::{BufRead, BufReader},
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
+
+use axum::{
+    extract::{Extension, Path as AxumPath, Query, State},
+    http::StatusCode,
+    response::{
+        sse::{Event, KeepAlive, Sse},
+        IntoResponse,
+    },
+    Json,
+};
+use eyre::{eyre, WrapErr};
+use futures_util::StreamExt;
+use indexmap::IndexMap;
+use jmcomic_core::{
+    config::Config,
+    downloader::download_task_state::DownloadTaskState,
+    events::{
+        DownloadAllFavoritesEvent, DownloadEvent, Event as CoreEvent, ExportCbzEvent,
+        ExportPdfEvent, UpdateDownloadedComicsEvent,
+    },
+    export, logger,
+    types::{
+        Comic, ComicInFavorite, ComicInSearch, ComicInWeekly, FavoriteSort, GetFavoriteResult,
+        GetWeeklyResult, LogMetadata, SearchResultVariant, SearchSort,
+    },
+    utils,
+};
+use serde::{Deserialize, Serialize};
+use tokio::{
+    sync::Semaphore,
+    task::JoinSet,
+    time::sleep,
+};
+use tokio_stream::wrappers::BroadcastStream;
+use tracing::{instrument, Instrument};
+
+use crate::{
+    auth::CurrentUser,
+    error::{ApiResult, AppError},
+    state::ServerState,
+};
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LoginRequest {
+    pub username: String,
+    pub password: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchParams {
+    #[serde(default)]
+    pub keyword: String,
+    #[serde(default = "default_page")]
+    pub page: i64,
+    pub sort: Option<SearchSort>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FavoriteParams {
+    #[serde(default = "default_page")]
+    pub page: i64,
+    pub sort: Option<FavoriteSort>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WeeklyParams {
+    pub category_id: String,
+    pub type_id: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateDownloadTaskRequest {
+    pub comic: Comic,
+    pub chapter_id: i64,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateDownloadTasksRequest {
+    pub comic: Comic,
+    pub chapter_ids: Vec<i64>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ComicRequest {
+    pub comic: Comic,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ComicInFavoriteRequest {
+    pub comic: ComicInFavorite,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ComicInSearchRequest {
+    pub comic: ComicInSearch,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ComicInWeeklyRequest {
+    pub comic: ComicInWeekly,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LogParams {
+    pub path: String,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HealthResponse {
+    pub status: &'static str,
+    pub version: &'static str,
+    pub uptime_seconds: u64,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskSnapshot {
+    pub state: DownloadTaskState,
+    pub comic_id: i64,
+    pub comic_name: String,
+    pub chapter_info: jmcomic_core::types::ChapterInfo,
+    pub downloaded_img_count: u32,
+    pub total_img_count: u32,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LogFileInfo {
+    pub name: String,
+    pub path: String,
+    pub size: u64,
+    pub modified_at: i64,
+}
+
+pub fn health_response(state: &ServerState) -> HealthResponse {
+    HealthResponse {
+        status: "ok",
+        version: option_env!("APP_VERSION").unwrap_or("dev"),
+        uptime_seconds: state.started_at.elapsed().as_secs(),
+    }
+}
+
+#[instrument(level = "error", skip_all)]
+pub async fn get_config(State(state): State<ServerState>) -> Json<Config> {
+    let config = state.app.config_ref().read().clone();
+    Json(crate::config_service::ConfigService::sanitize(&config))
+}
+
+#[instrument(level = "error", skip_all)]
+pub async fn save_config(
+    State(state): State<ServerState>,
+    Extension(user): Extension<CurrentUser>,
+    Json(config): Json<Config>,
+) -> ApiResult<Json<Config>> {
+    let old_config = state.app.config_ref().read().clone();
+    let new_config = state
+        .config
+        .save(config)
+        .map_err(|err| AppError::from_eyre("保存配置失败", err))?;
+
+    let proxy_changed = old_config.proxy_mode != new_config.proxy_mode
+        || old_config.proxy_host != new_config.proxy_host
+        || old_config.proxy_port != new_config.proxy_port;
+    let scan_config_changed = old_config.download_dir != new_config.download_dir
+        || old_config.dir_fmt != new_config.dir_fmt
+        || old_config.dir_name_normalization != new_config.dir_name_normalization
+        || old_config.dir_scan_cache_ttl_sec != new_config.dir_scan_cache_ttl_sec;
+    let file_logger_changed = old_config.enable_file_logger != new_config.enable_file_logger;
+    let log_level_changed = old_config.log_level != new_config.log_level;
+
+    state.app.replace_config(new_config.clone());
+
+    if scan_config_changed {
+        utils::invalidate_id_to_dir_map_cache();
+        utils::invalidate_comic_chapter_cache();
+    }
+    if proxy_changed {
+        state.app.jm_client_ref().reload_client();
+    }
+    if file_logger_changed {
+        logger::reload_file_logger()
+            .map_err(|err| AppError::from_eyre("切换文件日志失败", err))?;
+    }
+    if log_level_changed {
+        logger::set_log_level(new_config.log_level)
+            .map_err(|err| AppError::from_eyre("设置日志级别失败", err))?;
+    }
+    let _ = state.db.record_audit(
+        "config_update",
+        &user.username,
+        "更新应用配置",
+    );
+    Ok(Json(crate::config_service::ConfigService::sanitize(
+        &new_config,
+    )))
+}
+
+#[instrument(level = "error", skip_all)]
+pub async fn jm_login(
+    State(state): State<ServerState>,
+    Json(payload): Json<LoginRequest>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let profile = state
+        .app
+        .jm_client_ref()
+        .login(&payload.username, &payload.password)
+        .await
+        .map_err(|err| AppError::from_eyre("登录 JM 失败", err))?;
+    Ok(Json(serde_json::to_value(profile)?))
+}
+
+#[instrument(level = "error", skip_all, fields(keyword = %params.keyword, page = params.page))]
+pub async fn search(
+    State(state): State<ServerState>,
+    Query(params): Query<SearchParams>,
+) -> ApiResult<Json<SearchResultVariant>> {
+    let sort = params.sort.unwrap_or(SearchSort::Latest);
+    let search_resp = state
+        .app
+        .jm_client_ref()
+        .search(&params.keyword, params.page, sort)
+        .await
+        .map_err(|err| AppError::from_eyre("搜索失败", err))?;
+    let result = SearchResultVariant::from_search_resp(&state.app, search_resp)
+        .map_err(|err| AppError::from_eyre("搜索失败", err))?;
+    Ok(Json(result))
+}
+
+#[instrument(level = "error", skip_all, fields(aid = aid))]
+pub async fn get_comic(
+    State(state): State<ServerState>,
+    AxumPath(aid): AxumPath<i64>,
+) -> ApiResult<Json<Comic>> {
+    let comic = utils::get_comic(state.app.clone(), aid)
+        .await
+        .map_err(|err| AppError::from_eyre("获取漫画信息失败", err))?;
+    Ok(Json(comic))
+}
+
+#[instrument(level = "error", skip_all, fields(folder_id = folder_id, page = params.page))]
+pub async fn get_favorite_folder(
+    State(state): State<ServerState>,
+    AxumPath(folder_id): AxumPath<i64>,
+    Query(params): Query<FavoriteParams>,
+) -> ApiResult<Json<GetFavoriteResult>> {
+    let sort = params.sort.unwrap_or(FavoriteSort::FavoriteTime);
+    let resp = state
+        .app
+        .jm_client_ref()
+        .get_favorite_folder(folder_id, params.page, sort)
+        .await
+        .map_err(|err| AppError::from_eyre("获取收藏夹失败", err))?;
+    let result = GetFavoriteResult::from_resp_data(&state.app, resp)
+        .map_err(|err| AppError::from_eyre("获取收藏夹失败", err))?;
+    Ok(Json(result))
+}
+
+#[instrument(level = "error", skip_all)]
+pub async fn get_weekly_info(
+    State(state): State<ServerState>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let info = state
+        .app
+        .jm_client_ref()
+        .get_weekly_info()
+        .await
+        .map_err(|err| AppError::from_eyre("获取每周必看信息失败", err))?;
+    Ok(Json(serde_json::to_value(info)?))
+}
+
+#[instrument(level = "error", skip_all)]
+pub async fn get_weekly(
+    State(state): State<ServerState>,
+    Query(params): Query<WeeklyParams>,
+) -> ApiResult<Json<GetWeeklyResult>> {
+    let resp = state
+        .app
+        .jm_client_ref()
+        .get_weekly(&params.category_id, &params.type_id)
+        .await
+        .map_err(|err| AppError::from_eyre("获取每周必看失败", err))?;
+    let result = GetWeeklyResult::from_resp_data(&state.app, resp)
+        .map_err(|err| AppError::from_eyre("获取每周必看失败", err))?;
+    Ok(Json(result))
+}
+
+#[instrument(level = "error", skip_all)]
+pub async fn get_user_profile(
+    State(state): State<ServerState>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let profile = state
+        .app
+        .jm_client_ref()
+        .get_user_profile()
+        .await
+        .map_err(|err| AppError::from_eyre("获取用户信息失败", err))?;
+    Ok(Json(serde_json::to_value(profile)?))
+}
+
+#[instrument(level = "error", skip_all, fields(chapter_id = payload.chapter_id))]
+pub async fn create_download_task(
+    State(state): State<ServerState>,
+    Json(payload): Json<CreateDownloadTaskRequest>,
+) -> ApiResult<StatusCode> {
+    state
+        .app
+        .download_manager_ref()
+        .create_download_task(payload.comic, payload.chapter_id)
+        .map_err(|err| AppError::from_eyre("创建下载任务失败", err))?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[instrument(level = "error", skip_all)]
+pub async fn create_download_tasks(
+    State(state): State<ServerState>,
+    Json(payload): Json<CreateDownloadTasksRequest>,
+) -> ApiResult<StatusCode> {
+    state
+        .app
+        .download_manager_ref()
+        .create_download_tasks(payload.comic, &payload.chapter_ids)
+        .map_err(|err| AppError::from_eyre("批量创建下载任务失败", err))?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn pause_download_task(
+    State(state): State<ServerState>,
+    AxumPath(chapter_id): AxumPath<i64>,
+) -> ApiResult<StatusCode> {
+    state
+        .app
+        .download_manager_ref()
+        .pause_download_task(chapter_id)
+        .map_err(|err| AppError::from_eyre("暂停下载任务失败", err))?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn resume_download_task(
+    State(state): State<ServerState>,
+    AxumPath(chapter_id): AxumPath<i64>,
+) -> ApiResult<StatusCode> {
+    state
+        .app
+        .download_manager_ref()
+        .resume_download_task(chapter_id)
+        .map_err(|err| AppError::from_eyre("恢复下载任务失败", err))?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn delete_download_task(
+    State(state): State<ServerState>,
+    AxumPath(chapter_id): AxumPath<i64>,
+) -> ApiResult<StatusCode> {
+    state
+        .app
+        .download_manager_ref()
+        .delete_download_task(chapter_id)
+        .map_err(|err| AppError::from_eyre("删除下载任务失败", err))?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn list_download_tasks(State(state): State<ServerState>) -> ApiResult<Json<Vec<TaskSnapshot>>> {
+    let store = state
+        .app
+        .task_store()
+        .ok_or_else(|| AppError::internal(eyre!("任务存储未初始化")))?;
+    let records = store
+        .load_tasks()
+        .map_err(AppError::internal)?;
+    let snapshots = records
+        .into_iter()
+        .map(|record| TaskSnapshot {
+            state: record.state,
+            comic_id: record.comic_id,
+            comic_name: record.comic_name,
+            chapter_info: record.chapter_info,
+            downloaded_img_count: record.downloaded_img_count,
+            total_img_count: record.total_img_count,
+        })
+        .collect();
+    Ok(Json(snapshots))
+}
+
+#[instrument(level = "error", skip_all, fields(aid = aid))]
+pub async fn download_comic(
+    State(state): State<ServerState>,
+    AxumPath(aid): AxumPath<i64>,
+) -> ApiResult<StatusCode> {
+    let comic = utils::get_comic(state.app.clone(), aid)
+        .await
+        .map_err(|err| AppError::from_eyre("获取漫画信息失败", err))?;
+    let chapter_ids: Vec<i64> = comic
+        .chapter_infos
+        .iter()
+        .filter(|chapter| chapter.is_downloaded != Some(true))
+        .map(|chapter| chapter.chapter_id)
+        .collect();
+    if chapter_ids.is_empty() {
+        return Err(AppError::new(
+            StatusCode::CONFLICT,
+            "already_downloaded",
+            format!("漫画`{}`的所有章节都已下载", comic.name),
+        ));
+    }
+    state
+        .app
+        .download_manager_ref()
+        .create_download_tasks(comic, &chapter_ids)
+        .map_err(|err| AppError::from_eyre("一键下载漫画失败", err))?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[instrument(level = "error", skip_all)]
+pub async fn download_all_favorites(State(state): State<ServerState>) -> ApiResult<StatusCode> {
+    let config = state.app.config_ref().read().clone();
+    let jm_client = state.app.jm_client_ref().clone();
+    let download_manager = state.app.download_manager_ref();
+
+    let _ = DownloadAllFavoritesEvent::GetFavoritesStart.emit(&state.app);
+    let first_page = jm_client
+        .get_favorite_folder(0, 1, FavoriteSort::FavoriteTime)
+        .await
+        .map_err(|err| AppError::from_eyre("获取收藏夹失败", err))?;
+    let mut favorite_comics = first_page.list;
+    let count = first_page.count;
+    let total = first_page
+        .total
+        .parse::<i64>()
+        .map_err(|err| AppError::from_eyre("获取收藏夹失败", err.into()))?;
+    let page_count = (total / count) + 1;
+
+    let sem = Arc::new(Semaphore::new(5));
+    let mut join_set = JoinSet::new();
+    for page in 2..=page_count {
+        let jm_client = jm_client.clone();
+        let sem = sem.clone();
+        join_set.spawn(
+            async move {
+                let _permit = sem.acquire().await?;
+                let page = jm_client
+                    .get_favorite_folder(0, page, FavoriteSort::FavoriteTime)
+                    .await?;
+                Ok::<_, eyre::Report>(page)
+            }
+            .in_current_span(),
+        );
+    }
+    while let Some(result) = join_set.join_next().await {
+        let page = result
+            .map_err(|err| AppError::internal(err))?
+            .map_err(|err| AppError::from_eyre("获取收藏夹失败", err))?;
+        favorite_comics.extend(page.list);
+    }
+
+    let total = favorite_comics.len() as i64;
+    let interval = config.download_all_favorites_interval_sec;
+    for (index, favorite_comic) in favorite_comics.into_iter().enumerate() {
+        let comic_id = match favorite_comic.id.parse::<i64>() {
+            Ok(id) => id,
+            Err(err) => {
+                tracing::error!(message = %err, "收藏夹中的漫画 ID 解析失败，已跳过");
+                sleep(Duration::from_secs(interval)).await;
+                continue;
+            }
+        };
+        let comic = match utils::get_comic(state.app.clone(), comic_id).await {
+            Ok(comic) => comic,
+            Err(err) => {
+                tracing::error!(error = ?err, comic_id, "获取收藏夹漫画失败，已跳过");
+                sleep(Duration::from_secs(interval)).await;
+                continue;
+            }
+        };
+        let current = (index + 1) as i64;
+        let _ = DownloadAllFavoritesEvent::GetComicsProgress { current, total }.emit(&state.app);
+        let chapter_ids: Vec<i64> = comic
+            .chapter_infos
+            .iter()
+            .filter(|chapter| chapter.is_downloaded != Some(true))
+            .map(|chapter| chapter.chapter_id)
+            .collect();
+        if chapter_ids.is_empty() {
+            sleep(Duration::from_secs(interval)).await;
+            continue;
+        }
+        let comic_id = comic.id;
+        let comic_title = comic.name.clone();
+        let chapter_count = chapter_ids.len() as i64;
+        let _ = DownloadAllFavoritesEvent::StartCreateDownloadTasks {
+            comic_id,
+            comic_title,
+            current: 0,
+            total: chapter_count,
+        }
+        .emit(&state.app);
+        if let Err(err) = download_manager.create_download_tasks(comic, &chapter_ids) {
+            tracing::error!(error = ?err, comic_id, "收藏夹漫画创建任务失败，已跳过");
+            let _ = DownloadAllFavoritesEvent::EndCreateDownloadTasks { comic_id }.emit(&state.app);
+            sleep(Duration::from_secs(interval)).await;
+            continue;
+        }
+        for current in 1..=chapter_count {
+            let _ =
+                DownloadAllFavoritesEvent::CreatingDownloadTask { comic_id, current }.emit(&state.app);
+        }
+        let _ = DownloadAllFavoritesEvent::EndCreateDownloadTasks { comic_id }.emit(&state.app);
+        sleep(Duration::from_secs(interval)).await;
+    }
+    let _ = DownloadAllFavoritesEvent::GetComicsEnd.emit(&state.app);
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[instrument(level = "error", skip_all)]
+pub async fn update_downloaded_comics(State(state): State<ServerState>) -> ApiResult<StatusCode> {
+    let config = state.app.config_ref().read().clone();
+    let app = state.app.clone();
+    let downloaded = tokio::task::spawn_blocking(move || get_downloaded_comics_inner(&app))
+        .await
+        .map_err(AppError::internal)?;
+    let total = downloaded.len() as i64;
+    let interval = config.update_downloaded_comics_interval_sec;
+    let _ = UpdateDownloadedComicsEvent::GetComicStart { total }.emit(&state.app);
+
+    for (index, downloaded_comic) in downloaded.into_iter().enumerate() {
+        let comic_title = downloaded_comic.name.clone();
+        let comic_id = downloaded_comic.id;
+        let current = (index + 1) as i64;
+        let _ =
+            UpdateDownloadedComicsEvent::GetComicProgress { current, total }.emit(&state.app);
+        let comic = match utils::get_comic(state.app.clone(), comic_id).await {
+            Ok(comic) => comic,
+            Err(err) => {
+                tracing::error!(error = ?err, comic_id, "更新库存时获取漫画失败，已跳过");
+                sleep(Duration::from_secs(interval)).await;
+                continue;
+            }
+        };
+        if !comic
+            .chapter_infos
+            .iter()
+            .any(|chapter| chapter.is_downloaded == Some(true))
+        {
+            sleep(Duration::from_secs(interval)).await;
+            continue;
+        }
+        let chapter_ids: Vec<i64> = comic
+            .chapter_infos
+            .iter()
+            .filter(|chapter| chapter.is_downloaded != Some(true))
+            .map(|chapter| chapter.chapter_id)
+            .collect();
+        if chapter_ids.is_empty() {
+            sleep(Duration::from_secs(interval)).await;
+            continue;
+        }
+        let comic_id = comic.id;
+        let chapter_count = chapter_ids.len() as i64;
+        let _ = UpdateDownloadedComicsEvent::CreateDownloadTasksStart {
+            comic_id,
+            comic_title,
+            current: 0,
+            total: chapter_count,
+        }
+        .emit(&state.app);
+        if let Err(err) = state
+            .app
+            .download_manager_ref()
+            .create_download_tasks(comic, &chapter_ids)
+        {
+            tracing::error!(error = ?err, comic_id, "更新库存时创建任务失败，已跳过");
+            let _ = UpdateDownloadedComicsEvent::CreateDownloadTasksEnd { comic_id }.emit(&state.app);
+            sleep(Duration::from_secs(interval)).await;
+            continue;
+        }
+        for current in 1..=chapter_count {
+            let _ = UpdateDownloadedComicsEvent::CreateDownloadTaskProgress { comic_id, current }
+                .emit(&state.app);
+        }
+        let _ = UpdateDownloadedComicsEvent::CreateDownloadTasksEnd { comic_id }.emit(&state.app);
+        sleep(Duration::from_secs(interval)).await;
+    }
+    let _ = UpdateDownloadedComicsEvent::GetComicEnd.emit(&state.app);
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[instrument(level = "error", skip_all)]
+pub async fn downloaded_comics(State(state): State<ServerState>) -> Json<Vec<Comic>> {
+    let app = state.app.clone();
+    let comics = tokio::task::spawn_blocking(move || get_downloaded_comics_inner(&app))
+        .await
+        .unwrap_or_else(|err| {
+            tracing::error!(error = ?err, "扫描已下载漫画任务失败");
+            Vec::new()
+        });
+    Json(comics)
+}
+
+fn get_downloaded_comics_inner(app: &jmcomic_core::AppHandle) -> Vec<Comic> {
+    use jmcomic_core::extensions::{AppHandleExt, EyreReportToMessage};
+
+    let (download_dir, cache_ttl_sec) = {
+        let config = app.get_config();
+        let config = config.read();
+        (config.download_dir.clone(), config.dir_scan_cache_ttl_sec)
+    };
+    let mut metadata_paths = Vec::new();
+    for path in utils::find_metadata_paths(&download_dir, "元数据.json") {
+        let Ok(metadata) = path.metadata() else {
+            continue;
+        };
+        let Ok(modified) = metadata.modified() else {
+            continue;
+        };
+        metadata_paths.push((path, modified));
+    }
+    metadata_paths.sort_by(|(_, left), (_, right)| right.cmp(left));
+
+    let mut comics = Vec::new();
+    for (path, _) in metadata_paths {
+        match Comic::from_metadata(&path, cache_ttl_sec) {
+            Ok(comic) => comics.push(comic),
+            Err(err) => tracing::error!(message = err.to_message(), "读取漫画元数据失败，已跳过"),
+        }
+    }
+    let mut by_id: IndexMap<i64, Vec<Comic>> = IndexMap::new();
+    for comic in comics {
+        by_id.entry(comic.id).or_default().push(comic);
+    }
+    by_id
+        .into_iter()
+        .filter_map(|(_, mut versions)| {
+            if versions.len() > 1 {
+                tracing::warn!(comics = versions.len(), "发现同一漫画的多个版本，仅保留第一个");
+            }
+            versions.drain(..).next()
+        })
+        .collect()
+}
+
+pub async fn sync_favorite_folder(State(state): State<ServerState>) -> ApiResult<StatusCode> {
+    let jm_client = state.app.jm_client_ref();
+    let (first, second) = tokio::try_join!(
+        jm_client.toggle_favorite_comic(468_984),
+        jm_client.toggle_favorite_comic(468_984)
+    )
+    .map_err(|err| AppError::from_eyre("同步收藏夹失败", err))?;
+    if first.toggle_type == second.toggle_type {
+        return Err(AppError::from_eyre(
+            "同步收藏夹失败",
+            eyre!("两个请求都是`{:?}`操作", first.toggle_type),
+        ));
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn export_cbz(
+    State(state): State<ServerState>,
+    Extension(user): Extension<CurrentUser>,
+    Json(payload): Json<ComicRequest>,
+) -> ApiResult<StatusCode> {
+    run_export(state, user, payload.comic, None, "cbz").await
+}
+
+pub async fn export_pdf(
+    State(state): State<ServerState>,
+    Extension(user): Extension<CurrentUser>,
+    Json(payload): Json<ComicRequest>,
+) -> ApiResult<StatusCode> {
+    run_export(state, user, payload.comic, None, "pdf").await
+}
+
+pub async fn export_cbz_chapters(
+    State(state): State<ServerState>,
+    Extension(user): Extension<CurrentUser>,
+    Json(payload): Json<CreateDownloadTasksRequest>,
+) -> ApiResult<StatusCode> {
+    run_export(state, user, payload.comic, Some(payload.chapter_ids), "cbz").await
+}
+
+pub async fn export_pdf_chapters(
+    State(state): State<ServerState>,
+    Extension(user): Extension<CurrentUser>,
+    Json(payload): Json<CreateDownloadTasksRequest>,
+) -> ApiResult<StatusCode> {
+    run_export(state, user, payload.comic, Some(payload.chapter_ids), "pdf").await
+}
+
+async fn run_export(
+    state: ServerState,
+    user: CurrentUser,
+    comic: Comic,
+    chapter_ids: Option<Vec<i64>>,
+    format: &str,
+) -> ApiResult<StatusCode> {
+    let id = uuid::Uuid::new_v4().to_string();
+    let format_owned = format.to_string();
+    state
+        .db
+        .record_export_start(&id, comic.id, &comic.name, &format_owned)
+        .map_err(AppError::internal)?;
+    let export_id = id.clone();
+    let app = state.app.clone();
+    let comic_title = comic.name.clone();
+    let export_format = format.to_string();
+    let result = tokio::task::spawn_blocking(move || {
+        match (export_format.as_str(), chapter_ids) {
+            ("cbz", None) => export::cbz(&app, &comic),
+            ("pdf", None) => export::pdf(&app, &comic),
+            ("cbz", Some(ids)) => export::cbz_chapters(&app, &comic, ids),
+            ("pdf", Some(ids)) => export::pdf_chapters(&app, &comic, ids),
+            _ => Err(eyre!("不支持的导出格式")),
+        }
+    })
+    .await
+    .map_err(AppError::internal)?;
+
+    match result {
+        Ok(()) => {
+            let _ = state.db.record_export_end(&export_id, "Completed", None);
+            let _ = state.db.record_audit(
+                "export_completed",
+                &user.username,
+                &format!("{format_owned}: {comic_title}"),
+            );
+            Ok(StatusCode::NO_CONTENT)
+        }
+        Err(err) => {
+            let _ = state.db.record_export_end(&export_id, "Failed", None);
+            let _ = state.db.record_audit(
+                "export_failed",
+                &user.username,
+                &format!("{format_owned}: {comic_title}: {err:?}"),
+            );
+            Err(AppError::from_eyre("导出失败", err))
+        }
+    }
+}
+
+pub async fn get_logs_dir_size(State(state): State<ServerState>) -> ApiResult<Json<u64>> {
+    let dir = &state.paths.logs_dir;
+    let size = std::fs::read_dir(dir)
+        .map_err(|err| AppError::internal(err))?
+        .filter_map(Result::ok)
+        .filter_map(|entry| entry.metadata().ok())
+        .filter(|metadata| metadata.is_file())
+        .map(|metadata| metadata.len())
+        .sum();
+    Ok(Json(size))
+}
+
+pub async fn list_log_files(State(state): State<ServerState>) -> ApiResult<Json<Vec<LogFileInfo>>> {
+    let dir = &state.paths.logs_dir;
+    let mut files = std::fs::read_dir(dir)
+        .map_err(AppError::internal)?
+        .filter_map(Result::ok)
+        .filter_map(|entry| {
+            let metadata = entry.metadata().ok()?;
+            if !metadata.is_file() {
+                return None;
+            }
+            Some(LogFileInfo {
+                name: entry.file_name().to_string_lossy().to_string(),
+                path: entry.path().to_string_lossy().to_string(),
+                size: metadata.len(),
+                modified_at: metadata
+                    .modified()
+                    .ok()
+                    .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map(|duration| duration.as_secs() as i64)
+                    .unwrap_or(0),
+            })
+        })
+        .collect::<Vec<_>>();
+    files.sort_by(|left, right| right.modified_at.cmp(&left.modified_at));
+    Ok(Json(files))
+}
+
+pub async fn read_log_file(
+    State(state): State<ServerState>,
+    Query(params): Query<LogParams>,
+) -> ApiResult<Json<Vec<LogMetadata>>> {
+    let requested = PathBuf::from(&params.path);
+    let canonical = requested
+        .canonicalize()
+        .map_err(|_| AppError::not_found("日志文件不存在"))?;
+    let logs_dir = state
+        .paths
+        .logs_dir
+        .canonicalize()
+        .unwrap_or_else(|_| state.paths.logs_dir.clone());
+    if !canonical.starts_with(&logs_dir) {
+        return Err(AppError::bad_request("只能读取日志目录内的文件"));
+    }
+    let file = std::fs::File::open(&canonical).map_err(AppError::internal)?;
+    let reader = BufReader::new(file);
+    let mut logs = Vec::new();
+    for (index, line) in reader.lines().enumerate() {
+        let line = line.map_err(AppError::internal)?;
+        if line.trim().is_empty() {
+            continue;
+        }
+        match serde_json::from_str::<LogMetadata>(&line) {
+            Ok(log) => logs.push(log),
+            Err(err) => tracing::warn!(line = index + 1, error = %err, "日志行解析失败，已跳过"),
+        }
+    }
+    Ok(Json(logs))
+}
+
+pub async fn get_synced_comic(
+    State(state): State<ServerState>,
+    Json(payload): Json<ComicRequest>,
+) -> ApiResult<Json<Comic>> {
+    let mut comic = payload.comic;
+    let id_to_dir_map = utils::create_id_to_dir_map(&state.app)
+        .map_err(|err| AppError::from_eyre("同步 Comic 字段失败", err))?;
+    let ttl = state.app.config_ref().read().dir_scan_cache_ttl_sec;
+    comic
+        .update_fields(&id_to_dir_map, ttl)
+        .map_err(|err| AppError::from_eyre("同步 Comic 字段失败", err))?;
+    Ok(Json(comic))
+}
+
+pub async fn get_synced_comic_in_favorite(
+    State(state): State<ServerState>,
+    Json(payload): Json<ComicInFavoriteRequest>,
+) -> ApiResult<Json<ComicInFavorite>> {
+    let mut comic = payload.comic;
+    let id_to_dir_map = utils::create_id_to_dir_map(&state.app)
+        .map_err(|err| AppError::from_eyre("同步收藏夹漫画字段失败", err))?;
+    comic.update_fields(&id_to_dir_map);
+    Ok(Json(comic))
+}
+
+pub async fn get_synced_comic_in_search(
+    State(state): State<ServerState>,
+    Json(payload): Json<ComicInSearchRequest>,
+) -> ApiResult<Json<ComicInSearch>> {
+    let mut comic = payload.comic;
+    let id_to_dir_map = utils::create_id_to_dir_map(&state.app)
+        .map_err(|err| AppError::from_eyre("同步搜索漫画字段失败", err))?;
+    comic.update_fields(&id_to_dir_map);
+    Ok(Json(comic))
+}
+
+pub async fn get_synced_comic_in_weekly(
+    State(state): State<ServerState>,
+    Json(payload): Json<ComicInWeeklyRequest>,
+) -> ApiResult<Json<ComicInWeekly>> {
+    let mut comic = payload.comic;
+    let id_to_dir_map = utils::create_id_to_dir_map(&state.app)
+        .map_err(|err| AppError::from_eyre("同步每周必看漫画字段失败", err))?;
+    comic.update_fields(&id_to_dir_map);
+    Ok(Json(comic))
+}
+
+/// SSE 事件流。断线后客户端重新拉取 `/download-tasks` 快照即可恢复进度。
+pub async fn events(
+    State(state): State<ServerState>,
+) -> Sse<impl futures_util::Stream<Item = Result<Event, Infallible>>> {
+    let receiver = state.app.events().subscribe();
+    let stream = BroadcastStream::new(receiver).filter_map(|message| async move {
+        match message {
+            Ok(event) => {
+                let data = serde_json::to_string(&event.data).unwrap_or_else(|_| "null".to_string());
+                Some(Ok(Event::default().event(event.event).data(data)))
+            }
+            Err(tokio_stream::wrappers::errors::BroadcastStreamRecvError::Lagged(skipped)) => {
+                tracing::warn!(skipped, "SSE 客户端落后，发送重同步事件");
+                Some(Ok(Event::default()
+                    .event("resync")
+                    .data(skipped.to_string())))
+            }
+        }
+    });
+    Sse::new(stream).keep_alive(KeepAlive::default())
+}
+
+fn default_page() -> i64 {
+    1
+}
+
+#[allow(dead_code)]
+fn _assert_event_traits() {
+    fn assert_emit<T: jmcomic_core::events::Event>() {}
+    assert_emit::<DownloadEvent>();
+    assert_emit::<DownloadAllFavoritesEvent>();
+    assert_emit::<UpdateDownloadedComicsEvent>();
+    assert_emit::<ExportCbzEvent>();
+    assert_emit::<ExportPdfEvent>();
+}

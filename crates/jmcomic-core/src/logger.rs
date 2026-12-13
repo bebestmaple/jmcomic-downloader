@@ -1,0 +1,222 @@
+use std::{io::Write, path::PathBuf, sync::OnceLock};
+
+use eyre::{OptionExt, WrapErr};
+use tracing::{Level, Subscriber};
+use tracing_appender::{
+    non_blocking::WorkerGuard,
+    rolling::{RollingFileAppender, Rotation},
+};
+use tracing_error::ErrorLayer;
+use tracing_subscriber::{
+    filter::{filter_fn, LevelFilter, Targets},
+    fmt::{format::JsonFields, layer, time::LocalTime, MakeWriter},
+    layer::SubscriberExt,
+    registry::LookupSpan,
+    util::SubscriberInitExt,
+    Layer, Registry,
+};
+
+use crate::{
+    app::AppHandle,
+    events::{Event, LogEvent},
+    extensions::{AppHandleExt, EyreReportToMessage},
+    types::LogLevel,
+};
+
+struct LogEventWriter {
+    app: AppHandle,
+}
+
+impl Write for LogEventWriter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let json_raw = String::from_utf8_lossy(buf).to_string();
+        let _ = LogEvent { json_raw }.emit(&self.app);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+struct LogEventWriterFactory {
+    app: AppHandle,
+}
+
+impl MakeWriter<'_> for LogEventWriterFactory {
+    type Writer = LogEventWriter;
+
+    fn make_writer(&self) -> Self::Writer {
+        LogEventWriter {
+            app: self.app.clone(),
+        }
+    }
+}
+
+static RELOAD_FN: OnceLock<Box<dyn Fn() -> eyre::Result<()> + Send + Sync>> = OnceLock::new();
+static SET_LOG_LEVEL_FN: OnceLock<Box<dyn Fn(Level) -> eyre::Result<()> + Send + Sync>> =
+    OnceLock::new();
+static GUARD: OnceLock<parking_lot::Mutex<Option<WorkerGuard>>> = OnceLock::new();
+
+fn to_tracing_level(level: LogLevel) -> Level {
+    match level {
+        LogLevel::Trace => Level::TRACE,
+        LogLevel::Debug => Level::DEBUG,
+        LogLevel::Info => Level::INFO,
+        LogLevel::Warn => Level::WARN,
+        LogLevel::Error => Level::ERROR,
+    }
+}
+
+#[tracing::instrument(level = "error", skip_all)]
+pub fn init(app: &AppHandle) -> eyre::Result<()> {
+    let lib_module_path = module_path!();
+    let lib_target = lib_module_path.split("::").next().ok_or_eyre(format!(
+        "解析lib_target失败: lib_module_path={lib_module_path}"
+    ))?;
+    let max_level = to_tracing_level(app.get_config().read().log_level);
+    let target_filter = Targets::new().with_target(lib_target, max_level);
+    let (target_filter_layer, target_filter_handle) =
+        tracing_subscriber::reload::Layer::new(target_filter);
+    let (file_layer, guard) = create_file_layer(app)?;
+    let (reloadable_file_layer, reload_handle) = tracing_subscriber::reload::Layer::new(file_layer);
+    let console_layer = layer()
+        .with_writer(std::io::stdout)
+        .with_timer(LocalTime::rfc_3339())
+        .with_file(true)
+        .with_line_number(true)
+        .pretty();
+    let log_event_factory = LogEventWriterFactory { app: app.clone() };
+    let log_event_layer = layer()
+        .with_writer(log_event_factory)
+        .with_timer(LocalTime::rfc_3339())
+        .with_file(true)
+        .with_line_number(true)
+        .json()
+        .with_filter(filter_fn(|metadata| {
+            metadata.module_path() != Some(lib_module_path)
+        }));
+
+    Registry::default()
+        .with(target_filter_layer)
+        .with(reloadable_file_layer)
+        .with(console_layer)
+        .with(log_event_layer)
+        .with(ErrorLayer::new(JsonFields::default()))
+        .init();
+
+    GUARD.get_or_init(|| parking_lot::Mutex::new(guard));
+    RELOAD_FN.get_or_init(move || {
+        let app = app.clone();
+        Box::new(move || {
+            let (file_layer, guard) = create_file_layer(&app)?;
+            reload_handle.reload(file_layer).wrap_err("reload失败")?;
+            *GUARD.get().ok_or_eyre("GUARD未初始化")?.lock() = guard;
+            Ok(())
+        })
+    });
+
+    let lib_target = lib_target.to_string();
+    SET_LOG_LEVEL_FN.get_or_init(move || {
+        Box::new(move |level| {
+            let target_filter = Targets::new().with_target(lib_target.clone(), level);
+            target_filter_handle
+                .reload(target_filter)
+                .wrap_err("重载日志级别失败")
+        })
+    });
+
+    Ok(())
+}
+
+#[tracing::instrument(level = "error", skip_all)]
+pub fn reload_file_logger() -> eyre::Result<()> {
+    RELOAD_FN.get().ok_or_eyre("RELOAD_FN未初始化")?()
+}
+
+#[tracing::instrument(level = "error", skip_all)]
+pub fn set_log_level(level: LogLevel) -> eyre::Result<()> {
+    let set_level = SET_LOG_LEVEL_FN
+        .get()
+        .ok_or_eyre("SET_LOG_LEVEL_FN未初始化")?;
+    set_level(to_tracing_level(level))
+}
+
+#[tracing::instrument(level = "error", skip_all)]
+fn create_file_layer<S>(
+    app: &AppHandle,
+) -> eyre::Result<(Box<dyn Layer<S> + Send + Sync>, Option<WorkerGuard>)>
+where
+    S: Subscriber + for<'a> LookupSpan<'a>,
+{
+    let enable_file_logger = app.get_config().read().enable_file_logger;
+    if !enable_file_logger {
+        let sink_layer = layer()
+            .with_writer(std::io::sink)
+            .with_timer(LocalTime::rfc_3339())
+            .with_ansi(false)
+            .with_file(true)
+            .with_line_number(true)
+            .json()
+            .with_filter(LevelFilter::OFF);
+        return Ok((Box::new(sink_layer), None));
+    }
+    let logs_dir = logs_dir(app).wrap_err("获取日志目录失败")?;
+    let file_appender = RollingFileAppender::builder()
+        .filename_prefix("jmcomic")
+        .filename_suffix("log")
+        .rotation(Rotation::DAILY)
+        .build(&logs_dir)
+        .wrap_err("创建RollingFileAppender失败")?;
+    let (non_blocking_appender, guard) = tracing_appender::non_blocking(file_appender);
+    let file_layer = layer()
+        .with_writer(non_blocking_appender)
+        .with_timer(LocalTime::rfc_3339())
+        .with_ansi(false)
+        .with_file(true)
+        .with_line_number(true)
+        .json();
+    Ok((Box::new(file_layer), Some(guard)))
+}
+
+pub fn logs_dir(app: &AppHandle) -> eyre::Result<PathBuf> {
+    Ok(app.paths().logs_dir.clone())
+}
+
+/// 清理超过保留天数的文件日志。
+pub fn prune_file_logs(dir: &std::path::Path, retention_days: u64) -> eyre::Result<u64> {
+    if retention_days == 0 || !dir.exists() {
+        return Ok(0);
+    }
+    let cutoff = std::time::SystemTime::now()
+        .checked_sub(std::time::Duration::from_secs(retention_days * 86_400))
+        .unwrap_or(std::time::UNIX_EPOCH);
+    let mut removed = 0_u64;
+    for entry in std::fs::read_dir(dir)? {
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(err) => {
+                let message = eyre::Report::from(err).to_message();
+                tracing::warn!(message, "读取日志目录项失败，已跳过");
+                continue;
+            }
+        };
+        let metadata = match entry.metadata() {
+            Ok(metadata) => metadata,
+            Err(_) => continue,
+        };
+        if !metadata.is_file() {
+            continue;
+        }
+        let modified = metadata.modified().unwrap_or(std::time::UNIX_EPOCH);
+        if modified < cutoff {
+            if let Err(err) = std::fs::remove_file(entry.path()) {
+                let message = eyre::Report::from(err).to_message();
+                tracing::warn!(message, path = %entry.path().display(), "删除过期日志失败");
+            } else {
+                removed += 1;
+            }
+        }
+    }
+    Ok(removed)
+}

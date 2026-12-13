@@ -8,7 +8,7 @@ import ChapterPane from './panes/ChapterPane/ChapterPane.vue'
 import ProgressesPane from './panes/ProgressesPane/ProgressesPane.vue'
 import FavoritePane from './panes/FavoritePane.vue'
 import AboutDialog from './dialogs/AboutDialog.vue'
-import { PhInfo, PhUser, PhClockCounterClockwise } from '@phosphor-icons/vue'
+import { PhInfo, PhUser, PhClockCounterClockwise, PhSignOut } from '@phosphor-icons/vue'
 import DownloadedPane from './panes/DownloadedPane/DownloadedPane.vue'
 import { useStore } from './store.ts'
 import LogDialog from './dialogs/LogDialog.vue'
@@ -57,6 +57,11 @@ onMounted(async () => {
     message.success('自动登录成功')
   }
 })
+
+async function logout() {
+  await commands.authLogout()
+  window.dispatchEvent(new CustomEvent('jm:auth-required'))
+}
 </script>
 
 <template>
@@ -103,6 +108,14 @@ onMounted(async () => {
             </n-icon>
           </template>
           关于
+        </n-button>
+        <n-button quaternary @click="logout">
+          <template #icon>
+            <n-icon size="20">
+              <PhSignOut />
+            </n-icon>
+          </template>
+          退出
         </n-button>
         <div v-if="store.userProfile !== undefined" class="flex items-center ml-auto overflow-hidden">
           <n-avatar

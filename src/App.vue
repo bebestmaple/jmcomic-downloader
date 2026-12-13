@@ -1,13 +1,17 @@
 <script setup lang="ts">
 // This starter template is using Vue 3 <script setup> SFCs
 // Check out https://vuejs.org/api/sfc-script-setup.html#script-setup
+import { onMounted, onUnmounted, ref } from 'vue'
 import AppContent from './AppContent.vue'
+import LoginView from './LoginView.vue'
+import { commands } from './bindings.ts'
 import {
   GlobalThemeOverrides,
   NConfigProvider,
   NMessageProvider,
   NModalProvider,
   NNotificationProvider,
+  NSpin,
 } from 'naive-ui'
 
 const themeOverrides: GlobalThemeOverrides = {
@@ -36,6 +40,32 @@ const themeOverrides: GlobalThemeOverrides = {
     optionHeightMedium: '28px',
   },
 }
+
+const checking = ref(true)
+const authenticated = ref(false)
+
+async function checkAuth() {
+  try {
+    const me = await commands.authMe()
+    authenticated.value = me !== null
+  } catch {
+    authenticated.value = false
+  } finally {
+    checking.value = false
+  }
+}
+
+function onAuthRequired() {
+  authenticated.value = false
+}
+
+onMounted(() => {
+  window.addEventListener('jm:auth-required', onAuthRequired)
+  void checkAuth()
+})
+onUnmounted(() => {
+  window.removeEventListener('jm:auth-required', onAuthRequired)
+})
 </script>
 
 <template>
@@ -43,7 +73,11 @@ const themeOverrides: GlobalThemeOverrides = {
     <n-modal-provider>
       <n-notification-provider placement="bottom-right" :max="3">
         <n-message-provider>
-          <app-content />
+          <div v-if="checking" class="min-h-screen flex items-center justify-center">
+            <n-spin size="large" />
+          </div>
+          <login-view v-else-if="!authenticated" @logged-in="authenticated = true" />
+          <app-content v-else />
         </n-message-provider>
       </n-notification-provider>
     </n-modal-provider>

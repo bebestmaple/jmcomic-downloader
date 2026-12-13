@@ -3,7 +3,7 @@ import { NCard } from 'naive-ui'
 import { CategoryRespData, CategorySubRespData, commands } from '../bindings.ts'
 import { useStore } from '../store.ts'
 import IconButton from './IconButton.vue'
-import { PhDownloadSimple, PhFolderOpen } from '@phosphor-icons/vue'
+import { PhDownloadSimple } from '@phosphor-icons/vue'
 
 const store = useStore()
 
@@ -34,16 +34,6 @@ async function downloadComic() {
     return
   }
 }
-
-async function showComicDownloadDirInFileManager() {
-  if (store.config === undefined) {
-    return
-  }
-  const result = await commands.showPathInFileManager(props.comicDownloadDir)
-  if (result.status === 'error') {
-    console.error(result.error)
-  }
-}
 </script>
 
 <template>
@@ -67,9 +57,6 @@ async function showComicDownloadDirInFileManager() {
           <span class="text-gray">分类：{{ comicCategory.title }} {{ comicCategorySub.title }}</span>
         </div>
         <div class="flex">
-          <IconButton v-if="comicDownloaded" title="打开下载目录" @click="showComicDownloadDirInFileManager">
-            <PhFolderOpen :size="24" />
-          </IconButton>
           <IconButton class="ml-auto" title="一键下载所有章节" @click="downloadComic">
             <PhDownloadSimple :size="24" />
           </IconButton>

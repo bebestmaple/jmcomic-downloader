@@ -1,0 +1,225 @@
+use std::path::PathBuf;
+
+use serde::{Deserialize, Serialize};
+use specta::Type;
+use tokio::sync::broadcast;
+
+use crate::{app::AppHandle, downloader::download_task_state::DownloadTaskState, types::ChapterInfo};
+
+/// 服务端内部事件总线。HTTP 层把这里的事件转发成 SSE。
+#[derive(Debug, Clone)]
+pub struct CoreEvent {
+    pub event: String,
+    pub data: serde_json::Value,
+}
+
+#[derive(Debug, Clone)]
+pub struct EventBus {
+    sender: broadcast::Sender<CoreEvent>,
+}
+
+impl Default for EventBus {
+    fn default() -> Self {
+        let (sender, _) = broadcast::channel(2048);
+        Self { sender }
+    }
+}
+
+impl EventBus {
+    pub fn subscribe(&self) -> broadcast::Receiver<CoreEvent> {
+        self.sender.subscribe()
+    }
+
+    pub fn emit<T: Serialize>(&self, event: &'static str, payload: &T) -> eyre::Result<usize> {
+        let data = serde_json::to_value(payload)?;
+        Ok(self.sender.send(CoreEvent {
+            event: event.to_string(),
+            data,
+        })?)
+    }
+}
+
+pub trait Event: Serialize {
+    const NAME: &'static str;
+
+    fn emit(&self, app: &AppHandle) -> eyre::Result<usize>
+    where
+        Self: Sized,
+    {
+        app.events().emit(Self::NAME, self)
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(tag = "event", content = "data")]
+pub enum DownloadEvent {
+    #[serde(rename_all = "camelCase")]
+    Speed { speed: String },
+
+    #[serde(rename_all = "camelCase")]
+    Sleeping { chapter_id: i64, remaining_sec: u64 },
+
+    #[serde(rename_all = "camelCase")]
+    TaskCreate {
+        state: DownloadTaskState,
+        comic_id: i64,
+        comic_name: String,
+        chapter_info: Box<ChapterInfo>,
+        downloaded_img_count: u32,
+        total_img_count: u32,
+    },
+
+    #[serde(rename_all = "camelCase")]
+    TaskDelete { chapter_id: i64 },
+
+    #[serde(rename_all = "camelCase")]
+    TaskUpdate {
+        chapter_id: i64,
+        state: DownloadTaskState,
+        downloaded_img_count: u32,
+        total_img_count: u32,
+    },
+}
+
+impl Event for DownloadEvent {
+    const NAME: &'static str = "download-event";
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(tag = "event", content = "data")]
+pub enum DownloadAllFavoritesEvent {
+    #[serde(rename_all = "camelCase")]
+    GetFavoritesStart,
+
+    #[serde(rename_all = "camelCase")]
+    GetComicsProgress { current: i64, total: i64 },
+
+    #[serde(rename_all = "camelCase")]
+    StartCreateDownloadTasks {
+        comic_id: i64,
+        comic_title: String,
+        current: i64,
+        total: i64,
+    },
+
+    #[serde(rename_all = "camelCase")]
+    CreatingDownloadTask { comic_id: i64, current: i64 },
+
+    #[serde(rename_all = "camelCase")]
+    EndCreateDownloadTasks { comic_id: i64 },
+
+    #[serde(rename_all = "camelCase")]
+    GetComicsEnd,
+}
+
+impl Event for DownloadAllFavoritesEvent {
+    const NAME: &'static str = "download-all-favorites-event";
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(tag = "event", content = "data")]
+pub enum UpdateDownloadedComicsEvent {
+    #[serde(rename_all = "camelCase")]
+    GetComicStart { total: i64 },
+
+    #[serde(rename_all = "camelCase")]
+    GetComicProgress { current: i64, total: i64 },
+
+    #[serde(rename_all = "camelCase")]
+    CreateDownloadTasksStart {
+        comic_id: i64,
+        comic_title: String,
+        current: i64,
+        total: i64,
+    },
+
+    #[serde(rename_all = "camelCase")]
+    CreateDownloadTaskProgress { comic_id: i64, current: i64 },
+
+    #[serde(rename_all = "camelCase")]
+    CreateDownloadTasksEnd { comic_id: i64 },
+
+    #[serde(rename_all = "camelCase")]
+    GetComicEnd,
+}
+
+impl Event for UpdateDownloadedComicsEvent {
+    const NAME: &'static str = "update-downloaded-comics-event";
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(tag = "event", content = "data")]
+pub enum ExportCbzEvent {
+    #[serde(rename_all = "camelCase")]
+    Start {
+        uuid: String,
+        comic_title: String,
+        total: u32,
+    },
+    #[serde(rename_all = "camelCase")]
+    Progress { uuid: String, current: u32 },
+    #[serde(rename_all = "camelCase")]
+    Error { uuid: String },
+    #[serde(rename_all = "camelCase")]
+    End {
+        uuid: String,
+        comic_id: i64,
+        chapter_export_dir: PathBuf,
+    },
+}
+
+impl Event for ExportCbzEvent {
+    const NAME: &'static str = "export-cbz-event";
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(tag = "event", content = "data")]
+pub enum ExportPdfEvent {
+    #[serde(rename_all = "camelCase")]
+    CreateStart {
+        uuid: String,
+        comic_title: String,
+        total: u32,
+    },
+    #[serde(rename_all = "camelCase")]
+    CreateProgress { uuid: String, current: u32 },
+    #[serde(rename_all = "camelCase")]
+    CreateError { uuid: String },
+    #[serde(rename_all = "camelCase")]
+    CreateEnd {
+        uuid: String,
+        comic_id: i64,
+        chapter_export_dir: PathBuf,
+    },
+
+    #[serde(rename_all = "camelCase")]
+    MergeStart {
+        uuid: String,
+        comic_title: String,
+        total: u32,
+    },
+    #[serde(rename_all = "camelCase")]
+    MergeProgress { uuid: String, current: u32 },
+    #[serde(rename_all = "camelCase")]
+    MergeError { uuid: String },
+    #[serde(rename_all = "camelCase")]
+    MergeEnd {
+        uuid: String,
+        comic_id: i64,
+        chapter_export_dir: PathBuf,
+    },
+}
+
+impl Event for ExportPdfEvent {
+    const NAME: &'static str = "export-pdf-event";
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct LogEvent {
+    pub json_raw: String,
+}
+
+impl Event for LogEvent {
+    const NAME: &'static str = "log-event";
+}

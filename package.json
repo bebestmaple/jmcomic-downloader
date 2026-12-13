@@ -6,14 +6,10 @@
   "scripts": {
     "dev": "vite",
     "build": "vue-tsc --noEmit && vite build",
-    "preview": "vite preview",
-    "tauri": "tauri"
+    "preview": "vite preview"
   },
   "dependencies": {
     "@phosphor-icons/vue": "^2.2.1",
-    "@tauri-apps/api": ">=2.0.0-rc.0",
-    "@tauri-apps/plugin-dialog": "2.0.0-rc.1",
-    "@tauri-apps/plugin-shell": ">=2.0.0-rc.0",
     "@viselect/vue": "^3.9.0",
     "@vitejs/plugin-vue-jsx": "^4.1.2",
     "naive-ui": "^2.40.1",
@@ -26,7 +22,6 @@
   },
   "devDependencies": {
     "@eslint/js": "^9.18.0",
-    "@tauri-apps/cli": ">=2.0.0-rc.0",
     "@vitejs/plugin-vue": "^5.0.5",
     "eslint": "^9.18.0",
     "eslint-plugin-vue": "^9.32.0",

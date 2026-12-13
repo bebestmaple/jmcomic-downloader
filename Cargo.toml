@@ -1,0 +1,15 @@
+[workspace]
+members = ["crates/jmcomic-core", "crates/jmcomic-server"]
+exclude = ["src-tauri"]
+resolver = "2"
+
+[workspace.package]
+edition = "2021"
+license = "MIT"
+repository = "https://github.com/bebestmaple/jmcomic-downloader"
+
+[profile.release]
+strip = true
+lto = true
+codegen-units = 1
+panic = "abort"

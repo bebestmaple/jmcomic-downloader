@@ -1,0 +1,263 @@
+use std::{
+    collections::HashSet,
+    path::{Path, PathBuf},
+    time::{Duration, SystemTime},
+};
+
+use jmcomic_core::{
+    downloader::download_task_state::DownloadTaskState,
+    extensions::PathIsImg,
+    logger,
+    task::TaskRecord,
+};
+use tokio::time::MissedTickBehavior;
+use tracing::{info, warn};
+
+use crate::state::ServerState;
+
+/// 启动时立即执行短周期清理，然后按配置间隔执行日常维护。
+pub fn spawn_maintenance(state: ServerState) {
+    tokio::spawn(async move {
+        if let Err(err) = run_startup_cleanup(state.clone()).await {
+            warn!(error = ?err, "启动清理失败");
+        }
+
+        loop {
+            let hours = {
+                let config = state.app.config_ref().read();
+                config.maintenance_interval_hours.max(1)
+            };
+            let mut interval = tokio::time::interval(Duration::from_secs(hours * 3600));
+            interval.set_missed_tick_behavior(MissedTickBehavior::Skip);
+            interval.tick().await; // 第一次 tick 立即返回，启动清理已经执行过
+            interval.tick().await;
+            if let Err(err) = run_daily_maintenance(state.clone()).await {
+                warn!(error = ?err, "日常维护失败");
+            }
+        }
+    });
+}
+
+async fn run_startup_cleanup(state: ServerState) -> eyre::Result<()> {
+    let paths = state.paths.clone();
+    let active = active_temp_dirs(&state)?;
+    tokio::task::spawn_blocking(move || {
+        let removed = cleanup_part_files(&paths.download_dir, &paths.temp_dir)?;
+        let zero = cleanup_zero_byte_images(&paths.download_dir)?;
+        let orphan = cleanup_orphan_temp_dirs(
+            &paths.download_dir,
+            &active,
+            Duration::from_secs(24 * 3600),
+        )?;
+        info!(removed, zero, orphan, "启动清理完成");
+        Ok::<_, eyre::Report>(())
+    })
+    .await??;
+    Ok(())
+}
+
+async fn run_daily_maintenance(state: ServerState) -> eyre::Result<()> {
+    let paths = state.paths.clone();
+    let config = state.app.config_ref().read().clone();
+    let active = active_temp_dirs(&state)?;
+    let retention = Duration::from_secs(config.orphan_temp_retention_hours.max(1) * 3600);
+    let log_days = config.log_retention_days;
+    let export_days = config.export_retention_days;
+    let zip_ttl = Duration::from_secs(config.download_temp_zip_ttl_minutes.max(1) * 60);
+
+    tokio::task::spawn_blocking(move || {
+        let orphan = cleanup_orphan_temp_dirs(&paths.download_dir, &active, retention)?;
+        let zips = cleanup_old_files(
+            &paths.temp_dir.join("downloads"),
+            zip_ttl,
+            Some("zip"),
+        )?;
+        let exports = if export_days > 0 {
+            cleanup_old_files(
+                &paths.export_dir,
+                Duration::from_secs(export_days * 86_400),
+                None,
+            )?
+        } else {
+            0
+        };
+        let logs = logger::prune_file_logs(&paths.logs_dir, log_days).unwrap_or(0);
+        info!(orphan, zips, exports, logs, "日常维护完成");
+        Ok::<_, eyre::Report>(())
+    })
+    .await??;
+    Ok(())
+}
+
+fn active_temp_dirs(state: &ServerState) -> eyre::Result<HashSet<PathBuf>> {
+    let Some(store) = state.app.task_store() else {
+        return Ok(HashSet::new());
+    };
+    let mut active = HashSet::new();
+    for TaskRecord { state, chapter_info, .. } in store.load_tasks()? {
+        if matches!(
+            state,
+            DownloadTaskState::Pending | DownloadTaskState::Downloading | DownloadTaskState::Paused
+        ) {
+            if let Ok(path) = chapter_info.get_temp_download_dir() {
+                active.insert(path);
+            }
+        }
+    }
+    Ok(active)
+}
+
+fn cleanup_part_files(download_dir: &Path, temp_dir: &Path) -> eyre::Result<usize> {
+    let mut removed = 0;
+    for root in [download_dir, temp_dir] {
+        if !root.exists() {
+            continue;
+        }
+        removed += walk_files(root, &mut |path| {
+            let is_part = path
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("part"));
+            if is_part {
+                let _ = std::fs::remove_file(path);
+                return true;
+            }
+            false
+        })?;
+    }
+    Ok(removed)
+}
+
+fn cleanup_zero_byte_images(download_dir: &Path) -> eyre::Result<usize> {
+    if !download_dir.exists() {
+        return Ok(0);
+    }
+    walk_files(download_dir, &mut |path| {
+        if path.is_img()
+            && path
+                .metadata()
+                .is_ok_and(|metadata| metadata.len() == 0)
+        {
+            let _ = std::fs::remove_file(path);
+            return true;
+        }
+        false
+    })
+}
+
+fn cleanup_orphan_temp_dirs(
+    download_dir: &Path,
+    active: &HashSet<PathBuf>,
+    retention: Duration,
+) -> eyre::Result<usize> {
+    if !download_dir.exists() {
+        return Ok(0);
+    }
+    let cutoff = SystemTime::now()
+        .checked_sub(retention)
+        .unwrap_or(SystemTime::UNIX_EPOCH);
+    let mut removed = 0;
+    for dir in find_temp_dirs(download_dir)? {
+        if active.contains(&dir) {
+            continue;
+        }
+        let modified = dir
+            .metadata()
+            .and_then(|metadata| metadata.modified())
+            .unwrap_or(SystemTime::UNIX_EPOCH);
+        if modified < cutoff && std::fs::remove_dir_all(&dir).is_ok() {
+            removed += 1;
+        }
+    }
+    Ok(removed)
+}
+
+fn find_temp_dirs(root: &Path) -> eyre::Result<Vec<PathBuf>> {
+    let mut dirs = Vec::new();
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let entries = match std::fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(_) => continue,
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Ok(metadata) = entry.metadata() else {
+                continue;
+            };
+            if !metadata.is_dir() {
+                continue;
+            }
+            let name = entry.file_name();
+            if name.to_string_lossy().starts_with(".下载中-") {
+                dirs.push(path);
+                continue;
+            }
+            // 漫画目录层级有限，避免进入符号链接目录。
+            if metadata.file_type().is_symlink() {
+                continue;
+            }
+            stack.push(path);
+        }
+    }
+    Ok(dirs)
+}
+
+fn cleanup_old_files(
+    root: &Path,
+    retention: Duration,
+    extension: Option<&str>,
+) -> eyre::Result<usize> {
+    if !root.exists() {
+        return Ok(0);
+    }
+    let cutoff = SystemTime::now()
+        .checked_sub(retention)
+        .unwrap_or(SystemTime::UNIX_EPOCH);
+    walk_files(root, &mut |path| {
+        let Some(metadata) = path.metadata().ok() else {
+            return false;
+        };
+        if !metadata.is_file() {
+            return false;
+        }
+        if let Some(extension) = extension {
+            if !path
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .is_some_and(|ext| ext.eq_ignore_ascii_case(extension))
+            {
+                return false;
+            }
+        }
+        if metadata.modified().unwrap_or(SystemTime::UNIX_EPOCH) >= cutoff {
+            return false;
+        }
+        std::fs::remove_file(path).is_ok()
+    })
+}
+
+fn walk_files(root: &Path, action: &mut impl FnMut(&Path) -> bool) -> eyre::Result<usize> {
+    let mut removed = 0;
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let entries = match std::fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(_) => continue,
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Ok(metadata) = entry.metadata() else {
+                continue;
+            };
+            if metadata.is_dir() {
+                if !metadata.file_type().is_symlink() {
+                    stack.push(path);
+                }
+            } else if action(&path) {
+                removed += 1;
+            }
+        }
+    }
+    Ok(removed)
+}

@@ -25,10 +25,7 @@ import {
   useTemplateRef,
   watch,
 } from 'vue'
-import { appDataDir, basename } from '@tauri-apps/api/path'
-import { path } from '@tauri-apps/api'
 import { useStore } from '../store.ts'
-import { open } from '@tauri-apps/plugin-dialog'
 import { VList } from 'virtua/vue'
 import { PhArrowDown, PhArrowUp } from '@phosphor-icons/vue'
 
@@ -72,6 +69,8 @@ const isAtBottom = ref<boolean>(false)
 
 const viewMode = ref<'live' | 'file'>('live')
 const currentFileName = ref<string>('')
+const logFiles = ref<{ label: string; value: string }[]>([])
+const selectedLogPath = ref<string | null>(null)
 
 const liveLogRecords = shallowRef<LogRecord[]>([])
 const fileLogRecords = shallowRef<LogRecord[]>([])
@@ -142,16 +141,7 @@ onMounted(async () => {
       title: '日志目录大小超过50MB，请及时清理日志文件',
       description: () => (
         <>
-          <div>
-            点击右上角的 <span class="bg-gray-2 px-1">日志</span> 按钮
-          </div>
-          <div>
-            里边有 <span class="bg-gray-2 px-1">打开日志目录</span> 按钮
-          </div>
-          <div>
-            你也可以在里边取消勾选 <span class="bg-gray-2 px-1">输出文件日志</span>
-          </div>
-          <div>这样将不再产生文件日志</div>
+          <div>可在设置中关闭“输出文件日志”，或等待服务端按保留天数自动清理。</div>
         </>
       ),
     })
@@ -171,6 +161,7 @@ watch(showing, async () => {
       return
     }
     logsDirSize.value = result.data
+    await refreshLogFiles()
   }
 })
 
@@ -261,34 +252,31 @@ function clearLiveLogRecords() {
   liveLogRecords.value = []
 }
 
-async function showLogsDirInFileManager() {
-  const logsDir = await path.join(await appDataDir(), '日志')
-  const result = await commands.showPathInFileManager(logsDir)
-  if (result.status === 'error') {
-    console.error(result.error)
+async function refreshLogFiles() {
+  try {
+    const files = await commands.getLogFiles()
+    logFiles.value = files.map((f) => ({ label: f.name, value: f.path }))
+    if (selectedLogPath.value === null && logFiles.value.length > 0) {
+      selectedLogPath.value = logFiles.value[0].value
+    }
+  } catch (e) {
+    console.error(e)
   }
 }
 
 async function openLogFile() {
-  const logsDir = await path.join(await appDataDir(), '日志')
-
-  const selectedFilePath = await open({
-    defaultPath: logsDir,
-    filters: [{ name: 'Log Files', extensions: ['log'] }],
-  })
-
-  if (selectedFilePath === null) {
+  if (selectedLogPath.value === null) {
     return
   }
 
-  const result = await commands.openLogFile(selectedFilePath)
+  const result = await commands.openLogFile(selectedLogPath.value)
   if (result.status === 'error') {
     console.error(result.error)
     return
   }
 
   fileLogRecords.value = result.data.map(logMetadataToLogRecord)
-  currentFileName.value = await basename(selectedFilePath)
+  currentFileName.value = selectedLogPath.value.split(/[\\/]/).pop() ?? selectedLogPath.value
 
   viewMode.value = 'file'
 }
@@ -475,6 +463,12 @@ const LogRecordComponent = defineComponent({
           返回实时日志
         </n-button>
 
+        <n-select
+          v-model:value="selectedLogPath"
+          :options="logFiles"
+          placeholder="选择日志文件"
+          style="width: 260px"
+          class="mr-2" />
         <n-button type="primary" @click="openLogFile">打开日志文件</n-button>
       </div>
 
@@ -511,7 +505,7 @@ const LogRecordComponent = defineComponent({
 
       <div class="pt-2 flex flex-wrap items-center">
         <n-checkbox v-model:checked="store.config.enableFileLogger">输出文件日志</n-checkbox>
-        <n-button class="ml-2" size="small" @click="showLogsDirInFileManager">打开日志目录</n-button>
+        <n-button class="ml-2" size="small" @click="refreshLogFiles">刷新日志文件</n-button>
         <n-tag class="ml-1" size="small" :bordered="false">
           {{ formatedLogsDirSize }}
         </n-tag>

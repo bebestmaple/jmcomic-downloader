@@ -2,10 +2,9 @@
 import { commands, events } from '../../../bindings.ts'
 import { computed, defineComponent, nextTick, onMounted, onUnmounted, PropType, ref, watchEffect } from 'vue'
 import { DropdownOption, NDropdown, NIcon, NProgress } from 'naive-ui'
-import { PhChecks, PhCircleNotch, PhFolderOpen, PhTrash } from '@phosphor-icons/vue'
+import { PhChecks, PhCircleNotch, PhTrash } from '@phosphor-icons/vue'
 import { PartialSelectionOptions, SelectionArea, SelectionEvent } from '@viselect/vue'
 import { useStore } from '../../../store.ts'
-import IconButton from '../../../components/IconButton.vue'
 
 type ProgressState = 'Processing' | 'Error' | 'End'
 
@@ -321,17 +320,6 @@ const ExportProgress = defineComponent({
       selectedIds.value.add(props.p.uuid)
     }
 
-    async function showChapterExportDirInFileManager() {
-      if (props.p.chapterExportDir === undefined) {
-        return
-      }
-
-      const result = await commands.showPathInFileManager(props.p.chapterExportDir)
-      if (result.status === 'error') {
-        console.error(result.error)
-      }
-    }
-
     return () => (
       <div
         data-key={props.uuid}
@@ -363,11 +351,6 @@ const ExportProgress = defineComponent({
           <div class="text-green-5 flex items-center ml-auto">
             <span>{props.p.indicator}</span>
           </div>
-        )}
-        {props.p.chapterExportDir !== undefined && (
-          <IconButton class="ml-auto" title="打开导出目录" onClick={showChapterExportDirInFileManager}>
-            <PhFolderOpen size={24} />
-          </IconButton>
         )}
       </div>
     )
