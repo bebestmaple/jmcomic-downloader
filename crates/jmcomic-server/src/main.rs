@@ -64,6 +64,7 @@ async fn main() -> eyre::Result<()> {
         paths: paths.clone(),
         started_at: std::time::Instant::now(),
         background: Arc::new(state::BackgroundJobs::default()),
+        export_lock: Arc::new(tokio::sync::Mutex::new(())),
     };
 
     // 必须先完成启动清理，再恢复下载任务；否则清理线程可能删掉正在写入的 .part 文件。

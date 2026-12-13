@@ -19,6 +19,8 @@ pub struct ServerState {
     pub paths: AppPaths,
     pub started_at: Instant,
     pub background: Arc<BackgroundJobs>,
+    /// PDF/CBZ 导出会各自创建 rayon 线程池并占用大量内存，同一时间只允许一个导出。
+    pub export_lock: Arc<tokio::sync::Mutex<()>>,
 }
 
 /// 长耗时后台任务的单飞标记。

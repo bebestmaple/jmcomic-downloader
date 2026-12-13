@@ -925,6 +925,14 @@ async fn run_export(
     chapter_ids: Option<Vec<i64>>,
     format: &str,
 ) -> ApiResult<StatusCode> {
+    // 许可随闭包移动，即使客户端断开、handler 被取消，也会等实际导出结束才释放。
+    let export_guard = state.export_lock.clone().try_lock_owned().map_err(|_| {
+        AppError::new(
+            StatusCode::CONFLICT,
+            "export_running",
+            "已有导出任务正在运行，请等待完成后再试",
+        )
+    })?;
     let id = uuid::Uuid::new_v4().to_string();
     let format_owned = format.to_string();
     state
@@ -935,12 +943,15 @@ async fn run_export(
     let app = state.app.clone();
     let comic_title = comic.name.clone();
     let export_format = format.to_string();
-    let result = tokio::task::spawn_blocking(move || match (export_format.as_str(), chapter_ids) {
-        ("cbz", None) => export::cbz(&app, &comic),
-        ("pdf", None) => export::pdf(&app, &comic),
-        ("cbz", Some(ids)) => export::cbz_chapters(&app, &comic, ids),
-        ("pdf", Some(ids)) => export::pdf_chapters(&app, &comic, ids),
-        _ => Err(eyre!("不支持的导出格式")),
+    let result = tokio::task::spawn_blocking(move || {
+        let _export_guard = export_guard;
+        match (export_format.as_str(), chapter_ids) {
+            ("cbz", None) => export::cbz(&app, &comic),
+            ("pdf", None) => export::pdf(&app, &comic),
+            ("cbz", Some(ids)) => export::cbz_chapters(&app, &comic, ids),
+            ("pdf", Some(ids)) => export::pdf_chapters(&app, &comic, ids),
+            _ => Err(eyre!("不支持的导出格式")),
+        }
     })
     .await
     .map_err(AppError::internal)?;

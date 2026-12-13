@@ -91,7 +91,9 @@ impl Config {
             custom_api_domain: API_DOMAIN_2.to_string(),
             should_download_cover: true,
             dir_name_normalization: DirNameNormalization::default(),
-            create_pdf_concurrency: cpu_core_num,
+            // PDF 导出每章都会把整章图片压缩流保存在内存中；默认限制在 8 个线程，
+            // 避免 32/64 核机器上一次导出就开出过多线程和内存峰值。
+            create_pdf_concurrency: cpu_core_num.min(8),
             enable_merge_pdf: true,
             export_skip_mode: ExportSkipMode::default(),
             export_retention_days: 0,
