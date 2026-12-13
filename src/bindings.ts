@@ -27,9 +27,25 @@ async login(username: string, password: string, rememberCredentials = false) : P
     else return { status: "error", error: e  as any };
 }
 },
-async search(keyword: string, page: number, sort: SearchSort) : Promise<Result<SearchResultVariant, CommandError>> {
+async search(keyword: string, page: number, sort: SearchSort, scope: SearchScope, time: SearchTime) : Promise<Result<SearchResultVariant, CommandError>> {
     try {
-    return { status: "ok", data: await TAURI_INVOKE("search", { keyword, page, sort }) };
+    return { status: "ok", data: await TAURI_INVOKE("search", { keyword, page, sort, scope, time }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async getRecommend() : Promise<Result<SearchResult, CommandError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("get_recommend") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async getRanking(period: RankingPeriod, page: number, category: RankingCategory) : Promise<Result<SearchResult, CommandError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("get_ranking", { period, page, category }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -352,7 +368,11 @@ export type ProxyMode = "System" | "NoProxy" | "Custom"
 export type RelatedListRespData = { id: string; author: string; name: string; image: string }
 export type SearchResult = { searchQuery: string; total: number; content: ComicInSearch[] }
 export type SearchResultVariant = { SearchResult: SearchResult } | { Comic: Comic }
+export type RankingCategory = "All" | "Doujin" | "Single" | "Short" | "Another" | "Hanman" | "Meiman" | "DoujinCosplay" | "ThreeD" | "EnglishSite"
+export type RankingPeriod = "Day" | "Week" | "Month"
+export type SearchScope = "Site" | "Work" | "Author" | "Tag" | "Actor"
 export type SearchSort = "Latest" | "View" | "Picture" | "Like"
+export type SearchTime = "All" | "Day" | "Week" | "Month"
 export type UpdateDownloadedComicsEvent = { event: "GetComicStart"; data: { total: number } } | { event: "GetComicProgress"; data: { current: number; total: number } } | { event: "CreateDownloadTasksStart"; data: { comicId: number; comicTitle: string; current: number; total: number } } | { event: "CreateDownloadTaskProgress"; data: { comicId: number; current: number } } | { event: "CreateDownloadTasksEnd"; data: { comicId: number } } | { event: "GetComicEnd" }
 export type WeeklyType = { id: string; title: string }
 
@@ -379,7 +399,9 @@ function commandSpec(command: string, args: any): RequestSpec {
     case "get_config": return { method: "GET", path: "/api/v1/config" }
     case "save_config": return { method: "PUT", path: "/api/v1/config", body: a.config, transform: () => null }
     case "login": return { method: "POST", path: "/api/v1/jm/login", body: { username: a.username, password: a.password, rememberCredentials: a.rememberCredentials } }
-    case "search": return { method: "GET", path: "/api/v1/jm/search", query: { keyword: a.keyword ?? "", page: a.page, sort: a.sort } }
+    case "search": return { method: "GET", path: "/api/v1/jm/search", query: { keyword: a.keyword ?? "", page: a.page, sort: a.sort, scope: a.scope, time: a.time } }
+    case "get_recommend": return { method: "GET", path: "/api/v1/jm/recommend" }
+    case "get_ranking": return { method: "GET", path: "/api/v1/jm/rankings", query: { period: a.period, page: a.page, category: a.category } }
     case "get_comic": return { method: "GET", path: `/api/v1/jm/comics/${a.aid}` }
     case "get_favorite_folder": return { method: "GET", path: `/api/v1/jm/favorites/${a.folderId}`, query: { page: a.page, sort: a.sort } }
     case "get_weekly_info": return { method: "GET", path: "/api/v1/jm/weekly-info" }

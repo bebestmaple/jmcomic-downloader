@@ -86,7 +86,7 @@ async function reloadPickedComic() {
         <aside class="self-start sm:sticky sm:top-0">
           <div class="overflow-hidden rounded-2xl border border-[#e9edf2] bg-white shadow-sm">
             <img
-              :src="`https://cdn-msp3.18comic.vip/media/albums/${store.pickedComic.id}_3x4.jpg`"
+              :src="`https://cdn-msp2.jmapiproxy2.cc/media/albums/${store.pickedComic.id}_3x4.jpg`"
               :alt="store.pickedComic.name"
               class="mx-auto aspect-[3/4] w-full max-w-[220px] object-cover sm:max-w-none"
               loading="eager"

@@ -26,7 +26,7 @@ pub enum SearchResp {
 pub struct SearchRespData {
     #[serde(rename = "search_query")]
     pub search_query: String,
-    #[serde(deserialize_with = "string_to_i64")]
+    #[serde(default, deserialize_with = "string_to_i64")]
     pub total: i64,
     pub content: Vec<ComicInSearchRespData>,
 }
@@ -35,15 +35,19 @@ pub struct SearchRespData {
 #[serde(rename_all = "camelCase")]
 pub struct ComicInSearchRespData {
     pub id: String,
+    #[serde(default)]
     pub author: String,
     pub name: String,
+    #[serde(default)]
     pub image: String,
+    #[serde(default)]
     pub category: CategoryRespData,
-    #[serde(rename = "category_sub")]
+    #[serde(default, rename = "category_sub")]
     pub category_sub: CategorySubRespData,
+    #[serde(default)]
     pub liked: bool,
-    #[serde(rename = "is_favorite")]
+    #[serde(default, rename = "is_favorite")]
     pub is_favorite: bool,
-    #[serde(rename = "update_at")]
+    #[serde(default, rename = "update_at")]
     pub update_at: i64,
 }

@@ -124,6 +124,8 @@ fn build_router(state: ServerState) -> Router {
             post(routes::clear_jm_credentials),
         )
         .route("/api/v1/jm/search", get(routes::search))
+        .route("/api/v1/jm/recommend", get(routes::get_recommend))
+        .route("/api/v1/jm/rankings", get(routes::get_ranking))
         .route("/api/v1/jm/comics/:aid", get(routes::get_comic))
         .route(
             "/api/v1/jm/favorites/:folder_id",

@@ -63,8 +63,10 @@ where
         #[allow(clippy::cast_possible_truncation)]
         Value::Number(n) => Ok(n.as_i64().unwrap_or(0)),
         Value::String(s) => Ok(s.parse().unwrap_or(0)),
+        // 推荐和分类接口在无数据时可能返回 null，按 0 处理。
+        Value::Null => Ok(0),
         _ => Err(serde::de::Error::custom(
-            "`string_to_i64` 失败，value类型不是 `Number` 或 `String`",
+            "`string_to_i64` 失败，value类型不是 `Number`、`String` 或 `Null`",
         )),
     }
 }

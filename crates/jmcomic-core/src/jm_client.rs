@@ -27,7 +27,9 @@ use crate::responses::{
     GetUserProfileRespData, GetWeeklyInfoRespData, GetWeeklyRespData, PromoteSectionRespData,
     RedirectRespData, SearchResp, SearchRespData, ToggleFavoriteRespData,
 };
-use crate::types::{FavoriteSort, ProxyMode, SearchSort};
+use crate::types::{
+    FavoriteSort, ProxyMode, RankingCategory, RankingPeriod, SearchScope, SearchSort, SearchTime,
+};
 use crate::utils;
 
 pub const IMAGE_DOMAIN: &str = "cdn-msp2.jmapiproxy2.cc";
@@ -49,6 +51,7 @@ enum ApiPath {
     GetWeeklyInfo,
     GetWeekly,
     Promote,
+    CategoriesFilter,
 }
 impl ApiPath {
     fn as_str(&self) -> &'static str {
@@ -65,6 +68,7 @@ impl ApiPath {
             ApiPath::GetWeeklyInfo => "/week",
             ApiPath::GetWeekly => "/week/filter",
             ApiPath::Promote => "/promote",
+            ApiPath::CategoriesFilter => "/categories/filter",
         }
     }
 }
@@ -283,16 +287,20 @@ impl JmClient {
         keyword: &str,
         page: i64,
         sort: SearchSort,
+        scope: SearchScope,
+        time: SearchTime,
     ) -> eyre::Result<SearchResp> {
         // 服务端的 /search 在关键词为空时已不再返回列表，改为展示 /promote 的推荐内容
         if keyword.trim().is_empty() {
-            return self.get_promote_search_resp(page).await;
+            let resp_data = self.get_promote_search_resp().await?;
+            return Ok(SearchResp::SearchRespData(resp_data));
         }
         let query = json!({
-            "main_tag": 0,
+            "main_tag": scope.as_i64(),
             "search_query": keyword,
             "page": page,
             "o": sort.as_str(),
+            "t": time.as_str(),
         });
         let ts = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
         // 发送搜索请求
@@ -332,8 +340,13 @@ impl JmClient {
         ))
     }
 
-    // 空关键词搜索：/promote 不支持分页，把各分区的推荐漫画打平后整页返回
-    async fn get_promote_search_resp(&self, _page: i64) -> eyre::Result<SearchResp> {
+    /// 首页推荐：`/promote` 不支持分页，把各分区的推荐漫画按 id 去重后整页返回。
+    pub async fn get_recommend(&self) -> eyre::Result<SearchRespData> {
+        self.get_promote_search_resp().await
+    }
+
+    // 空关键词搜索与推荐页共用同一份 /promote 结果
+    async fn get_promote_search_resp(&self) -> eyre::Result<SearchRespData> {
         let ts = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
         // 发送获取推荐列表请求
         let http_resp = self.jm_get(ApiPath::Promote, None, ts).await?;
@@ -375,11 +388,51 @@ impl JmClient {
             .collect::<Vec<_>>();
         let total = content.len() as i64;
 
-        Ok(SearchResp::SearchRespData(SearchRespData {
+        Ok(SearchRespData {
             search_query: String::new(),
             total,
             content,
-        }))
+        })
+    }
+
+    /// 热门排行，底层与分类筛选共用 `/categories/filter`。
+    #[instrument(level = "error", skip_all, fields(period = ?period, page = page, category = ?category))]
+    pub async fn get_ranking(
+        &self,
+        period: RankingPeriod,
+        page: i64,
+        category: RankingCategory,
+    ) -> eyre::Result<SearchRespData> {
+        let ts = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
+        let query = json!({
+            "page": page,
+            "order": "",
+            "c": category.as_str(),
+            "o": period.order(),
+        });
+        let http_resp = self
+            .jm_get(ApiPath::CategoriesFilter, Some(query), ts)
+            .await?;
+        let status = http_resp.status;
+        let body = http_resp.body;
+        if status != reqwest::StatusCode::OK {
+            return Err(eyre!(
+                "获取热门排行失败，预料之外的状态码({status}): {body}"
+            ));
+        }
+        let jm_resp = http_resp
+            .jm_resp
+            .ok_or_eyre(format!("将body解析为JmResp失败: {body}"))?;
+        if jm_resp.code != 200 {
+            return Err(eyre!("获取热门排行失败，预料之外的code: {jm_resp:?}"));
+        }
+        let data = jm_resp
+            .data
+            .as_str()
+            .ok_or_eyre(format!("获取热门排行失败，data字段不是字符串: {jm_resp:?}"))?;
+        let data = decrypt_data(ts, data)?;
+        serde_json::from_str::<SearchRespData>(&data)
+            .wrap_err(format!("将解密后的数据解析为SearchRespData失败: {data}"))
     }
 
     #[instrument(level = "error", skip_all, fields(aid = aid))]

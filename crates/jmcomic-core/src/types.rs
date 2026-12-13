@@ -7,8 +7,11 @@ mod get_favorite_result;
 mod get_weekly_result;
 mod log_metadata;
 mod proxy_mode;
+mod ranking;
 mod search_result;
+mod search_scope;
 mod search_sort;
+mod search_time;
 
 pub use chapter_info::*;
 pub use comic::*;
@@ -19,8 +22,11 @@ pub use get_favorite_result::*;
 pub use get_weekly_result::*;
 pub use log_metadata::*;
 pub use proxy_mode::*;
+pub use ranking::*;
 pub use search_result::*;
+pub use search_scope::*;
 pub use search_sort::*;
+pub use search_time::*;
 
 use serde::{Deserialize, Serialize};
 use specta::Type;

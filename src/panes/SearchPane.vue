@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { commands, SearchSort } from '../bindings.ts'
+import { commands, SearchScope, SearchSort, SearchTime } from '../bindings.ts'
 import { NButton, NIcon, NInput, NPagination, NSelect, NSkeleton, useMessage } from 'naive-ui'
 import type { SelectProps } from 'naive-ui'
 import ComicCard from '../components/ComicCard.vue'
@@ -17,18 +17,33 @@ const sortOptions: SelectProps['options'] = [
   { label: '最多爱心', value: 'Like' },
 ]
 
+const scopeOptions: SelectProps['options'] = [
+  { label: '站内', value: 'Site' },
+  { label: '作品', value: 'Work' },
+  { label: '作者', value: 'Author' },
+  { label: '标签', value: 'Tag' },
+  { label: '角色', value: 'Actor' },
+]
+
+const timeOptions: SelectProps['options'] = [
+  { label: '全部时间', value: 'All' },
+  { label: '今天', value: 'Day' },
+  { label: '本周', value: 'Week' },
+  { label: '本月', value: 'Month' },
+]
+
 const PAGE_SIZE = 80
 const searchInput = ref('')
 const searching = ref(false)
 const sortSelected = ref<SearchSort>('Latest')
+const scopeSelected = ref<SearchScope>('Site')
+const timeSelected = ref<SearchTime>('All')
 const searchPage = ref(1)
-// 空关键词走 /promote 推荐接口，该接口不支持分页，结果整页展示
-const isBrowseResult = ref(false)
 const hasSearched = ref(false)
 const searchedKeyword = ref('')
 
 const searchPageCount = computed(() => {
-  if (isBrowseResult.value || store.searchResult === undefined) {
+  if (store.searchResult === undefined) {
     return 0
   }
   return Math.ceil(store.searchResult.total / PAGE_SIZE)
@@ -42,14 +57,16 @@ const resultSummary = computed(() => {
   if (store.searchResult === undefined) {
     return ''
   }
-  if (isBrowseResult.value) {
-    return `推荐 ${store.searchResult.content.length} 部`
-  }
   return `共 ${store.searchResult.total} 部`
 })
 
-async function search(keyword: string, page: number, sort: SearchSort) {
+async function search(keyword: string, page: number, sort: SearchSort, scope: SearchScope, time: SearchTime) {
   const trimmedKeyword = keyword.trim()
+  if (trimmedKeyword === '') {
+    // 推荐已拆成独立页面，空关键词直接跳转过去，仍然能看到推荐列表。
+    store.currentTabName = 'recommend'
+    return
+  }
   if (searching.value) {
     message.warning('有搜索正在进行，请稍后再试')
     return
@@ -59,7 +76,7 @@ async function search(keyword: string, page: number, sort: SearchSort) {
   searchPage.value = page
 
   try {
-    const result = await commands.search(trimmedKeyword, page, sort)
+    const result = await commands.search(trimmedKeyword, page, sort, scope, time)
     if (result.status === 'error') {
       message.error(result.error.message || '搜索失败，请检查网络或切换 API 线路')
       return
@@ -70,7 +87,6 @@ async function search(keyword: string, page: number, sort: SearchSort) {
       const respData = searchResultVariant.SearchResult
       hasSearched.value = true
       searchedKeyword.value = trimmedKeyword
-      isBrowseResult.value = trimmedKeyword === ''
       store.searchResult = respData.content.length > 0 ? respData : undefined
     } else if ('Comic' in searchResultVariant) {
       store.chapterReturnTab = 'search'
@@ -82,30 +98,47 @@ async function search(keyword: string, page: number, sort: SearchSort) {
   }
 }
 
+function runSearch(page = 1) {
+  void search(searchInput.value, page, sortSelected.value, scopeSelected.value, timeSelected.value)
+}
+
 function handleEnter(event: KeyboardEvent) {
   // 使用中文输入法时，按 Enter 确认候选词也会触发 keydown，此时不应发起搜索
   if (event.isComposing || event.keyCode === 229) {
     return
   }
-  void search(searchInput.value, 1, sortSelected.value)
+  runSearch(1)
 }
 
 function handleSortChange(value: SearchSort) {
   sortSelected.value = value
   if (hasSearched.value || searchInput.value.trim() !== '') {
-    void search(searchInput.value, 1, value)
+    runSearch(1)
   }
 }
 
-function browseRecommend() {
-  void search('', 1, sortSelected.value)
+function handleScopeChange(value: SearchScope) {
+  scopeSelected.value = value
+  if (hasSearched.value || searchInput.value.trim() !== '') {
+    runSearch(1)
+  }
+}
+
+function handleTimeChange(value: SearchTime) {
+  timeSelected.value = value
+  if (hasSearched.value || searchInput.value.trim() !== '') {
+    runSearch(1)
+  }
+}
+
+function goRecommend() {
+  store.currentTabName = 'recommend'
 }
 
 function clearSearch() {
   searchInput.value = ''
   store.searchResult = undefined
   hasSearched.value = false
-  isBrowseResult.value = false
   searchedKeyword.value = ''
   searchPage.value = 1
 }
@@ -121,25 +154,34 @@ function clearSearch() {
           size="large"
           round
           clearable
-          placeholder="搜索标题、作者或 JM 号，留空则浏览推荐"
+          placeholder="搜索标题、作者或 JM 号"
           @keydown.enter="handleEnter">
           <template #prefix>
             <n-icon :size="19" class="text-[#94a3b8]"><PhMagnifyingGlass /></n-icon>
           </template>
         </n-input>
         <n-select
-          class="w-[132px] shrink-0"
+          class="w-[108px] shrink-0"
+          :value="scopeSelected"
+          :options="scopeOptions"
+          :show-checkmark="false"
+          size="large"
+          @update:value="handleScopeChange" />
+        <n-select
+          class="w-[120px] shrink-0"
+          :value="timeSelected"
+          :options="timeOptions"
+          :show-checkmark="false"
+          size="large"
+          @update:value="handleTimeChange" />
+        <n-select
+          class="w-[128px] shrink-0"
           :value="sortSelected"
           :options="sortOptions"
           :show-checkmark="false"
           size="large"
           @update:value="handleSortChange" />
-        <n-button
-          type="primary"
-          size="large"
-          class="shrink-0 px-6"
-          :loading="searching"
-          @click="search(searchInput, 1, sortSelected)">
+        <n-button type="primary" size="large" class="shrink-0 px-6" :loading="searching" @click="runSearch(1)">
           <template #icon>
             <n-icon :size="18"><PhMagnifyingGlass /></n-icon>
           </template>
@@ -169,9 +211,9 @@ function clearSearch() {
           </span>
           <h2 class="mt-5 text-[18px] font-700 tracking-tight text-[#1e293b]">发现你想看的漫画</h2>
           <p class="mt-2 max-w-md text-[12px] leading-6 text-[#8a94a6]">
-            输入标题、作者或 JM 号开始搜索；不输入关键词时，会直接展示当前推荐列表。
+            输入标题、作者或 JM 号开始搜索；也可以先去推荐页看看官方精选和热门排行。
           </p>
-          <n-button class="mt-5" secondary type="primary" @click="browseRecommend">随便看看</n-button>
+          <n-button class="mt-5" secondary type="primary" @click="goRecommend">浏览推荐</n-button>
         </div>
       </div>
 
@@ -183,11 +225,7 @@ function clearSearch() {
           </span>
           <h2 class="mt-4 text-[16px] font-700 text-[#334155]">没有找到相关漫画</h2>
           <p class="mt-2 text-[12px] text-[#8a94a6]">
-            {{
-              searchedKeyword === ''
-                ? '当前没有可展示的推荐内容。'
-                : `没有匹配“${searchedKeyword}”的结果，换个关键词试试。`
-            }}
+            没有匹配“{{ searchedKeyword }}”的结果，换个关键词、范围或时间试试。
           </p>
           <n-button class="mt-4" quaternary @click="clearSearch">清空搜索</n-button>
         </div>
@@ -196,8 +234,8 @@ function clearSearch() {
       <template v-else-if="store.searchResult !== undefined">
         <div class="mb-3 flex items-center gap-2 text-[12px] text-[#8a94a6]">
           <span>{{ resultSummary }}</span>
-          <span v-if="!isBrowseResult && searchPageCount > 1" class="text-[#cbd5e1]">·</span>
-          <span v-if="!isBrowseResult && searchPageCount > 1">第 {{ searchPage }} / {{ searchPageCount }} 页</span>
+          <span v-if="searchPageCount > 1" class="text-[#cbd5e1]">·</span>
+          <span v-if="searchPageCount > 1">第 {{ searchPage }} / {{ searchPageCount }} 页</span>
         </div>
         <div class="grid grid-cols-2 gap-4 sm:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5">
           <ComicCard
@@ -215,14 +253,14 @@ function clearSearch() {
       </template>
     </div>
 
-    <div v-if="searchPageCount > 0" class="shrink-0 border-t border-[#eef1f5] bg-white/80 px-4 py-3 backdrop-blur">
+    <div v-if="searchPageCount > 1" class="shrink-0 border-t border-[#eef1f5] bg-white/80 px-4 py-3 backdrop-blur">
       <n-pagination
         class="justify-center"
         :page-count="searchPageCount"
         :page="searchPage"
         :page-slot="7"
         show-quick-jumper
-        @update:page="search(searchInput, $event, sortSelected)" />
+        @update:page="runSearch" />
     </div>
   </div>
 </template>

@@ -44,7 +44,7 @@
         @click="emit('select', 'chapter')">
         <img
           v-if="props.pickedComicId !== undefined"
-          :src="`https://cdn-msp3.18comic.vip/media/albums/${props.pickedComicId}_3x4.jpg`"
+          :src="`https://cdn-msp2.jmapiproxy2.cc/media/albums/${props.pickedComicId}_3x4.jpg`"
           alt=""
           class="h-12 w-9 shrink-0 rounded-md bg-[#f1f5f9] object-cover"
           loading="lazy"
@@ -72,6 +72,7 @@ import {
   PhBookOpenText,
   PhCalendarDots,
   PhCaretRight,
+  PhCompass,
   PhDownloadSimple,
   PhHardDrives,
   PhMagnifyingGlass,
@@ -107,6 +108,7 @@ const emit = defineEmits<{
 const version = __APP_VERSION__
 
 const navItems: NavItem[] = [
+  { name: 'recommend', label: '推荐', icon: PhCompass },
   { name: 'search', label: '搜索', icon: PhMagnifyingGlass },
   { name: 'favorite', label: '收藏夹', icon: PhBookmarks },
   { name: 'weekly', label: '每周必看', icon: PhCalendarDots },

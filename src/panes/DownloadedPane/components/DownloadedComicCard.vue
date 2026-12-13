@@ -61,7 +61,7 @@ async function exportComic(kind: 'cbz' | 'pdf') {
     <button type="button" class="relative block w-full overflow-hidden border-0 bg-[#f1f5f9] p-0" @click="pickComic">
       <img
         class="aspect-[3/4] w-full object-cover transition duration-300 group-hover:scale-[1.03]"
-        :src="`https://cdn-msp3.18comic.vip/media/albums/${comic.id}_3x4.jpg`"
+        :src="`https://cdn-msp2.jmapiproxy2.cc/media/albums/${comic.id}_3x4.jpg`"
         :alt="comic.name"
         :draggable="false"
         loading="lazy"

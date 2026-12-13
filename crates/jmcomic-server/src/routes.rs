@@ -29,7 +29,8 @@ use jmcomic_core::{
     export, logger,
     types::{
         Comic, ComicInFavorite, ComicInSearch, ComicInWeekly, FavoriteSort, GetFavoriteResult,
-        GetWeeklyResult, LogMetadata, SearchResultVariant, SearchSort,
+        GetWeeklyResult, LogMetadata, RankingCategory, RankingPeriod, SearchResult,
+        SearchResultVariant, SearchScope, SearchSort, SearchTime,
     },
     utils,
 };
@@ -62,6 +63,17 @@ pub struct SearchParams {
     #[serde(default = "default_page")]
     pub page: i64,
     pub sort: Option<SearchSort>,
+    pub scope: Option<SearchScope>,
+    pub time: Option<SearchTime>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RankingParams {
+    #[serde(default = "default_page")]
+    pub page: i64,
+    pub period: RankingPeriod,
+    pub category: Option<RankingCategory>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -266,20 +278,65 @@ pub async fn jm_login(
     Ok(Json(serde_json::to_value(profile)?))
 }
 
-#[instrument(level = "error", skip_all, fields(keyword = %params.keyword, page = params.page))]
+#[instrument(
+    level = "error",
+    skip_all,
+    fields(
+        keyword = %params.keyword,
+        page = params.page,
+        scope = ?params.scope,
+        time = ?params.time
+    )
+)]
 pub async fn search(
     State(state): State<ServerState>,
     Query(params): Query<SearchParams>,
 ) -> ApiResult<Json<SearchResultVariant>> {
     let sort = params.sort.unwrap_or(SearchSort::Latest);
+    let scope = params.scope.unwrap_or_default();
+    let time = params.time.unwrap_or_default();
     let search_resp = state
         .app
         .jm_client_ref()
-        .search(&params.keyword, params.page.max(1), sort)
+        .search(&params.keyword, params.page.max(1), sort, scope, time)
         .await
         .map_err(|err| AppError::from_eyre("搜索失败", err))?;
     let result = SearchResultVariant::from_search_resp(&state.app, search_resp)
         .map_err(|err| AppError::from_eyre("搜索失败", err))?;
+    Ok(Json(result))
+}
+
+#[instrument(level = "error", skip_all)]
+pub async fn get_recommend(State(state): State<ServerState>) -> ApiResult<Json<SearchResult>> {
+    let resp_data = state
+        .app
+        .jm_client_ref()
+        .get_recommend()
+        .await
+        .map_err(|err| AppError::from_eyre("获取推荐失败", err))?;
+    let result = SearchResult::from_resp_data(&state.app, resp_data)
+        .map_err(|err| AppError::from_eyre("获取推荐失败", err))?;
+    Ok(Json(result))
+}
+
+#[instrument(
+    level = "error",
+    skip_all,
+    fields(period = ?params.period, page = params.page, category = ?params.category)
+)]
+pub async fn get_ranking(
+    State(state): State<ServerState>,
+    Query(params): Query<RankingParams>,
+) -> ApiResult<Json<SearchResult>> {
+    let category = params.category.unwrap_or_default();
+    let resp_data = state
+        .app
+        .jm_client_ref()
+        .get_ranking(params.period, params.page.max(1), category)
+        .await
+        .map_err(|err| AppError::from_eyre("获取热门排行失败", err))?;
+    let result = SearchResult::from_resp_data(&state.app, resp_data)
+        .map_err(|err| AppError::from_eyre("获取热门排行失败", err))?;
     Ok(Json(result))
 }
 

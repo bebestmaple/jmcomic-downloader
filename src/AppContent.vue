@@ -4,6 +4,7 @@ import { commands } from './bindings.ts'
 import { NAvatar, NButton, NDropdown, NDrawer, NDrawerContent, NIcon, useMessage } from 'naive-ui'
 import type { DropdownOption } from 'naive-ui'
 import LoginDialog from './dialogs/LoginDialog.vue'
+import RecommendPane from './panes/RecommendPane.vue'
 import SearchPane from './panes/SearchPane.vue'
 import ChapterPane from './panes/ChapterPane/ChapterPane.vue'
 import ProgressesPane from './panes/ProgressesPane/ProgressesPane.vue'
@@ -85,6 +86,8 @@ const activeTaskCount = computed(() => {
 
 const pageMeta = computed<{ title: string; subtitle: string }>(() => {
   switch (store.currentTabName) {
+    case 'recommend':
+      return { title: '推荐', subtitle: '官方精选与日、周、月热门排行' }
     case 'favorite':
       return { title: '收藏夹', subtitle: '浏览与批量下载收藏的漫画' }
     case 'weekly':
@@ -243,7 +246,8 @@ onUnmounted(() => {
       </header>
 
       <main class="min-h-0 flex-1 overflow-hidden">
-        <SearchPane v-if="store.currentTabName === 'search'" />
+        <RecommendPane v-if="store.currentTabName === 'recommend'" />
+        <SearchPane v-else-if="store.currentTabName === 'search'" />
         <FavoritePane v-else-if="store.currentTabName === 'favorite'" />
         <WeeklyPane v-else-if="store.currentTabName === 'weekly'" />
         <DownloadedPane v-else-if="store.currentTabName === 'downloaded'" />
