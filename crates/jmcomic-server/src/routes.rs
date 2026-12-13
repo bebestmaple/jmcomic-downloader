@@ -947,6 +947,13 @@ pub async fn read_log_file(
     if !canonical.starts_with(&logs_dir) {
         return Err(AppError::bad_request("只能读取日志目录内的文件"));
     }
+    // 单个日志文件限制 32MB，避免浏览器一次拉取过大的文件导致内存暴涨。
+    let metadata = std::fs::metadata(&canonical).map_err(AppError::internal)?;
+    if metadata.len() > 32 * 1024 * 1024 {
+        return Err(AppError::bad_request(
+            "日志文件超过 32MB，请先清理或下载后查看",
+        ));
+    }
     let file = std::fs::File::open(&canonical).map_err(AppError::internal)?;
     let reader = BufReader::new(file);
     let mut logs = Vec::new();

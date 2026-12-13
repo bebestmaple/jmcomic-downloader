@@ -1,5 +1,5 @@
 <script setup lang="tsx">
-import { onMounted, ref, watch } from 'vue'
+import { onMounted, onUnmounted, ref, watch } from 'vue'
 import { commands } from './bindings.ts'
 import { NAvatar, NButton, NIcon, NTabPane, NTabs, useMessage } from 'naive-ui'
 import LoginDialog from './dialogs/LoginDialog.vue'
@@ -22,22 +22,37 @@ const loginDialogShowing = ref<boolean>(false)
 const aboutDialogShowing = ref<boolean>(false)
 const logViewerShowing = ref<boolean>(false)
 
+// 配置项较多，输入过程中合并短时间内的连续修改，避免每次按键都写 SQLite。
+let saveConfigTimer: number | undefined
 watch(
   () => store.config,
-  async () => {
+  () => {
     if (store.config === undefined) {
       return
     }
-
-    const result = await commands.saveConfig(store.config)
-    if (result.status === 'error') {
-      console.error(result.error)
-      return
+    if (saveConfigTimer !== undefined) {
+      window.clearTimeout(saveConfigTimer)
     }
-    message.success('保存配置成功')
+    saveConfigTimer = window.setTimeout(async () => {
+      if (store.config === undefined) {
+        return
+      }
+      const result = await commands.saveConfig(store.config)
+      if (result.status === 'error') {
+        console.error(result.error)
+        return
+      }
+      message.success('保存配置成功')
+    }, 400)
   },
   { deep: true },
 )
+
+onUnmounted(() => {
+  if (saveConfigTimer !== undefined) {
+    window.clearTimeout(saveConfigTimer)
+  }
+})
 
 onMounted(async () => {
   // 屏蔽浏览器右键菜单

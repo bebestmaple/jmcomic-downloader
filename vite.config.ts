@@ -14,6 +14,17 @@ export default defineConfig(async () => ({
     // @ts-expect-error process is a nodejs global
     __APP_VERSION__: JSON.stringify(process.env.APP_VERSION ?? 'dev'),
   },
+  build: {
+    rollupOptions: {
+      output: {
+        manualChunks: {
+          vue: ['vue', 'pinia'],
+          naive: ['naive-ui'],
+          icons: ['@phosphor-icons/vue'],
+        },
+      },
+    },
+  },
 
   clearScreen: false,
   server: {

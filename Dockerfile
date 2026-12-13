@@ -15,6 +15,8 @@ RUN pnpm run build
 
 # Rust 服务端构建
 FROM rust:1.96-bookworm AS rust-builder
+ARG APP_VERSION=dev
+ENV APP_VERSION=$APP_VERSION
 RUN apt-get update \
     && apt-get install -y --no-install-recommends pkg-config libssl-dev \
     && rm -rf /var/lib/apt/lists/*
