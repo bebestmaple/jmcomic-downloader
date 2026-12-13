@@ -50,6 +50,27 @@ impl ConfigService {
         sanitized
     }
 
+    /// 登录成功后保存 JM 凭据。
+    ///
+    /// 凭据只能从这里和 `clear_credentials` 修改，普通配置保存不会覆盖，
+    /// 这样前端清空密码或并发保存旧配置都不会把已清除的密码写回来。
+    pub fn save_credentials(&self, username: &str, password: &str) -> eyre::Result<Config> {
+        let mut config = self.load()?;
+        config.username = username.to_string();
+        config.password = if password.is_empty() {
+            String::new()
+        } else {
+            self.cipher.encrypt(password)?
+        };
+        config.normalize();
+        self.db.save_config_json(&config.to_json()?)?;
+        let mut result = config;
+        if result.password.starts_with(ENC_PREFIX) {
+            result.password = self.cipher.decrypt(&result.password)?;
+        }
+        Ok(result)
+    }
+
     /// 显式清除已保存的 JM 账号密码。
     ///
     /// `save` 把空密码解释为“保持原密码”，所以“清除凭据”必须走单独入口，
@@ -67,13 +88,10 @@ impl ConfigService {
         config.apply_paths(&self.paths);
         config.normalize();
         let existing = self.load()?;
-        // 前端拿不到原密码，留空表示“保持原密码”；只有填写新密码才覆盖。
-        if config.password.is_empty() {
-            config.password = existing.password;
-        }
-        if !config.password.is_empty() && !config.password.starts_with(ENC_PREFIX) {
-            config.password = self.cipher.encrypt(&config.password)?;
-        }
+        // JM 凭据只能由登录接口和清除接口修改，普通配置保存一律沿用数据库中的值。
+        // 这样即使前端还拿着一份旧配置（或清空密码），也不会把凭据写回去。
+        config.username = existing.username;
+        config.password = existing.password;
         self.db.save_config_json(&config.to_json()?)?;
         // 返回内存版本时必须恢复明文，否则 AppHandle 会把密文当成 JM 密码使用。
         let mut result = config;
@@ -168,4 +186,56 @@ fn set_private_permissions(path: &PathBuf) -> eyre::Result<()> {
 #[cfg(not(unix))]
 fn set_private_permissions(_path: &PathBuf) -> eyre::Result<()> {
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ConfigService;
+    use crate::db::Database;
+    use jmcomic_core::paths::AppPaths;
+
+    fn temporary_paths() -> AppPaths {
+        let root =
+            std::env::temp_dir().join(format!("jmcomic-config-test-{}", uuid::Uuid::new_v4()));
+        let paths = AppPaths {
+            data_dir: root.clone(),
+            download_dir: root.join("downloads"),
+            export_dir: root.join("exports"),
+            temp_dir: root.join("tmp"),
+            logs_dir: root.join("logs"),
+            db_path: root.join("db/jmcomic.db"),
+            secrets_dir: root.join("secrets"),
+            static_dir: root.join("dist"),
+        };
+        paths.create_dirs().unwrap();
+        paths
+    }
+
+    #[test]
+    fn credentials_only_change_through_explicit_methods() {
+        let paths = temporary_paths();
+        let db = Database::open(&paths.db_path, &paths).unwrap();
+        let cipher = super::ConfigCipher::load_or_create(&paths.secrets_dir).unwrap();
+        let service = ConfigService::new(db, paths.clone(), cipher);
+
+        service.save_credentials("jm-user", "jm-pass").unwrap();
+        let saved = service.load().unwrap();
+        assert_eq!(saved.username, "jm-user");
+        assert_eq!(saved.password, "jm-pass");
+
+        // 普通配置保存即使带着旧密码，也不能覆盖数据库里的凭据。
+        let mut config = service.load().unwrap();
+        config.username = "stale-user".into();
+        config.password = "stale-pass".into();
+        service.save(config).unwrap();
+        let after = service.load().unwrap();
+        assert_eq!(after.username, "jm-user");
+        assert_eq!(after.password, "jm-pass");
+
+        service.clear_credentials().unwrap();
+        let cleared = service.load().unwrap();
+        assert!(cleared.username.is_empty());
+        assert!(cleared.password.is_empty());
+        let _ = std::fs::remove_dir_all(&paths.data_dir);
+    }
 }

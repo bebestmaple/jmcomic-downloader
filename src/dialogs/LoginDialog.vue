@@ -13,7 +13,7 @@ const showing = defineModel<boolean>('showing', { required: true })
 
 const username = ref<string>(store.config?.username ?? '')
 const password = ref<string>(store.config?.password ?? '')
-const remember = ref<boolean>(username.value !== '' && password.value !== '')
+const remember = ref<boolean>(username.value !== '')
 
 async function onLogin() {
   if (store.config === undefined) {
@@ -28,7 +28,7 @@ async function onLogin() {
     return
   }
 
-  const result = await commands.login(username.value, password.value)
+  const result = await commands.login(username.value, password.value, remember.value)
   if (result.status === 'error') {
     console.error(result.error)
     return
@@ -36,8 +36,8 @@ async function onLogin() {
   store.userProfile = result.data
   message.success('登录成功')
   if (remember.value) {
-    store.config.username = username.value
-    store.config.password = password.value
+    // 凭据已由登录接口加密写入数据库，这里只同步脱敏后的配置用于显示。
+    store.config = await commands.getConfig()
   }
   showing.value = false
 }
@@ -70,7 +70,7 @@ async function clearUsernameAndPasswordInConfig() {
         <FloatLabelInput label="密码" v-model:value="password" type="password" />
         <div class="flex justify-between">
           <n-tooltip>
-            用户名和密码将以明文保存在配置文件中
+            用户名和密码将加密保存在服务端数据库中
             <template #trigger>
               <n-checkbox v-model:checked="remember">记住我</n-checkbox>
             </template>

@@ -19,9 +19,9 @@ async saveConfig(config: Config) : Promise<Result<null, CommandError>> {
     else return { status: "error", error: e  as any };
 }
 },
-async login(username: string, password: string) : Promise<Result<GetUserProfileRespData, CommandError>> {
+async login(username: string, password: string, rememberCredentials = false) : Promise<Result<GetUserProfileRespData, CommandError>> {
     try {
-    return { status: "ok", data: await TAURI_INVOKE("login", { username, password }) };
+    return { status: "ok", data: await TAURI_INVOKE("login", { username, password, rememberCredentials }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -378,7 +378,7 @@ function commandSpec(command: string, args: any): RequestSpec {
   switch (command) {
     case "get_config": return { method: "GET", path: "/api/v1/config" }
     case "save_config": return { method: "PUT", path: "/api/v1/config", body: a.config, transform: () => null }
-    case "login": return { method: "POST", path: "/api/v1/jm/login", body: { username: a.username, password: a.password } }
+    case "login": return { method: "POST", path: "/api/v1/jm/login", body: { username: a.username, password: a.password, rememberCredentials: a.rememberCredentials } }
     case "search": return { method: "GET", path: "/api/v1/jm/search", query: { keyword: a.keyword ?? "", page: a.page, sort: a.sort } }
     case "get_comic": return { method: "GET", path: `/api/v1/jm/comics/${a.aid}` }
     case "get_favorite_folder": return { method: "GET", path: `/api/v1/jm/favorites/${a.folderId}`, query: { page: a.page, sort: a.sort } }

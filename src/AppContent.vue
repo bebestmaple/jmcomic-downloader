@@ -61,15 +61,15 @@ onMounted(async () => {
   }
   // 获取配置
   store.config = await commands.getConfig()
-  // 如果username和password不为空，尝试登录
-  if (store.config.username !== '' && store.config.password !== '') {
-    const result = await commands.login(store.config.username, store.config.password)
-    if (result.status === 'error') {
-      console.error(result.error)
-      return
+  // 服务端可能已用保存的凭据自动登录 JM，这里用现有 Cookie 取一次用户信息；
+  // 未登录时接口会失败，忽略即可，不弹错误。
+  try {
+    const profile = await commands.getUserProfile()
+    if (profile.status === 'ok') {
+      store.userProfile = profile.data
     }
-    store.userProfile = result.data
-    message.success('自动登录成功')
+  } catch {
+    // 忽略：页面会显示未登录状态
   }
 })
 

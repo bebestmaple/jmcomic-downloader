@@ -50,6 +50,8 @@ use crate::{
 pub struct LoginRequest {
     pub username: String,
     pub password: String,
+    #[serde(default)]
+    pub remember_credentials: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -249,6 +251,13 @@ pub async fn jm_login(
         .login(&payload.username, &payload.password)
         .await
         .map_err(|err| AppError::from_eyre("登录 JM 失败", err))?;
+    if payload.remember_credentials {
+        let config = state
+            .config
+            .save_credentials(&payload.username, &payload.password)
+            .map_err(|err| AppError::from_eyre("保存 JM 凭据失败", err))?;
+        state.app.replace_config(config);
+    }
     Ok(Json(serde_json::to_value(profile)?))
 }
 
