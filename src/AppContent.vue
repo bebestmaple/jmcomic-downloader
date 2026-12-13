@@ -18,6 +18,27 @@ const store = useStore()
 
 const message = useMessage()
 
+const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
+
+// 服务端启动时异步用保存的凭据登录 JM，页面可能比它先加载完成；最多重试几次拿用户信息。
+async function restoreJmProfile() {
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      const profile = await commands.getUserProfile()
+      if (profile.status === 'ok') {
+        store.userProfile = profile.data
+        return
+      }
+    } catch {
+      // 忽略：尚未登录或网络错误
+    }
+    if (store.config?.username === '') {
+      return
+    }
+    await wait(attempt === 0 ? 2000 : 3000)
+  }
+}
+
 const loginDialogShowing = ref<boolean>(false)
 const aboutDialogShowing = ref<boolean>(false)
 const logViewerShowing = ref<boolean>(false)
@@ -61,15 +82,9 @@ onMounted(async () => {
   }
   // 获取配置
   store.config = await commands.getConfig()
-  // 服务端可能已用保存的凭据自动登录 JM，这里用现有 Cookie 取一次用户信息；
-  // 未登录时接口会失败，忽略即可，不弹错误。
-  try {
-    const profile = await commands.getUserProfile()
-    if (profile.status === 'ok') {
-      store.userProfile = profile.data
-    }
-  } catch {
-    // 忽略：页面会显示未登录状态
+  // 服务端可能已用保存的凭据自动登录 JM，有保存用户名时再尝试恢复前端登录态。
+  if (store.config.username !== '') {
+    void restoreJmProfile()
   }
 })
 

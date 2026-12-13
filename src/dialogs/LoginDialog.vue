@@ -31,6 +31,7 @@ async function onLogin() {
   const result = await commands.login(username.value, password.value, remember.value)
   if (result.status === 'error') {
     console.error(result.error)
+    message.error((result.error as { message?: string })?.message ?? '登录 JM 失败')
     return
   }
   store.userProfile = result.data
