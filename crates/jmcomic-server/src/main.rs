@@ -208,6 +208,8 @@ fn build_router(state: ServerState) -> Router {
         .merge(protected)
         .layer(DefaultBodyLimit::max(32 * 1024 * 1024))
         .layer(TraceLayer::new_for_http())
+        // 漫画库、任务列表等 JSON 可能很大；默认谓词会跳过 SSE 和已压缩内容。
+        .layer(CompressionLayer::new())
         .layer(middleware::from_fn(security_headers))
         .fallback(spa_or_api_not_found)
         .with_state(state)
