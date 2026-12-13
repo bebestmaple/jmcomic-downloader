@@ -99,9 +99,11 @@ impl JmClient {
 
     pub fn reload_client(&self) {
         // 代理模式等配置变化只重建客户端，沿用现有 Cookie Jar，保留 JM 登录状态。
-        let jar = self.api_jar.read().clone();
+        // 持有 Jar 读锁直到新客户端装好，避免与清除会话并发时把旧客户端写回去。
+        let jar = self.api_jar.read();
         let api_client = create_api_client(&self.app, &jar);
         *self.api_client.write() = api_client;
+        drop(jar);
         self.api_failover.reset();
         let img_client = create_img_client(&self.app);
         *self.img_client.write() = img_client;
@@ -111,10 +113,12 @@ impl JmClient {
     ///
     /// reqwest 的 `Jar` 不支持删除单个 Cookie，所以只能整体替换。
     pub fn clear_session(&self) {
+        // 持写锁完成“换 Jar + 换客户端”，与 reload_client 的读锁互斥。
+        let mut jar_slot = self.api_jar.write();
         let jar = Arc::new(Jar::default());
         let api_client = create_api_client(&self.app, &jar);
         *self.api_client.write() = api_client;
-        *self.api_jar.write() = jar;
+        *jar_slot = jar;
         self.api_failover.reset();
     }
 
