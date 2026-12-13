@@ -293,6 +293,21 @@ impl Database {
         Ok(())
     }
 
+    /// 删除已经结束且超过保留期的下载任务快照。
+    ///
+    /// 每条任务记录都带有整本漫画的 JSON，数量多了以后数据库会迅速膨胀；
+    /// 完成/失败的任务不再需要用于续跑，保留一段时间供页面查看即可。
+    pub fn prune_terminal_download_tasks(&self, retention_days: u64) -> eyre::Result<u64> {
+        let cutoff = now_unix() - retention_days as i64 * 86_400;
+        let conn = self.lock()?;
+        let changed = conn.execute(
+            "DELETE FROM download_tasks
+             WHERE state IN ('Completed', 'Failed') AND updated_at < ?1",
+            params![cutoff],
+        )?;
+        Ok(changed as u64)
+    }
+
     /// 删除已经结束且超过保留期的导出记录，避免长期运行时表无限增长。
     pub fn prune_export_tasks(&self, retention_days: u64) -> eyre::Result<u64> {
         let cutoff = now_unix() - retention_days as i64 * 86_400;

@@ -11,7 +11,7 @@ use crate::app::AppHandle;
 use crate::events::Event;
 use eyre::{eyre, OptionExt, WrapErr};
 use tokio::{
-    sync::{watch, SemaphorePermit},
+    sync::{watch, OwnedSemaphorePermit},
     task::JoinSet,
     time::sleep,
 };
@@ -500,7 +500,7 @@ impl DownloadTask {
     }
 
     #[instrument(level = "error", skip_all)]
-    async fn acquire_chapter_permit<'a>(&'a self, permit: &mut Option<SemaphorePermit<'a>>) {
+    async fn acquire_chapter_permit(&self, permit: &mut Option<OwnedSemaphorePermit>) {
         tracing::debug!("章节开始排队");
 
         self.emit_download_task_update_event();
@@ -510,8 +510,8 @@ impl DownloadTask {
             None => match self
                 .app
                 .get_download_manager()
-                .chapter_sem
-                .acquire()
+                .chapter_sem()
+                .acquire_owned()
                 .await
                 .map_err(eyre::Report::from)
             {
@@ -545,9 +545,9 @@ impl DownloadTask {
     }
 
     #[instrument(level = "error", skip_all)]
-    async fn handle_state_change<'a>(
-        &'a self,
-        permit: &mut Option<SemaphorePermit<'a>>,
+    async fn handle_state_change(
+        &self,
+        permit: &mut Option<OwnedSemaphorePermit>,
         state_receiver: &mut watch::Receiver<DownloadTaskState>,
     ) {
         self.emit_download_task_update_event();
@@ -568,7 +568,7 @@ impl DownloadTask {
     }
 
     #[instrument(level = "error", skip_all)]
-    async fn handle_delete_receiver_change<'a>(&'a self, permit: &mut Option<SemaphorePermit<'a>>) {
+    async fn handle_delete_receiver_change(&self, permit: &mut Option<OwnedSemaphorePermit>) {
         let chapter_id = self.chapter_info.chapter_id;
 
         let _ = DownloadEvent::TaskDelete { chapter_id }.emit(&self.app);

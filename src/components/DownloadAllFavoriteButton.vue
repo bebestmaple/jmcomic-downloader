@@ -84,6 +84,13 @@ async function agree() {
 
   popConfirmShowing.value = false
 
+  // 页面里的自动保存有 400ms 防抖，先显式保存一次，确保服务端用新的下载间隔启动任务。
+  const saveResult = await commands.saveConfig(store.config)
+  if (saveResult.status === 'error') {
+    console.error(saveResult.error)
+    return
+  }
+
   const result = await commands.downloadAllFavorites()
   if (result.status === 'error') {
     console.error(result.error)

@@ -26,7 +26,7 @@ watch([() => store.config?.apiDomainMode, () => store.config?.customApiDomain], 
             class="w-full"
             v-model:value="store.config.chapterConcurrency"
             size="small"
-            @update:value="message.warning('对章节并发数的修改需要重启才能生效')"
+            @update:value="message.success('保存后新的章节任务将按此并发数排队')"
             :min="1"
             :parse="(x: string) => Number(x)" />
         </n-input-group>
@@ -48,7 +48,7 @@ watch([() => store.config?.apiDomainMode, () => store.config?.customApiDomain], 
             class="w-full"
             v-model:value="store.config.imgConcurrency"
             size="small"
-            @update-value="message.warning('对图片并发数的修改需要重启才能生效')"
+            @update-value="message.success('保存后新的图片下载将按此并发数排队')"
             :min="1"
             :parse="(x: string) => Number(x)" />
         </n-input-group>

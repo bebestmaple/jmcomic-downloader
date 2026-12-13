@@ -15,6 +15,11 @@ use crate::state::ServerState;
 /// 启动清理在恢复下载任务前由主流程执行；这里只负责按配置间隔跑日常维护。
 pub fn spawn_maintenance(state: ServerState) {
     tokio::spawn(async move {
+        // 先立即执行一次：频繁重启的容器原本可能永远等不到第一次 24 小时维护，
+        // 过期导出文件、日志和临时 ZIP 就会一直堆积。
+        if let Err(err) = run_daily_maintenance(state.clone()).await {
+            warn!(error = ?err, "启动维护失败");
+        }
         loop {
             let hours = {
                 let config = state.app.config_ref().read();
@@ -57,6 +62,7 @@ async fn run_daily_maintenance(state: ServerState) -> eyre::Result<()> {
     // 审计和导出记录属于元数据，量很小，直接在异步线程里清理即可。
     let pruned_audit = state.db.prune_audit_events(30).unwrap_or(0);
     let pruned_exports = state.db.prune_export_tasks(30).unwrap_or(0);
+    let pruned_tasks = state.db.prune_terminal_download_tasks(7).unwrap_or(0);
     let paths = state.paths.clone();
     let config = state.app.config_ref().read().clone();
     let active = active_temp_dirs(&state)?;
@@ -81,7 +87,7 @@ async fn run_daily_maintenance(state: ServerState) -> eyre::Result<()> {
         let logs = logger::prune_file_logs(&paths.logs_dir, log_days).unwrap_or(0);
         info!(
             orphan,
-            zips, exports, logs, pruned_audit, pruned_exports, "日常维护完成"
+            zips, exports, logs, pruned_audit, pruned_exports, pruned_tasks, "日常维护完成"
         );
         Ok::<_, eyre::Report>(())
     })

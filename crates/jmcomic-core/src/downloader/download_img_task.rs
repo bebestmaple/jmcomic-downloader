@@ -13,7 +13,7 @@ use image::codecs::png;
 use image::codecs::png::PngEncoder;
 use image::{ImageFormat, RgbImage};
 use tokio::{
-    sync::{watch, SemaphorePermit},
+    sync::{watch, OwnedSemaphorePermit},
     time::sleep,
 };
 use tracing::instrument;
@@ -197,9 +197,9 @@ impl DownloadImgTask {
     }
 
     #[instrument(level = "error", skip_all)]
-    async fn acquire_img_permit<'a>(
-        &'a self,
-        permit: &mut Option<SemaphorePermit<'a>>,
+    async fn acquire_img_permit(
+        &self,
+        permit: &mut Option<OwnedSemaphorePermit>,
     ) -> ControlFlow<()> {
         tracing::trace!("图片开始排队");
 
@@ -208,8 +208,8 @@ impl DownloadImgTask {
             None => match self
                 .app
                 .get_download_manager()
-                .img_sem
-                .acquire()
+                .img_sem()
+                .acquire_owned()
                 .await
                 .map_err(eyre::Report::from)
             {
@@ -227,9 +227,9 @@ impl DownloadImgTask {
     }
 
     #[instrument(level = "error", skip_all)]
-    async fn handle_state_change<'a>(
-        &'a self,
-        permit: &mut Option<SemaphorePermit<'a>>,
+    async fn handle_state_change(
+        &self,
+        permit: &mut Option<OwnedSemaphorePermit>,
         state_receiver: &mut watch::Receiver<DownloadTaskState>,
     ) -> ControlFlow<()> {
         let state = *state_receiver.borrow();
@@ -251,7 +251,7 @@ impl DownloadImgTask {
     }
 
     #[instrument(level = "error", skip_all)]
-    async fn handle_delete_receiver_change<'a>(&'a self, permit: &mut Option<SemaphorePermit<'a>>) {
+    async fn handle_delete_receiver_change(&self, permit: &mut Option<OwnedSemaphorePermit>) {
         if permit.is_some() {
             sleep(Duration::from_millis(100)).await;
         }

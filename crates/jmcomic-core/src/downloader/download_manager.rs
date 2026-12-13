@@ -24,8 +24,12 @@ use crate::{
 
 pub struct DownloadManager {
     pub app: AppHandle,
-    pub chapter_sem: Arc<Semaphore>,
-    pub img_sem: Arc<Semaphore>,
+    /// 并发配置允许热更新：新任务使用新信号量，已经等待旧信号量的任务会在旧批次中完成。
+    chapter_sem: RwLock<Arc<Semaphore>>,
+    img_sem: RwLock<Arc<Semaphore>>,
+    /// 当前生效的并发上限，用于在保存配置时只替换真正变化的信号量。
+    chapter_limit: std::sync::atomic::AtomicUsize,
+    img_limit: std::sync::atomic::AtomicUsize,
     /// 同一本漫画的多个章节可能同时开始下载，用按漫画ID区分的锁避免重复请求同一张封面；
     /// 不同漫画之间不互相阻塞，避免批量下载收藏夹时封面请求被全局串行化。
     pub cover_locks: parking_lot::Mutex<HashMap<i64, Arc<Mutex<()>>>>,
@@ -47,8 +51,10 @@ impl DownloadManager {
 
         let manager = DownloadManager {
             app: app.clone(),
-            chapter_sem: Arc::new(Semaphore::new(chapter_concurrency)),
-            img_sem: Arc::new(Semaphore::new(img_concurrency)),
+            chapter_sem: RwLock::new(Arc::new(Semaphore::new(chapter_concurrency))),
+            img_sem: RwLock::new(Arc::new(Semaphore::new(img_concurrency))),
+            chapter_limit: std::sync::atomic::AtomicUsize::new(chapter_concurrency),
+            img_limit: std::sync::atomic::AtomicUsize::new(img_concurrency),
             cover_locks: parking_lot::Mutex::new(HashMap::new()),
             byte_per_sec: Arc::new(AtomicU64::new(0)),
             download_tasks: RwLock::new(HashMap::new()),
@@ -60,6 +66,35 @@ impl DownloadManager {
         ));
 
         manager
+    }
+
+    pub fn chapter_sem(&self) -> Arc<Semaphore> {
+        Arc::clone(&self.chapter_sem.read())
+    }
+
+    pub fn img_sem(&self) -> Arc<Semaphore> {
+        Arc::clone(&self.img_sem.read())
+    }
+
+    /// 应用新的并发配置。新任务立即按新上限排队，不需要重启服务；
+    /// 已经在等待旧信号量的任务会随旧批次结束，不会被打断。
+    pub fn update_concurrency(&self, chapter_concurrency: usize, img_concurrency: usize) {
+        use std::sync::atomic::Ordering;
+
+        let chapter_concurrency = chapter_concurrency.max(1);
+        let img_concurrency = img_concurrency.max(1);
+        if self
+            .chapter_limit
+            .swap(chapter_concurrency, Ordering::AcqRel)
+            != chapter_concurrency
+        {
+            *self.chapter_sem.write() = Arc::new(Semaphore::new(chapter_concurrency));
+            tracing::info!(chapter_concurrency, "章节下载并发已更新");
+        }
+        if self.img_limit.swap(img_concurrency, Ordering::AcqRel) != img_concurrency {
+            *self.img_sem.write() = Arc::new(Semaphore::new(img_concurrency));
+            tracing::info!(img_concurrency, "图片下载并发已更新");
+        }
     }
 
     /// 获取指定漫画的封面锁。不同漫画使用不同锁，同一漫画的章节共享同一把锁。

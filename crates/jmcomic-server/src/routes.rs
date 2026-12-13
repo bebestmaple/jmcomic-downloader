@@ -178,6 +178,8 @@ pub async fn save_config(
     let proxy_changed = old_config.proxy_mode != new_config.proxy_mode
         || old_config.proxy_host != new_config.proxy_host
         || old_config.proxy_port != new_config.proxy_port;
+    let concurrency_changed = old_config.chapter_concurrency != new_config.chapter_concurrency
+        || old_config.img_concurrency != new_config.img_concurrency;
     let scan_config_changed = old_config.download_dir != new_config.download_dir
         || old_config.dir_fmt != new_config.dir_fmt
         || old_config.dir_name_normalization != new_config.dir_name_normalization
@@ -187,6 +189,13 @@ pub async fn save_config(
 
     state.app.replace_config(new_config.clone());
 
+    if concurrency_changed {
+        // 并发数不再需要重启：新任务立即按新上限排队，已下载中的任务不会被打断。
+        state
+            .app
+            .download_manager_ref()
+            .update_concurrency(new_config.chapter_concurrency, new_config.img_concurrency);
+    }
     if scan_config_changed {
         utils::invalidate_id_to_dir_map_cache();
         utils::invalidate_comic_chapter_cache();
@@ -925,53 +934,36 @@ async fn run_export(
     let app = state.app.clone();
     let comic_title = comic.name.clone();
     let export_format = format.to_string();
-    let db = state.db.clone();
-    let username = user.username.clone();
+    let result = tokio::task::spawn_blocking(move || match (export_format.as_str(), chapter_ids) {
+        ("cbz", None) => export::cbz(&app, &comic),
+        ("pdf", None) => export::pdf(&app, &comic),
+        ("cbz", Some(ids)) => export::cbz_chapters(&app, &comic, ids),
+        ("pdf", Some(ids)) => export::pdf_chapters(&app, &comic, ids),
+        _ => Err(eyre!("不支持的导出格式")),
+    })
+    .await
+    .map_err(AppError::internal)?;
 
-    // 导出大漫画可能持续几分钟。HTTP 请求只负责登记任务并立即返回，
-    // 进度通过 SSE 推送，结果写入导出记录和审计日志。
-    tokio::spawn(async move {
-        let result =
-            tokio::task::spawn_blocking(move || match (export_format.as_str(), chapter_ids) {
-                ("cbz", None) => export::cbz(&app, &comic),
-                ("pdf", None) => export::pdf(&app, &comic),
-                ("cbz", Some(ids)) => export::cbz_chapters(&app, &comic, ids),
-                ("pdf", Some(ids)) => export::pdf_chapters(&app, &comic, ids),
-                _ => Err(eyre!("不支持的导出格式")),
-            })
-            .await;
-
-        match result {
-            Ok(Ok(())) => {
-                let _ = db.record_export_end(&export_id, "Completed", None);
-                let _ = db.record_audit(
-                    "export_completed",
-                    &username,
-                    &format!("{format_owned}: {comic_title}"),
-                );
-            }
-            Ok(Err(err)) => {
-                let _ = db.record_export_end(&export_id, "Failed", None);
-                let _ = db.record_audit(
-                    "export_failed",
-                    &username,
-                    &format!("{format_owned}: {comic_title}: {err:?}"),
-                );
-                tracing::error!(error = ?err, comic_title, "导出失败");
-            }
-            Err(err) => {
-                let _ = db.record_export_end(&export_id, "Failed", None);
-                let _ = db.record_audit(
-                    "export_failed",
-                    &username,
-                    &format!("{format_owned}: {comic_title}: 导出任务异常: {err}"),
-                );
-                tracing::error!(error = ?err, comic_title, "导出任务异常");
-            }
+    match result {
+        Ok(()) => {
+            let _ = state.db.record_export_end(&export_id, "Completed", None);
+            let _ = state.db.record_audit(
+                "export_completed",
+                &user.username,
+                &format!("{format_owned}: {comic_title}"),
+            );
+            Ok(StatusCode::NO_CONTENT)
         }
-    });
-
-    Ok(StatusCode::NO_CONTENT)
+        Err(err) => {
+            let _ = state.db.record_export_end(&export_id, "Failed", None);
+            let _ = state.db.record_audit(
+                "export_failed",
+                &user.username,
+                &format!("{format_owned}: {comic_title}: {err:?}"),
+            );
+            Err(AppError::from_eyre("导出失败", err))
+        }
+    }
 }
 
 pub async fn get_logs_dir_size(State(state): State<ServerState>) -> ApiResult<Json<u64>> {
