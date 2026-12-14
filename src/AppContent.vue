@@ -18,6 +18,7 @@ import WeeklyPane from './panes/WeeklyPane.vue'
 import SettingsDialog from './dialogs/SettingsDialog/SettingsDialog.vue'
 import AppNav from './components/AppNav.vue'
 import DownloadEventsBridge from './components/DownloadEventsBridge.vue'
+import ReaderPane from './panes/ReaderPane/ReaderPane.vue'
 import type { CurrentTabName } from './types.ts'
 
 const store = useStore()
@@ -271,5 +272,6 @@ onUnmounted(() => {
     <SettingsDialog v-model:showing="store.settingsDialogShowing" />
     <AboutDialog v-model:showing="aboutDialogShowing" />
     <LogDialog v-model:showing="logViewerShowing" />
+    <ReaderPane v-if="store.readerSession !== undefined" />
   </div>
 </template>

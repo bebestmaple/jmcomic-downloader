@@ -174,6 +174,18 @@ async syncFavoriteFolder() : Promise<Result<null, CommandError>> {
 async getDownloadedComics() : Promise<Comic[]> {
     return await TAURI_INVOKE("get_downloaded_comics");
 },
+async getReaderPages(comicId: number, chapterId: number) : Promise<PageList> {
+    return await TAURI_INVOKE("get_reader_pages", { comicId, chapterId });
+},
+async getReadingProgress(comicId: number, chapterId: number) : Promise<ReadingProgress | null> {
+    return await TAURI_INVOKE("get_reading_progress", { comicId, chapterId });
+},
+async saveReadingProgress(comicId: number, chapterId: number, page: number, pageCount: number, completed?: boolean) : Promise<ReadingProgress> {
+    return await TAURI_INVOKE("save_reading_progress", { comicId, chapterId, page, pageCount, completed });
+},
+async getContinueReading(limit = 12) : Promise<ContinueReadingItem[]> {
+    return await TAURI_INVOKE("get_continue_reading", { limit });
+},
 async exportCbz(comic: Comic) : Promise<Result<null, CommandError>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("export_cbz", { comic }) };
@@ -380,6 +392,10 @@ export type WeeklyType = { id: string; title: string }
 export type CurrentUser = { id: number; username: string }
 export type TaskSnapshot = { state: DownloadTaskState; comicId: number; comicName: string; chapterInfo: ChapterInfo; downloadedImgCount: number; totalImgCount: number }
 export type LogFileInfo = { name: string; path: string; size: number; modifiedAt: number }
+export type PageInfo = { page: number; url: string }
+export type PageList = { pages: PageInfo[]; pageCount: number }
+export type ReadingProgress = { comicId: number; chapterId: number; page: number; pageCount: number; completed: boolean; updatedAt: number }
+export type ContinueReadingItem = { comicId: number; comicName: string; coverUrl: string; chapterId: number; chapterTitle: string; page: number; pageCount: number; updatedAt: number }
 
 /** Web API runtime **/
 
@@ -417,6 +433,10 @@ function commandSpec(command: string, args: any): RequestSpec {
     case "update_downloaded_comics": return { method: "POST", path: "/api/v1/downloaded/update" }
     case "sync_favorite_folder": return { method: "POST", path: "/api/v1/jm/favorites/sync" }
     case "get_downloaded_comics": return { method: "GET", path: "/api/v1/downloaded" }
+    case "get_reader_pages": return { method: "GET", path: `/api/v1/library/comics/${a.comicId}/chapters/${a.chapterId}/pages` }
+    case "get_reading_progress": return { method: "GET", path: "/api/v1/reading/progress", query: { comicId: a.comicId, chapterId: a.chapterId } }
+    case "save_reading_progress": return { method: "PUT", path: "/api/v1/reading/progress", body: { comicId: a.comicId, chapterId: a.chapterId, page: a.page, pageCount: a.pageCount, completed: a.completed } }
+    case "get_continue_reading": return { method: "GET", path: "/api/v1/reading/continue", query: { limit: a.limit } }
     case "export_cbz": return { method: "POST", path: "/api/v1/exports/cbz", body: { comic: a.comic } }
     case "export_pdf": return { method: "POST", path: "/api/v1/exports/pdf", body: { comic: a.comic } }
     case "export_cbz_chapters": return { method: "POST", path: "/api/v1/exports/cbz/chapters", body: { comic: a.comic, chapterIds: a.chapterIds } }

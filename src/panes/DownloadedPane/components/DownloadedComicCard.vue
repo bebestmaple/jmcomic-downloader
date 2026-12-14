@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { computed, nextTick, ref } from 'vue'
-import { Comic, commands } from '../../../bindings.ts'
+import { Comic, ContinueReadingItem, commands } from '../../../bindings.ts'
 import { useStore } from '../../../store.ts'
-import { PhFilePdf, PhFileZip } from '@phosphor-icons/vue'
+import { PhBookOpen, PhFilePdf, PhFileZip } from '@phosphor-icons/vue'
 import { NButton, NCheckbox, NIcon, useMessage } from 'naive-ui'
 
 const store = useStore()
@@ -10,23 +10,65 @@ const message = useMessage()
 
 const props = defineProps<{
   comic: Comic
+  continueItem?: ContinueReadingItem
   checkboxChecked: (comic: Comic) => boolean
   handleCheckboxClick: (comic: Comic) => void
   handleContextMenu: (comic: Comic) => void
 }>()
 
 const exporting = ref(false)
+const coverFailed = ref(false)
 
 const authorText = computed(() => props.comic.author.join(' / ') || '未知')
 const downloadedCount = computed(
   () => props.comic.chapterInfos.filter((chapter) => chapter.isDownloaded === true).length,
 )
 const tags = computed(() => props.comic.tags.slice(0, 2))
+const coverSrc = computed(() =>
+  coverFailed.value
+    ? `https://cdn-msp2.jmapiproxy2.cc/media/albums/${props.comic.id}_3x4.jpg`
+    : `/api/v1/library/comics/${props.comic.id}/cover`,
+)
+const readingContinue = computed(() => {
+  if (props.continueItem === undefined) {
+    return undefined
+  }
+  const chapter = props.comic.chapterInfos.find(
+    (candidate) => candidate.chapterId === props.continueItem?.chapterId && candidate.isDownloaded === true,
+  )
+  return chapter === undefined ? undefined : props.continueItem
+})
+const readingChapter = computed(() => {
+  if (readingContinue.value !== undefined) {
+    return readingContinue.value
+  }
+  const first = props.comic.chapterInfos
+    .filter((chapter) => chapter.isDownloaded === true && chapter.chapterDownloadDir != null)
+    .slice()
+    .sort((left, right) => left.order - right.order)[0]
+  return first === undefined
+    ? undefined
+    : {
+        chapterId: first.chapterId,
+        page: 1,
+      }
+})
+const readingLabel = computed(() => (readingContinue.value !== undefined ? '继续阅读' : '阅读'))
 
 function pickComic() {
   store.chapterReturnTab = 'downloaded'
   store.pickedComic = props.comic
   store.currentTabName = 'chapter'
+}
+
+function startReading() {
+  if (readingChapter.value === undefined) {
+    message.warning('这本漫画还没有已下载完成的章节')
+    return
+  }
+  if (!store.openReader(props.comic, readingChapter.value.chapterId, readingChapter.value.page)) {
+    message.warning('这一话尚未下载完成')
+  }
 }
 
 async function exportComic(kind: 'cbz' | 'pdf') {
@@ -61,12 +103,13 @@ async function exportComic(kind: 'cbz' | 'pdf') {
     <button type="button" class="relative block w-full overflow-hidden border-0 bg-[#f1f5f9] p-0" @click="pickComic">
       <img
         class="aspect-[3/4] w-full object-cover transition duration-300 group-hover:scale-[1.03]"
-        :src="`https://cdn-msp2.jmapiproxy2.cc/media/albums/${comic.id}_3x4.jpg`"
+        :src="coverSrc"
         :alt="comic.name"
         :draggable="false"
         loading="lazy"
         decoding="async"
-        referrerpolicy="no-referrer" />
+        referrerpolicy="no-referrer"
+        @error="coverFailed = true" />
       <div class="pointer-events-none absolute inset-x-0 bottom-0 h-16 bg-gradient-to-t from-black/55 to-transparent" />
       <span
         class="absolute bottom-2 left-2 rounded-md bg-black/35 px-1.5 py-0.5 text-[10px] font-500 text-white/90 backdrop-blur-sm">
@@ -97,6 +140,18 @@ async function exportComic(kind: 'cbz' | 'pdf') {
             {{ tags.join(' · ') }}
           </div>
         </div>
+        <n-button
+          size="small"
+          type="primary"
+          secondary
+          class="shrink-0"
+          :disabled="readingChapter === undefined"
+          @click.stop="startReading">
+          <template #icon>
+            <n-icon :size="16"><PhBookOpen /></n-icon>
+          </template>
+          {{ readingLabel }}
+        </n-button>
         <n-button quaternary circle size="small" :disabled="exporting" title="导出 CBZ" @click="exportComic('cbz')">
           <template #icon>
             <n-icon :size="18"><PhFileZip /></n-icon>

@@ -1,7 +1,14 @@
 import { defineStore } from 'pinia'
 import { CurrentTabName, ProgressData, ProgressesPaneTabName } from './types.ts'
-import { Comic, Config, GetFavoriteResult, GetUserProfileRespData, GetWeeklyResult, SearchResult } from './bindings.ts'
+import { Comic, Config, ContinueReadingItem, GetFavoriteResult, GetUserProfileRespData, GetWeeklyResult, SearchResult } from './bindings.ts'
 import { ref } from 'vue'
+
+export type ReaderSession = {
+  comic: Comic
+  chapterId: number
+  page: number
+  returnTab: CurrentTabName
+}
 
 export const useStore = defineStore('store', () => {
   const config = ref<Config>()
@@ -35,6 +42,37 @@ export const useStore = defineStore('store', () => {
   const progressesPaneTabName = ref<ProgressesPaneTabName>('uncompleted')
   const getWeeklyResult = ref<GetWeeklyResult>()
   const downloadedComics = ref<Comic[]>([])
+  const continueReading = ref<ContinueReadingItem[]>([])
+  const readerSession = ref<ReaderSession>()
+
+  function openReader(comic: Comic, chapterId: number, page = 1): boolean {
+    const chapter = comic.chapterInfos.find((item) => item.chapterId === chapterId)
+    if (chapter === undefined || chapter.isDownloaded !== true || chapter.chapterDownloadDir == null) {
+      return false
+    }
+    readerSession.value = {
+      comic,
+      chapterId,
+      page: Number.isFinite(page) ? Math.max(0, Math.trunc(page)) : 1,
+      returnTab: currentTabName.value,
+    }
+    return true
+  }
+
+  function updateReaderPage(page: number) {
+    if (readerSession.value === undefined) {
+      return
+    }
+    readerSession.value.page = page
+  }
+
+  function closeReader() {
+    const returnTab = readerSession.value?.returnTab
+    readerSession.value = undefined
+    if (returnTab !== undefined) {
+      currentTabName.value = returnTab
+    }
+  }
 
   return {
     config,
@@ -52,5 +90,10 @@ export const useStore = defineStore('store', () => {
     progressesPaneTabName,
     getWeeklyResult,
     downloadedComics,
+    continueReading,
+    readerSession,
+    openReader,
+    updateReaderPage,
+    closeReader,
   }
 })

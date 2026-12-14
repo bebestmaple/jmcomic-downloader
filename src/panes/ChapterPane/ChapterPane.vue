@@ -13,11 +13,13 @@ const store = useStore()
 const message = useMessage()
 
 const chapterPaneMode = ref<ChapterPaneMode>('download')
+const coverFailed = ref(false)
 
 watch(
   () => store.pickedComic,
   () => {
     chapterPaneMode.value = 'download'
+    coverFailed.value = false
   },
 )
 
@@ -26,6 +28,30 @@ const tags = computed(() => store.pickedComic?.tags.slice(0, 5) ?? [])
 const downloadedChapterCount = computed(
   () => store.pickedComic?.chapterInfos.filter((chapter) => chapter.isDownloaded === true).length ?? 0,
 )
+const coverSrc = computed(() => {
+  if (store.pickedComic === undefined) {
+    return ''
+  }
+  return coverFailed.value
+    ? `https://cdn-msp2.jmapiproxy2.cc/media/albums/${store.pickedComic.id}_3x4.jpg`
+    : `/api/v1/library/comics/${store.pickedComic.id}/cover`
+})
+const firstDownloadedChapter = computed(() => {
+  return store.pickedComic?.chapterInfos
+    .filter((chapter) => chapter.isDownloaded === true && chapter.chapterDownloadDir != null)
+    .slice()
+    .sort((left, right) => left.order - right.order)[0]
+})
+
+function startReading() {
+  if (store.pickedComic === undefined || firstDownloadedChapter.value === undefined) {
+    message.warning('还没有已下载完成的章节')
+    return
+  }
+  if (!store.openReader(store.pickedComic, firstDownloadedChapter.value.chapterId, 0)) {
+    message.warning('这一话尚未下载完成')
+  }
+}
 
 const backLabel = computed(() => {
   switch (store.chapterReturnTab) {
@@ -71,6 +97,15 @@ async function reloadPickedComic() {
       <span v-if="store.pickedComic !== undefined" class="truncate text-[12px] text-[#9aa4b2]">
         共 {{ store.pickedComic.chapterInfos.length }} 章 · 已下载 {{ downloadedChapterCount }} 章
       </span>
+      <n-button
+        v-if="firstDownloadedChapter !== undefined"
+        class="ml-auto shrink-0"
+        size="small"
+        type="primary"
+        secondary
+        @click="startReading">
+        开始阅读
+      </n-button>
     </div>
 
     <div class="min-h-0 flex-1 overflow-auto px-4 pb-5 lg:px-6">
@@ -86,11 +121,12 @@ async function reloadPickedComic() {
         <aside class="self-start sm:sticky sm:top-0">
           <div class="overflow-hidden rounded-2xl border border-[#e9edf2] bg-white shadow-sm">
             <img
-              :src="`https://cdn-msp2.jmapiproxy2.cc/media/albums/${store.pickedComic.id}_3x4.jpg`"
+              :src="coverSrc"
               :alt="store.pickedComic.name"
               class="mx-auto aspect-[3/4] w-full max-w-[220px] object-cover sm:max-w-none"
               loading="eager"
-              referrerpolicy="no-referrer" />
+              referrerpolicy="no-referrer"
+              @error="coverFailed = true" />
             <div class="p-4">
               <h2 class="line-clamp-3 text-[15px] font-700 leading-6 text-[#1e293b]">{{ store.pickedComic.name }}</h2>
               <div class="mt-2 line-clamp-2 text-[11px] leading-5 text-[#8a94a6]">作者：{{ authorText }}</div>

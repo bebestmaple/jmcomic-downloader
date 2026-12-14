@@ -1,11 +1,11 @@
 <script setup lang="tsx">
-import { Comic, commands } from '../../bindings.ts'
-import { computed, nextTick, ref, useTemplateRef, watch, watchEffect } from 'vue'
+import { Comic, ContinueReadingItem, commands } from '../../bindings.ts'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, useTemplateRef, watch, watchEffect } from 'vue'
 import DownloadedComicCard from './components/DownloadedComicCard.vue'
 import { useStore } from '../../store.ts'
-import { DropdownOption, NButton, NDropdown, NEmpty, NIcon, NPagination, NSpin, useMessage } from 'naive-ui'
+import { DropdownOption, NButton, NDropdown, NEmpty, NIcon, NInput, NPagination, NSpin, useMessage } from 'naive-ui'
 import { PartialSelectionOptions, SelectionArea, SelectionEvent } from '@viselect/vue'
-import { PhCheck, PhChecks, PhX } from '@phosphor-icons/vue'
+import { PhCheck, PhChecks, PhMagnifyingGlass, PhX } from '@phosphor-icons/vue'
 import UpdateDownloadedComicsButton from './components/UpdateDownloadedComicsButton.vue'
 
 const store = useStore()
@@ -25,16 +25,34 @@ const { dropdownX, dropdownY, dropdownShowing, dropdownOptions, showDropdown } =
 const selectionAreaRef = useTemplateRef('selectionAreaRef')
 
 const PAGE_SIZE = 20
+const query = ref('')
 const currentPage = ref(1)
+const filteredComics = computed(() => {
+  const keyword = query.value.trim().toLowerCase()
+  if (keyword === '') {
+    return store.downloadedComics
+  }
+  return store.downloadedComics.filter((comic) => {
+    const haystack = [comic.name, ...comic.author, ...comic.tags].join(' ').toLowerCase()
+    return haystack.includes(keyword)
+  })
+})
 const pageCount = computed(() => {
-  if (store.downloadedComics.length === 0) {
+  if (filteredComics.value.length === 0) {
     return 1
   }
-  return Math.ceil(store.downloadedComics.length / PAGE_SIZE)
+  return Math.ceil(filteredComics.value.length / PAGE_SIZE)
 })
 const currentPageComics = computed<Comic[]>(() => {
   const start = (currentPage.value - 1) * PAGE_SIZE
-  return store.downloadedComics.slice(start, start + PAGE_SIZE)
+  return filteredComics.value.slice(start, start + PAGE_SIZE)
+})
+
+watch(query, () => {
+  currentPage.value = 1
+  selectedIds.value.clear()
+  checkedIds.value.clear()
+  selectionAreaRef.value?.selection?.clearSelection()
 })
 
 watchEffect(() => {
@@ -60,6 +78,41 @@ async function loadDownloadedComics() {
   }
 }
 
+async function loadContinueReading() {
+  try {
+    store.continueReading = await commands.getContinueReading(8)
+  } catch {
+    // 继续阅读是辅助入口，失败时不影响库存列表。
+  }
+}
+
+function continueItemFor(comicId: number): ContinueReadingItem | undefined {
+  return store.continueReading.find((item) => item.comicId === comicId)
+}
+
+function openContinueReading(item: ContinueReadingItem) {
+  const comic = store.downloadedComics.find((candidate) => candidate.id === item.comicId)
+  if (comic === undefined) {
+    message.warning('这本漫画已不在本地库存中')
+    return
+  }
+  if (!store.openReader(comic, item.chapterId, item.page)) {
+    message.warning('这一话尚未下载完成')
+  }
+}
+
+function onReadingProgressChanged() {
+  void loadContinueReading()
+}
+
+onMounted(() => {
+  window.addEventListener('jm:reading-progress', onReadingProgressChanged)
+})
+
+onBeforeUnmount(() => {
+  window.removeEventListener('jm:reading-progress', onReadingProgressChanged)
+})
+
 // 页面按需挂载；进入本地库存时刷新一次文件扫描结果
 watch(
   () => store.currentTabName,
@@ -67,7 +120,7 @@ watch(
     if (store.currentTabName !== 'downloaded') {
       return
     }
-    await loadDownloadedComics()
+    await Promise.all([loadDownloadedComics(), loadContinueReading()])
   },
   { immediate: true },
 )
@@ -229,6 +282,12 @@ function useDropdown() {
           </span>
         </div>
 
+        <n-input v-model:value="query" size="small" clearable placeholder="搜索标题、作者或标签" class="w-full sm:w-[220px]">
+          <template #prefix>
+            <n-icon :size="16" class="text-[#94a3b8]"><PhMagnifyingGlass /></n-icon>
+          </template>
+        </n-input>
+
         <update-downloaded-comics-button />
 
         <span class="text-[12px] text-[#8a94a6]">
@@ -258,6 +317,47 @@ function useDropdown() {
       <div class="mt-2 px-1 text-[11px] text-[#9aa4b2]">拖拽框选或右键批量选择，导出按钮只作用于当前页的勾选项。</div>
     </div>
 
+    <div v-if="store.continueReading.length > 0 && query === ''" class="shrink-0 px-4 pb-3 lg:px-6">
+      <div class="rounded-2xl border border-[#e9edf2] bg-white p-3 shadow-sm">
+        <div class="mb-2 flex items-center justify-between">
+          <div>
+            <span class="text-[12px] font-700 text-[#334155]">继续阅读</span>
+            <span class="ml-2 text-[10px] text-[#9aa4b2]">接着上次停下的页码</span>
+          </div>
+          <button
+            type="button"
+            class="border-0 bg-transparent text-[10px] text-[#f97316] hover:text-[#ea580c]"
+            @click="store.continueReading = []">
+            收起
+          </button>
+        </div>
+        <div class="flex gap-2 overflow-x-auto pb-1">
+          <button
+            v-for="item in store.continueReading"
+            :key="`${item.comicId}-${item.chapterId}`"
+            type="button"
+            class="group flex w-[230px] shrink-0 items-center gap-2.5 rounded-xl border border-[#eef2f7] bg-[#fbfcfd] p-2 text-left transition hover:border-[#fed7aa] hover:bg-[#fffaf6]"
+            @click="openContinueReading(item)">
+            <img
+              :src="item.coverUrl"
+              :alt="item.comicName"
+              class="aspect-[3/4] w-12 shrink-0 rounded-lg object-cover"
+              loading="lazy"
+              decoding="async" />
+            <div class="min-w-0 flex-1">
+              <div class="truncate text-[12px] font-600 text-[#334155] group-hover:text-[#c2410c]">
+                {{ item.comicName }}
+              </div>
+              <div class="mt-0.5 truncate text-[10px] text-[#8a94a6]">{{ item.chapterTitle }}</div>
+              <div class="mt-1 text-[10px] tabular-nums text-[#b0b8c4]">
+                第 {{ item.page }} / {{ item.pageCount }} 页
+              </div>
+            </div>
+          </button>
+        </div>
+      </div>
+    </div>
+
     <SelectionArea ref="selectionAreaRef" :options="selectionOptions" @move="updateSelectedIds" @start="unselectAll" />
 
     <div class="min-h-0 flex-1 overflow-auto px-4 pb-4 lg:px-6">
@@ -265,10 +365,13 @@ function useDropdown() {
         <n-spin size="medium" />
       </div>
 
-      <div v-else-if="store.downloadedComics.length === 0" class="flex min-h-[42vh] items-center justify-center">
-        <n-empty description="本地还没有已下载的漫画">
+      <div v-else-if="filteredComics.length === 0" class="flex min-h-[42vh] items-center justify-center">
+        <n-empty :description="query === '' ? '本地还没有已下载的漫画' : '没有匹配的漫画'">
           <template #extra>
-            <n-button size="small" type="primary" secondary @click="store.currentTabName = 'search'">
+            <n-button v-if="query !== ''" size="small" type="primary" secondary @click="query = ''">
+              清除搜索
+            </n-button>
+            <n-button v-else size="small" type="primary" secondary @click="store.currentTabName = 'search'">
               去搜索漫画
             </n-button>
           </template>
@@ -285,6 +388,7 @@ function useDropdown() {
           :data-key="comic.id"
           :class="['selectable', selectedIds.has(comic.id) ? 'selected ring-2 ring-[#7dd3fc]' : '']"
           :comic="comic"
+          :continue-item="continueItemFor(comic.id)"
           :checkbox-checked="checkboxChecked"
           :handle-checkbox-click="handleCheckboxClick"
           :handle-context-menu="handleContextMenu" />

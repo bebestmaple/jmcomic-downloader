@@ -3,8 +3,9 @@ import { PartialSelectionOptions, SelectionArea, SelectionEvent } from '@viselec
 import { computed, defineComponent, nextTick, PropType, ref, watch, watchEffect, useTemplateRef } from 'vue'
 import { ChapterInfo, commands, DownloadTaskState } from '../../../bindings.ts'
 import { useStore } from '../../../store.ts'
-import { DropdownOption, NButton, NCheckbox, NDropdown, NRadioButton, NRadioGroup, useMessage } from 'naive-ui'
+import { DropdownOption, NButton, NCheckbox, NDropdown, NIcon, NRadioButton, NRadioGroup, useMessage } from 'naive-ui'
 import { ChapterPaneMode } from '../ChapterPane.vue'
+import { PhBookOpen } from '@phosphor-icons/vue'
 
 type State = DownloadTaskState | 'Idle'
 
@@ -183,6 +184,15 @@ function isChapterSelectable(chapter: ChapterInfo) {
   return !isDownloadingChapter(chapter) && !isDownloadedChapter(chapter)
 }
 
+function openReader(chapter: ChapterInfo) {
+  if (store.pickedComic === undefined) {
+    return
+  }
+  if (!store.openReader(store.pickedComic, chapter.chapterId, 0)) {
+    message.warning('这一话尚未下载完成')
+  }
+}
+
 const ChapterCheckbox = defineComponent({
   name: 'ChapterCheckbox',
   props: {
@@ -193,28 +203,51 @@ const ChapterCheckbox = defineComponent({
   },
   setup(props) {
     return () => (
-      <NCheckbox
+      <div
         data-key={props.chapter.chapterId}
         class={[
-          'chapter-checkbox flex items-center rounded-lg border border-[#edf1f6] bg-[#fbfcfd] px-2 py-2 transition-colors',
+          'chapter-checkbox flex items-center gap-1 rounded-lg border border-[#edf1f6] bg-[#fbfcfd] px-2 py-2 transition-colors',
           {
             selectable: isChapterSelectable(props.chapter),
             selected: selectedIds.value.has(props.chapter.chapterId),
             downloaded: isDownloadedChapter(props.chapter),
             downloading: !isDownloadedChapter(props.chapter) && isDownloadingChapter(props.chapter),
+            disabled: !isChapterSelectable(props.chapter),
           },
-        ]}
-        checked={checkedIds.value.has(props.chapter.chapterId)}
-        onUpdate:checked={(checked: boolean) => {
-          if (checked) {
-            checkedIds.value.add(props.chapter.chapterId)
-          } else {
-            checkedIds.value.delete(props.chapter.chapterId)
-          }
-        }}
-        label={props.chapter.chapterTitle}
-        disabled={!isChapterSelectable(props.chapter)}
-      />
+        ]}>
+        <NCheckbox
+          class="min-w-0 flex-1"
+          checked={checkedIds.value.has(props.chapter.chapterId)}
+          onUpdate:checked={(checked: boolean) => {
+            if (checked) {
+              checkedIds.value.add(props.chapter.chapterId)
+            } else {
+              checkedIds.value.delete(props.chapter.chapterId)
+            }
+          }}
+          label={props.chapter.chapterTitle}
+          disabled={!isChapterSelectable(props.chapter)}
+        />
+        {isDownloadedChapter(props.chapter) && (
+          <NButton
+            size="tiny"
+            quaternary
+            circle
+            aria-label={`阅读 ${props.chapter.chapterTitle}`}
+            onClick={(event: MouseEvent) => {
+              event.stopPropagation()
+              openReader(props.chapter)
+            }}>
+            {{
+              icon: () => (
+                <NIcon size="16">
+                  <PhBookOpen />
+                </NIcon>
+              ),
+            }}
+          </NButton>
+        )}
+      </div>
     )
   },
 })
@@ -289,7 +322,7 @@ const ChapterCheckbox = defineComponent({
   @apply min-w-0 overflow-hidden text-ellipsis whitespace-nowrap text-[12px] text-[#475569];
 }
 
-.chapter-download-pane-selection-container :deep(.chapter-checkbox.n-checkbox-disabled .n-checkbox__label) {
+.chapter-download-pane-selection-container :deep(.chapter-checkbox .n-checkbox-disabled .n-checkbox__label) {
   @apply text-[#94a3b8];
 }
 </style>
