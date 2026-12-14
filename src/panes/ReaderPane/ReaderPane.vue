@@ -2,7 +2,20 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { commands, PageInfo } from '../../bindings.ts'
 import { useStore } from '../../store.ts'
-import { NButton, NCheckbox, NIcon, NSelect, NSlider, NSpin, NSwitch, useMessage } from 'naive-ui'
+import {
+  darkTheme,
+  NButton,
+  NCheckbox,
+  NConfigProvider,
+  NIcon,
+  NInputNumber,
+  NSelect,
+  NSlider,
+  NSpin,
+  NSwitch,
+  useMessage,
+  type GlobalThemeOverrides,
+} from 'naive-ui'
 import { PhArrowLeft, PhArrowsOut, PhCaretLeft, PhCaretRight, PhCheckCircle, PhGearSix, PhMoon, PhSkipBack, PhSkipForward, PhSun, PhX } from '@phosphor-icons/vue'
 import { readerTapAction, type ReaderTapAction } from './readerGestures.ts'
 
@@ -11,6 +24,23 @@ type ReaderDirection = 'ltr' | 'rtl'
 type ReaderFit = 'screen' | 'width' | 'height' | 'original'
 type ReaderBackground = 'black' | 'gray' | 'white'
 type ReaderTheme = 'auto' | 'light' | 'dark'
+
+// 阅读器独立于应用主界面的明暗主题，Naive UI 控件也要跟着切换，否则深色面板里会出现白底输入框。
+const readerThemeOverrides: GlobalThemeOverrides = {
+  common: {
+    primaryColor: '#f97316',
+    primaryColorHover: '#fb923c',
+    primaryColorPressed: '#ea580c',
+    primaryColorSuppl: '#fb923c',
+    borderRadius: '8px',
+    borderRadiusSmall: '6px',
+    fontFamily:
+      '-apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif',
+  },
+  Button: {
+    paddingSmall: '0 9px',
+  },
+}
 
 type ReaderSettings = {
   mode: ReaderMode
@@ -21,6 +51,8 @@ type ReaderSettings = {
   theme: ReaderTheme
   tapZones: boolean
   chapterTapZones: boolean
+  /** Webtoon 当前页之后预取的页数，翻页模式使用固定的小窗口。 */
+  preloadAhead: number
 }
 
 const SETTINGS_KEY = 'jmcomic.reader.settings.v1'
@@ -33,6 +65,7 @@ const DEFAULT_SETTINGS: ReaderSettings = {
   theme: 'auto',
   tapZones: true,
   chapterTapZones: true,
+  preloadAhead: 8,
 }
 
 function loadSettings(): ReaderSettings {
@@ -42,7 +75,11 @@ function loadSettings(): ReaderSettings {
       return { ...DEFAULT_SETTINGS }
     }
     const parsed = JSON.parse(raw) as Partial<ReaderSettings>
-    return { ...DEFAULT_SETTINGS, ...parsed }
+    const preloadAhead =
+      typeof parsed.preloadAhead === 'number' && Number.isFinite(parsed.preloadAhead)
+        ? Math.min(20, Math.max(0, Math.trunc(parsed.preloadAhead)))
+        : DEFAULT_SETTINGS.preloadAhead
+    return { ...DEFAULT_SETTINGS, ...parsed, preloadAhead }
   } catch {
     return { ...DEFAULT_SETTINGS }
   }
@@ -69,7 +106,9 @@ let loadSeq = 0
 let saveTimer: number | undefined
 let scrollFrame: number | undefined
 let programmaticScroll = false
-let preloadImages: HTMLImageElement[] = []
+const preloadImages = new Map<number, HTMLImageElement>()
+let preloadWindowStart = 0
+let preloadWindowEnd = 0
 let touchStartX = 0
 let touchStartY = 0
 let touchActive = false
@@ -195,10 +234,12 @@ watch(
       await nextTick()
       refreshWebtoonPageElements()
       scrollToPage(page.value)
+      preloadAroundPage(true)
     } else {
       await nextTick()
       webtoonPageElements = []
       pagedScrollRef.value?.scrollTo({ top: 0 })
+      preloadAroundPage(true)
     }
   },
 )
@@ -208,6 +249,24 @@ watch(
   () => {
     if (settings.mode === 'paged') {
       setPage(normalizePage(page.value), { scroll: false })
+    }
+  },
+)
+
+watch(
+  () => settings.preloadAhead,
+  (value) => {
+    if (typeof value !== 'number' || !Number.isFinite(value)) {
+      settings.preloadAhead = DEFAULT_SETTINGS.preloadAhead
+      return
+    }
+    const clamped = Math.min(20, Math.max(0, Math.trunc(value)))
+    if (clamped !== value) {
+      settings.preloadAhead = clamped
+      return
+    }
+    if (settings.mode === 'webtoon') {
+      preloadAroundPage(true)
     }
   },
 )
@@ -246,7 +305,7 @@ function setPage(value: number, options: { scroll?: boolean; save?: boolean } = 
   if (options.scroll !== false) {
     scrollToPage(next)
   }
-  preloadAdjacent()
+  preloadAroundPage()
   if (options.save !== false) {
     scheduleSave()
   } else {
@@ -313,19 +372,54 @@ function scrollToPage(target: number) {
   }
 }
 
-function preloadAdjacent() {
-  for (const image of preloadImages) {
+function clearPreloads() {
+  for (const image of preloadImages.values()) {
     image.src = ''
   }
-  preloadImages = []
-  const urls = pages.value
-    .slice(Math.max(0, page.value - 2), Math.min(pages.value.length, page.value + 2))
-    .map((item) => item.url)
-  for (const url of urls) {
-    const image = new Image()
-    image.src = url
-    preloadImages.push(image)
+  preloadImages.clear()
+  preloadWindowStart = 0
+  preloadWindowEnd = 0
+}
+
+function preloadAroundPage(force = false) {
+  if (pages.value.length === 0) {
+    return
   }
+  // 翻页模式只需要左右各两页；Webtoon 向后阅读为主，按用户设置预取更多页。
+  const isWebtoon = settings.mode === 'webtoon'
+  const ahead = isWebtoon ? settings.preloadAhead : 2
+  const behind = isWebtoon ? 0 : 2
+  const start = Math.max(1, page.value - behind)
+  const end = Math.min(pages.value.length, page.value + ahead)
+  if (!force && start === preloadWindowStart && end === preloadWindowEnd) {
+    return
+  }
+
+  // 只保留当前窗口内的预取图；窗口前后移动时立即中止已经跑远的请求。
+  for (const [preloadPage, image] of preloadImages) {
+    if (preloadPage < start || preloadPage > end || preloadPage === page.value) {
+      image.src = ''
+      preloadImages.delete(preloadPage)
+    }
+  }
+  for (let preloadPage = start; preloadPage <= end; preloadPage += 1) {
+    if (preloadPage === page.value || preloadImages.has(preloadPage)) {
+      continue
+    }
+    const target = pages.value[preloadPage - 1]
+    if (target === undefined) {
+      continue
+    }
+    const image = new Image()
+    image.decoding = 'async'
+    // 下一张优先，远处预取降级，避免和当前可见页抢带宽。
+    const priority = preloadPage === page.value + 1 ? 'auto' : 'low'
+    ;(image as HTMLImageElement & { fetchPriority?: string }).fetchPriority = priority
+    image.src = target.url
+    preloadImages.set(preloadPage, image)
+  }
+  preloadWindowStart = start
+  preloadWindowEnd = end
 }
 
 function onWebtoonScroll() {
@@ -360,6 +454,7 @@ function onWebtoonScroll() {
     if (visiblePage !== page.value) {
       page.value = visiblePage
       store.updateReaderPage(visiblePage)
+      preloadAroundPage()
       scheduleSave()
     }
   })
@@ -375,6 +470,7 @@ async function loadChapter(chapterId: number, targetPage?: number) {
   error.value = ''
   progressOverride.value = undefined
   pages.value = []
+  clearPreloads()
   try {
     // 页面清单和阅读进度互不依赖，并发请求减少一次往返等待。
     const [pageList, progress] = await Promise.all([
@@ -398,7 +494,7 @@ async function loadChapter(chapterId: number, targetPage?: number) {
     await nextTick()
     refreshWebtoonPageElements()
     scrollToPage(page.value)
-    preloadAdjacent()
+    preloadAroundPage(true)
     if (progress === null || progress.page === 0) {
       void persistProgress()
     }
@@ -744,15 +840,13 @@ onBeforeUnmount(() => {
   if (scrollFrame !== undefined) {
     window.cancelAnimationFrame(scrollFrame)
   }
-  for (const image of preloadImages) {
-    image.src = ''
-  }
-  preloadImages = []
+  clearPreloads()
   webtoonPageElements = []
 })
 </script>
 
 <template>
+  <n-config-provider :theme="isDark ? darkTheme : null" :theme-overrides="readerThemeOverrides">
   <div
     ref="readerRootRef"
     tabindex="-1"
@@ -999,6 +1093,22 @@ onBeforeUnmount(() => {
             <n-switch v-model:value="settings.doublePage" size="small" :disabled="settings.mode === 'webtoon'" />
           </div>
 
+          <div class="reader-subtle flex items-center justify-between gap-3 rounded-xl px-3 py-2">
+            <div>
+              <div class="reader-text text-[12px]">Webtoon 预加载</div>
+              <div class="reader-muted mt-0.5 text-[10px]">
+                向后预取页数，0 关闭；调大可减少滚动等待，低配设备建议适当调小
+              </div>
+            </div>
+            <n-input-number
+              v-model:value="settings.preloadAhead"
+              size="small"
+              :min="0"
+              :max="20"
+              :step="1"
+              class="w-24 shrink-0" />
+          </div>
+
           <div>
             <div class="reader-muted mb-1 flex items-center justify-between text-[11px]">
               <span>页面缩放{{ settings.mode === 'webtoon' ? '（翻页模式可用）' : '' }}</span>
@@ -1082,6 +1192,7 @@ onBeforeUnmount(() => {
       </section>
     </div>
   </div>
+  </n-config-provider>
 </template>
 
 <style scoped>
