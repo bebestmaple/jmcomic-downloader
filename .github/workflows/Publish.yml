@@ -23,7 +23,8 @@ on:
 
 concurrency:
   group: publish-${{ github.ref }}
-  cancel-in-progress: false
+  # 分支镜像追最新提交，旧构建没有保留价值；标签发布一律等它跑完，避免出现半个 release。
+  cancel-in-progress: ${{ github.ref_type == 'branch' }}
 
 env:
   REGISTRY: ghcr.io
