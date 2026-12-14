@@ -67,3 +67,56 @@ impl AppHandleExt for AppHandle {
         self.export_lock_ref()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::extensions::AppHandleExt;
+    use std::path::Path;
+
+    #[test]
+    fn 识别普通图片扩展名且忽略大小写() {
+        for name in ["a.jpg", "b.JPG", "d.png", "e.webp", "f.gif"] {
+            let _ = name;
+            assert!(Path::new(name).is_img(), "{name} 应被识别为图片");
+        }
+        for name in ["a.txt", "b", "c.jpg.txt", "c.jpeg", ".hidden"] {
+            assert!(!Path::new(name).is_img(), "{name} 不应被识别为图片");
+        }
+    }
+
+    #[test]
+    fn 普通图片排除_gif() {
+        assert!(Path::new("a.jpg").is_common_img());
+        assert!(Path::new("a.PNG").is_common_img());
+        assert!(Path::new("a.webp").is_common_img());
+        assert!(!Path::new("a.gif").is_common_img());
+        assert!(!Path::new("a.bmp").is_common_img());
+    }
+
+    #[test]
+    fn eyre_report_转为多行文本() {
+        let report = eyre::eyre!("外层").wrap_err("内层");
+        let message = report.to_message();
+        assert!(message.contains("内层"));
+        assert!(message.contains("外层"));
+    }
+
+    #[test]
+    fn 扩展_trait_返回同一份配置() {
+        let app = crate::test_support::TestApp::new();
+        assert!(std::ptr::eq(app.app.get_config(), app.app.config_ref()));
+        assert!(std::ptr::eq(
+            app.app.get_jm_client(),
+            app.app.jm_client_ref()
+        ));
+        assert!(std::ptr::eq(
+            app.app.get_download_manager(),
+            app.app.download_manager_ref()
+        ));
+        assert!(std::ptr::eq(
+            app.app.get_export_lock(),
+            app.app.export_lock_ref()
+        ));
+    }
+}

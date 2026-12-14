@@ -393,6 +393,17 @@ impl Database {
         Ok(rows.collect::<Result<Vec<_>, _>>()?)
     }
 
+    /// 测试用：列出会话表里保存的 Token 哈希，验证明文不会被落库。
+    #[cfg(test)]
+    pub fn list_session_tokens_for_test(&self) -> eyre::Result<Vec<String>> {
+        let conn = self.lock()?;
+        let mut stmt = conn.prepare("SELECT token_hash FROM sessions")?;
+        let rows = stmt
+            .query_map([], |row| row.get::<_, String>(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
     pub fn prune_sessions(&self) -> eyre::Result<u64> {
         let conn = self.lock()?;
         let deleted = conn.execute(

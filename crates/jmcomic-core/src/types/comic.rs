@@ -423,3 +423,398 @@ impl Comic {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        config::DirNameNormalization,
+        responses::{GetComicRespData, RelatedListRespData, SeriesRespData},
+        test_support::{comic_json, TestApp},
+    };
+
+    fn resp_data(series: Vec<SeriesRespData>) -> GetComicRespData {
+        GetComicRespData {
+            id: 42,
+            name: "测试漫画".to_string(),
+            addtime: "2024-01-01".to_string(),
+            description: "简介".to_string(),
+            total_views: "10".to_string(),
+            likes: "3".to_string(),
+            series,
+            series_id: "100".to_string(),
+            comment_total: "0".to_string(),
+            author: vec!["作者".to_string()],
+            tags: vec!["标签".to_string()],
+            works: vec![],
+            actors: vec![],
+            related_list: vec![RelatedListRespData {
+                id: "1".to_string(),
+                author: "a".to_string(),
+                name: "n".to_string(),
+                image: "i".to_string(),
+            }],
+            liked: true,
+            is_favorite: true,
+            is_aids: false,
+        }
+    }
+
+    #[test]
+    fn 从响应构造漫画并保留章节顺序() {
+        let app = TestApp::new();
+        let comic = Comic::from_comic_resp_data(
+            &app.app,
+            resp_data(vec![
+                SeriesRespData {
+                    id: "11".to_string(),
+                    name: String::new(),
+                    sort: "1".to_string(),
+                },
+                SeriesRespData {
+                    id: "12".to_string(),
+                    name: "番外".to_string(),
+                    sort: "2".to_string(),
+                },
+                // 非法 id 被过滤掉
+                SeriesRespData {
+                    id: "abc".to_string(),
+                    name: "坏章节".to_string(),
+                    sort: "3".to_string(),
+                },
+            ]),
+        )
+        .unwrap();
+
+        assert_eq!(comic.id, 42);
+        assert_eq!(comic.chapter_infos.len(), 2);
+        assert_eq!(comic.chapter_infos[0].chapter_id, 11);
+        assert_eq!(comic.chapter_infos[0].chapter_title, "第1话");
+        assert_eq!(comic.chapter_infos[1].chapter_title, "第2话 番外");
+        assert_eq!(comic.chapter_infos[1].order, 2);
+        assert_eq!(comic.is_downloaded, None);
+        assert_eq!(comic.related_list.len(), 1);
+    }
+
+    #[test]
+    fn 没有章节时补一个默认章节() {
+        let app = TestApp::new();
+        let comic = Comic::from_comic_resp_data(&app.app, resp_data(vec![])).unwrap();
+        assert_eq!(comic.chapter_infos.len(), 1);
+        assert_eq!(comic.chapter_infos[0].chapter_id, 42);
+        assert_eq!(comic.chapter_infos[0].chapter_title, "第1话");
+    }
+
+    #[test]
+    fn 已存在的漫画会补齐旧版章节元数据() {
+        let app = TestApp::new();
+        let comic_dir = app.download_dir().join("测试漫画");
+        let chapter_dir = comic_dir.join("第1话");
+        std::fs::create_dir_all(&chapter_dir).unwrap();
+        std::fs::write(
+            comic_dir.join("元数据.json"),
+            comic_json(42, "测试漫画", &[11, 12]),
+        )
+        .unwrap();
+
+        let comic = Comic::from_comic_resp_data(&app.app, resp_data(vec![])).unwrap();
+        assert_eq!(comic.is_downloaded, Some(true));
+        assert_eq!(
+            comic.comic_download_dir.as_deref(),
+            Some(comic_dir.as_path())
+        );
+        // 旧版本目录没有章节元数据，会被补出来
+        assert!(chapter_dir.join("章节元数据.json").exists());
+        assert_eq!(
+            comic.chapter_infos[0].chapter_download_dir.as_deref(),
+            Some(chapter_dir.as_path())
+        );
+    }
+
+    #[test]
+    fn update_fields_命中下载目录时写入章节状态() {
+        let app = TestApp::new();
+        let comic_dir = app.download_dir().join("漫画");
+        let chapter_dir = comic_dir.join("第1话");
+        std::fs::create_dir_all(&chapter_dir).unwrap();
+        std::fs::write(
+            chapter_dir.join("章节元数据.json"),
+            r#"{"chapterId":11,"chapterTitle":"第1话","order":1,"isPdfExported":true}"#,
+        )
+        .unwrap();
+
+        let mut comic = Comic {
+            id: 1,
+            name: "漫画".to_string(),
+            chapter_infos: vec![ChapterInfo {
+                chapter_id: 11,
+                chapter_title: "第1话".to_string(),
+                order: 1,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let map = HashMap::from([(1_i64, comic_dir.clone())]);
+        comic.update_fields(&map, 0).unwrap();
+
+        assert_eq!(comic.is_downloaded, Some(true));
+        assert_eq!(comic.comic_download_dir, Some(comic_dir));
+        assert_eq!(comic.chapter_infos[0].is_downloaded, Some(true));
+        assert!(comic.chapter_infos[0].is_pdf_exported);
+        assert_eq!(
+            comic.chapter_infos[0].chapter_download_dir,
+            Some(chapter_dir)
+        );
+    }
+
+    #[test]
+    fn update_fields_未命中时保持原样() {
+        let mut comic = Comic::default();
+        comic.update_fields(&HashMap::new(), 0).unwrap();
+        assert!(comic.comic_download_dir.is_none());
+        assert!(comic.is_downloaded.is_none());
+    }
+
+    #[test]
+    fn 从元数据文件恢复漫画() {
+        let app = TestApp::new();
+        let comic_dir = app.download_dir().join("漫画");
+        let chapter_dir = comic_dir.join("第1话");
+        std::fs::create_dir_all(&chapter_dir).unwrap();
+        let metadata_path = comic_dir.join("元数据.json");
+        std::fs::write(&metadata_path, comic_json(7, "漫画", &[21])).unwrap();
+        std::fs::write(
+            chapter_dir.join("章节元数据.json"),
+            r#"{"chapterId":21,"chapterTitle":"第1话","order":1,"isCbzExported":true}"#,
+        )
+        .unwrap();
+
+        let comic = Comic::from_metadata(&metadata_path, 0).unwrap();
+        assert_eq!(comic.id, 7);
+        assert_eq!(
+            comic.comic_download_dir.as_deref(),
+            Some(comic_dir.as_path())
+        );
+        assert_eq!(comic.is_downloaded, Some(true));
+        assert_eq!(
+            comic.chapter_infos[0].chapter_download_dir,
+            Some(chapter_dir)
+        );
+        assert!(comic.chapter_infos[0].is_cbz_exported);
+    }
+
+    #[test]
+    fn 元数据文件损坏时报错() {
+        let app = TestApp::new();
+        let path = app.write("漫画/元数据.json", "{not json");
+        let err = Comic::from_metadata(&path, 0).unwrap_err();
+        assert!(format!("{err:?}").contains("反序列化"));
+    }
+
+    #[test]
+    fn 元数据文件不存在时报错() {
+        let app = TestApp::new();
+        let path = app.download_dir().join("不存在/元数据.json");
+        assert!(Comic::from_metadata(&path, 0).is_err());
+    }
+
+    #[test]
+    fn 获取下载目录名() {
+        let mut comic = Comic::default();
+        assert!(comic.get_comic_download_dir_name().is_err());
+        comic.comic_download_dir = Some(PathBuf::from("/data/downloads/漫画名"));
+        assert_eq!(comic.get_comic_download_dir_name().unwrap(), "漫画名");
+    }
+
+    #[test]
+    fn 计算导出目录() {
+        let app = TestApp::new();
+        let mut comic = Comic::default();
+        assert!(comic.get_comic_export_dir(&app.app).is_err());
+
+        let comic_dir = app.download_dir().join("分类/漫画");
+        comic.comic_download_dir = Some(comic_dir);
+        assert_eq!(
+            comic.get_comic_export_dir(&app.app).unwrap(),
+            app.export_dir().join("分类/漫画")
+        );
+    }
+
+    #[test]
+    fn 漫画目录不在下载目录下时报错() {
+        let app = TestApp::new();
+        let comic = Comic {
+            comic_download_dir: Some(PathBuf::from("/elsewhere/漫画")),
+            ..Default::default()
+        };
+        assert!(comic.get_comic_export_dir(&app.app).is_err());
+    }
+
+    #[test]
+    fn has_download_dir_fields_需要漫画和全部章节都就绪() {
+        let mut comic = Comic {
+            chapter_infos: vec![ChapterInfo::default()],
+            ..Default::default()
+        };
+        assert!(!comic.has_download_dir_fields());
+        comic.comic_download_dir = Some(PathBuf::from("/d/漫画"));
+        assert!(!comic.has_download_dir_fields());
+        comic.chapter_infos[0].chapter_download_dir = Some(PathBuf::from("/d/漫画/第1话"));
+        assert!(comic.has_download_dir_fields());
+    }
+
+    #[test]
+    fn 按格式补全下载目录字段() {
+        let app = TestApp::new();
+        let mut comic = Comic {
+            id: 3,
+            name: "漫画".to_string(),
+            author: vec!["作者".to_string()],
+            chapter_infos: vec![
+                ChapterInfo {
+                    chapter_id: 31,
+                    chapter_title: "第1话".to_string(),
+                    order: 1,
+                    ..Default::default()
+                },
+                ChapterInfo {
+                    chapter_id: 32,
+                    chapter_title: "第2话".to_string(),
+                    order: 2,
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+
+        comic.ensure_download_dir_fields(&app.app).unwrap();
+        assert!(comic.has_download_dir_fields());
+        assert_eq!(
+            comic.comic_download_dir,
+            Some(app.download_dir().join("漫画"))
+        );
+        assert_eq!(
+            comic.chapter_infos[0].chapter_download_dir,
+            Some(app.download_dir().join("漫画/第1话"))
+        );
+
+        // 已经就绪时不会重复计算
+        let before = comic.chapter_infos[0].chapter_download_dir.clone();
+        comic.ensure_download_dir_fields(&app.app).unwrap();
+        assert_eq!(comic.chapter_infos[0].chapter_download_dir, before);
+    }
+
+    #[test]
+    fn 没有章节时无法补全目录() {
+        let app = TestApp::new();
+        let mut comic = Comic::default();
+        assert!(comic.update_download_dir_fields_by_fmt(&app.app).is_err());
+    }
+
+    #[test]
+    fn 保存元数据时去掉运行时字段并创建目录() {
+        let app = TestApp::new();
+        let comic_dir = app.download_dir().join("新漫画");
+        let mut comic = Comic {
+            id: 1,
+            name: "新漫画".to_string(),
+            comic_download_dir: Some(comic_dir.clone()),
+            is_downloaded: Some(true),
+            chapter_infos: vec![ChapterInfo {
+                chapter_id: 1,
+                chapter_title: "第1话".to_string(),
+                order: 1,
+                is_downloaded: Some(true),
+                chapter_download_dir: Some(comic_dir.join("第1话")),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+
+        comic.save_comic_metadata().unwrap();
+        let raw = std::fs::read_to_string(comic_dir.join("元数据.json")).unwrap();
+        assert!(raw.contains("\"id\": 1"));
+        assert!(!raw.contains("isDownloaded"));
+        assert!(!raw.contains("comicDownloadDir"));
+
+        comic.comic_download_dir = None;
+        assert!(comic.save_comic_metadata().is_err());
+    }
+
+    #[test]
+    fn 仅在元数据缺失或为空时保存() {
+        let app = TestApp::new();
+        let comic_dir = app.download_dir().join("漫画");
+        std::fs::create_dir_all(&comic_dir).unwrap();
+        let mut comic = Comic {
+            id: 2,
+            name: "漫画".to_string(),
+            comic_download_dir: Some(comic_dir.clone()),
+            ..Default::default()
+        };
+
+        // 文件不存在：会写入
+        comic.ensure_comic_metadata().unwrap();
+        assert!(comic_dir.join("元数据.json").exists());
+
+        // 已有内容：不覆盖
+        std::fs::write(comic_dir.join("元数据.json"), "{\"id\":999}").unwrap();
+        comic.ensure_comic_metadata().unwrap();
+        assert_eq!(
+            std::fs::read_to_string(comic_dir.join("元数据.json")).unwrap(),
+            "{\"id\":999}"
+        );
+
+        // 空文件：重新写入
+        std::fs::write(comic_dir.join("元数据.json"), "").unwrap();
+        comic.ensure_comic_metadata().unwrap();
+        assert!(std::fs::read_to_string(comic_dir.join("元数据.json"))
+            .unwrap()
+            .contains("\"id\": 2"));
+
+        comic.comic_download_dir = None;
+        assert!(comic.ensure_comic_metadata().is_err());
+    }
+
+    #[test]
+    fn 封面路径固定在漫画目录() {
+        let mut comic = Comic::default();
+        assert!(comic.get_cover_path().is_err());
+        comic.comic_download_dir = Some(PathBuf::from("/d/漫画"));
+        assert_eq!(
+            comic.get_cover_path().unwrap(),
+            PathBuf::from("/d/漫画/cover.jpg")
+        );
+    }
+
+    #[test]
+    fn 自定义目录格式影响章节路径() {
+        let app = TestApp::new();
+        {
+            let mut config = app.app.config_ref().write();
+            config.dir_fmt = "{author}/{comic_title}/{order}".to_string();
+            config.dir_name_normalization = DirNameNormalization::Disabled;
+        }
+        let mut comic = Comic {
+            id: 4,
+            name: "漫画".to_string(),
+            author: vec!["作者".to_string()],
+            chapter_infos: vec![ChapterInfo {
+                chapter_id: 41,
+                chapter_title: "第1话".to_string(),
+                order: 1,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        comic.ensure_download_dir_fields(&app.app).unwrap();
+        assert_eq!(
+            comic.comic_download_dir,
+            Some(app.download_dir().join("作者/漫画"))
+        );
+        assert_eq!(
+            comic.chapter_infos[0].chapter_download_dir,
+            Some(app.download_dir().join("作者/漫画/1"))
+        );
+    }
+}

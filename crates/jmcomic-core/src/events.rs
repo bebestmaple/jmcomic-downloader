@@ -225,3 +225,65 @@ pub struct LogEvent {
 impl Event for LogEvent {
     const NAME: &'static str = "log-event";
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::TestApp;
+
+    #[test]
+    fn 订阅者可以收到事件与负载() {
+        let app = TestApp::new();
+        let mut receiver = app.app.events().subscribe();
+        let sent = DownloadEvent::Speed {
+            speed: "1.2MB/s".to_string(),
+        }
+        .emit(&app.app)
+        .unwrap();
+        assert_eq!(sent, 1);
+
+        let event = receiver.try_recv().unwrap();
+        assert_eq!(event.event, "download-event");
+        assert_eq!(event.data["event"], "Speed");
+        assert_eq!(event.data["data"]["speed"], "1.2MB/s");
+    }
+
+    #[test]
+    fn 没有订阅者时发送返回错误() {
+        let app = TestApp::new();
+        let result = LogEvent {
+            json_raw: "{}".to_string(),
+        }
+        .emit(&app.app);
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn 事件枚举按标签序列化() {
+        let value = serde_json::to_value(DownloadEvent::TaskDelete { chapter_id: 3 }).unwrap();
+        assert_eq!(value["event"], "TaskDelete");
+        assert_eq!(value["data"]["chapterId"], 3);
+    }
+
+    #[test]
+    fn 事件负载不可序列化时报错() {
+        struct Bad;
+        impl Serialize for Bad {
+            fn serialize<S: serde::Serializer>(&self, _serializer: S) -> Result<S::Ok, S::Error> {
+                Err(serde::ser::Error::custom("故意失败"))
+            }
+        }
+        let bus = EventBus::default();
+        assert!(bus.emit("bad-event", &Bad).is_err());
+    }
+
+    #[test]
+    fn 事件总线可以广播给多个订阅者() {
+        let bus = EventBus::default();
+        let mut first = bus.subscribe();
+        let mut second = bus.subscribe();
+        bus.emit("x", &1_u8).unwrap();
+        assert_eq!(first.try_recv().unwrap().event, "x");
+        assert_eq!(second.try_recv().unwrap().event, "x");
+    }
+}

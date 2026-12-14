@@ -99,3 +99,85 @@ impl ComicInFavorite {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        responses::{CategoryRespData, CategorySubRespData, FavoriteFolderRespData},
+        test_support::TestApp,
+    };
+
+    fn favorite_resp(id: &str, total: &str) -> GetFavoriteRespData {
+        GetFavoriteRespData {
+            list: vec![ComicInFavoriteRespData {
+                id: id.to_string(),
+                author: "作者".to_string(),
+                description: Some("简介".to_string()),
+                name: "漫画".to_string(),
+                latest_ep: Some("第2话".to_string()),
+                latest_ep_aid: Some("22".to_string()),
+                image: "cover.jpg".to_string(),
+                category: CategoryRespData {
+                    id: Some("1".to_string()),
+                    title: Some("分类".to_string()),
+                },
+                category_sub: CategorySubRespData {
+                    id: Some("2".to_string()),
+                    title: Some("子分类".to_string()),
+                },
+            }],
+            folder_list: vec![FavoriteFolderRespData {
+                fid: "f1".to_string(),
+                uid: "u1".to_string(),
+                name: "默认".to_string(),
+            }],
+            total: total.to_string(),
+            count: 1,
+        }
+    }
+
+    #[test]
+    fn 收藏结果解析并标记已下载() {
+        let app = TestApp::new();
+        let comic_dir = app.download_dir().join("漫画");
+        std::fs::create_dir_all(&comic_dir).unwrap();
+        std::fs::write(
+            comic_dir.join("元数据.json"),
+            crate::test_support::comic_json(88, "漫画", &[1]),
+        )
+        .unwrap();
+
+        let result = GetFavoriteResult::from_resp_data(&app.app, favorite_resp("88", "1")).unwrap();
+        assert_eq!(result.total, 1);
+        assert_eq!(result.count, 1);
+        assert_eq!(result.folder_list.len(), 1);
+        assert!(result.list[0].is_downloaded);
+        assert_eq!(result.list[0].comic_download_dir, comic_dir);
+        assert_eq!(result.list[0].latest_ep.as_deref(), Some("第2话"));
+    }
+
+    #[test]
+    fn 未下载的收藏保持空目录() {
+        let app = TestApp::new();
+        let result = GetFavoriteResult::from_resp_data(&app.app, favorite_resp("99", "1")).unwrap();
+        assert!(!result.list[0].is_downloaded);
+        assert!(result.list[0].comic_download_dir.as_os_str().is_empty());
+    }
+
+    #[test]
+    fn id_非法时报错() {
+        let app = TestApp::new();
+        let err =
+            GetFavoriteResult::from_resp_data(&app.app, favorite_resp("bad", "1")).unwrap_err();
+        assert!(err.to_string().contains("解析为i64失败"));
+    }
+
+    #[test]
+    fn total_非法时报错() {
+        let app = TestApp::new();
+        let err =
+            GetFavoriteResult::from_resp_data(&app.app, favorite_resp("1", "bad")).unwrap_err();
+        assert!(err.to_string().contains("total"));
+    }
+}

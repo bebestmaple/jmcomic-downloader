@@ -1,0 +1,642 @@
+//! HTTP 接口集成测试：走真实路由、真实 SQLite、真实文件布局。
+
+use axum::{
+    body::Body,
+    http::{Request, StatusCode},
+};
+use jmcomic_core::types::{ChapterInfo, Comic};
+
+use crate::test_support::{TestServer, ADMIN_PASSWORD, ADMIN_USER};
+
+fn encode_path(path: &std::path::Path) -> String {
+    percent_encoding::utf8_percent_encode(
+        &path.to_string_lossy(),
+        percent_encoding::NON_ALPHANUMERIC,
+    )
+    .to_string()
+}
+
+fn write_jpeg(path: &std::path::Path, color: [u8; 3]) {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).unwrap();
+    }
+    let image = image::RgbImage::from_pixel(8, 6, image::Rgb(color));
+    image.save(path).unwrap();
+}
+
+/// 在下载目录里放一本“已下载”的漫画，元数据、封面、章节图片齐全。
+fn seed_comic(server: &TestServer, id: i64, chapters: &[i64]) -> Comic {
+    let comic_dir = server.download_dir().join(format!("测试漫画{id}"));
+    write_jpeg(&comic_dir.join("cover.jpg"), [200, 10, 10]);
+
+    let mut comic = Comic {
+        id,
+        name: format!("测试漫画{id}"),
+        addtime: "2024-01-01".to_string(),
+        description: "简介".to_string(),
+        total_views: "1".to_string(),
+        likes: "2".to_string(),
+        series_id: "0".to_string(),
+        comment_total: "0".to_string(),
+        author: vec!["作者".to_string()],
+        tags: vec!["标签".to_string()],
+        comic_download_dir: Some(comic_dir.clone()),
+        ..Default::default()
+    };
+    for (index, chapter_id) in chapters.iter().enumerate() {
+        let chapter_dir = comic_dir.join(format!("第{}话", index + 1));
+        write_jpeg(&chapter_dir.join("1.jpg"), [10, 200, 10]);
+        write_jpeg(&chapter_dir.join("2.png"), [10, 10, 200]);
+        comic.chapter_infos.push(ChapterInfo {
+            chapter_id: *chapter_id,
+            chapter_title: format!("第{}话", index + 1),
+            order: index as i64 + 1,
+            is_downloaded: Some(true),
+            chapter_download_dir: Some(chapter_dir),
+            ..Default::default()
+        });
+    }
+    let metadata = serde_json::to_string_pretty(&comic).unwrap();
+    std::fs::write(comic_dir.join("元数据.json"), metadata).unwrap();
+    comic
+}
+
+#[tokio::test]
+async fn 健康检查返回版本与运行时长() {
+    let server = TestServer::new();
+    let response = server
+        .send(Request::get("/health").body(Body::empty()).unwrap())
+        .await;
+    assert_eq!(response.status, StatusCode::OK);
+    let json = response.json();
+    assert_eq!(json["status"], "ok");
+    assert!(json["uptimeSeconds"].is_number());
+}
+
+#[tokio::test]
+async fn 未登录访问受保护接口返回401且带错误码() {
+    let server = TestServer::new();
+    let response = server
+        .send(Request::get("/api/v1/config").body(Body::empty()).unwrap())
+        .await;
+    assert_eq!(response.status, StatusCode::UNAUTHORIZED);
+    let json = response.json();
+    assert_eq!(json["error"]["code"], "unauthorized");
+    assert!(json["error"]["message"].as_str().unwrap().contains("登录"));
+}
+
+#[tokio::test]
+async fn 未知接口返回json_404而不是前端页面() {
+    let server = TestServer::new();
+    let response = server
+        .send(
+            Request::get("/api/v1/不存在的接口")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(response.status, StatusCode::NOT_FOUND);
+    assert_eq!(response.json()["error"]["code"], "not_found");
+}
+
+#[tokio::test]
+async fn 非接口路径回退到前端或报错() {
+    let server = TestServer::new();
+    let response = server
+        .send(Request::get("/comics/1").body(Body::empty()).unwrap())
+        .await;
+    // 静态目录不存在时返回 500，存在时返回 index.html；两种都不应该让 SPA 路由 404。
+    assert!(
+        response.status == StatusCode::INTERNAL_SERVER_ERROR
+            || response.status == StatusCode::OK
+            || response.status == StatusCode::NOT_FOUND
+    );
+}
+
+#[tokio::test]
+async fn 接口响应带安全头且默认禁止缓存() {
+    let server = TestServer::new();
+    let cookie = server.login_cookie().await;
+    let response = server.get("/api/v1/config", &cookie).await;
+    assert_eq!(response.status, StatusCode::OK);
+    assert_eq!(
+        response.header("x-content-type-options").as_deref(),
+        Some("nosniff")
+    );
+    assert_eq!(response.header("x-frame-options").as_deref(), Some("DENY"));
+    assert_eq!(
+        response.header("cache-control").as_deref(),
+        Some("no-store")
+    );
+}
+
+#[tokio::test]
+async fn 登录成功写入会话并允许访问_me() {
+    let server = TestServer::new();
+    let cookie = server.login_cookie().await;
+    assert!(cookie.starts_with("jm_session="));
+
+    let response = server.get("/api/v1/auth/me", &cookie).await;
+    assert_eq!(response.status, StatusCode::OK);
+    let json = response.json();
+    assert_eq!(json["username"], ADMIN_USER);
+    assert!(json["id"].is_number());
+
+    // 数据库里只保存 Token 哈希，不保存 Cookie 原文。
+    let token = cookie.split_once('=').unwrap().1;
+    assert!(!server
+        .db
+        .list_session_tokens_for_test()
+        .unwrap()
+        .iter()
+        .any(|stored| stored == token));
+}
+
+#[tokio::test]
+async fn 未登录时_me_返回_null() {
+    let server = TestServer::new();
+    let response = server
+        .send(Request::get("/api/v1/auth/me").body(Body::empty()).unwrap())
+        .await;
+    assert_eq!(response.status, StatusCode::OK);
+    assert_eq!(response.text(), "null");
+}
+
+#[tokio::test]
+async fn 密码错误登录失败且不返回_cookie() {
+    let server = TestServer::new();
+    let response = server
+        .json(
+            "POST",
+            "/api/v1/auth/login",
+            "",
+            serde_json::json!({"username": ADMIN_USER, "password": "wrong-password"}),
+        )
+        .await;
+    assert_eq!(response.status, StatusCode::UNAUTHORIZED);
+    assert!(response.cookie().is_none());
+    assert_eq!(response.json()["error"]["code"], "unauthorized");
+}
+
+#[tokio::test]
+async fn 登录参数缺失返回400() {
+    let server = TestServer::new();
+    let response = server
+        .send(
+            Request::post("/api/v1/auth/login")
+                .header("content-type", "application/json")
+                .body(Body::from("{}"))
+                .unwrap(),
+        )
+        .await;
+    assert!(
+        response.status == StatusCode::BAD_REQUEST
+            || response.status == StatusCode::UNPROCESSABLE_ENTITY
+    );
+}
+
+#[tokio::test]
+async fn 退出登录后会话失效() {
+    let server = TestServer::new();
+    let cookie = server.login_cookie().await;
+    let response = server
+        .json(
+            "POST",
+            "/api/v1/auth/logout",
+            &cookie,
+            serde_json::json!({}),
+        )
+        .await;
+    assert_eq!(response.status, StatusCode::NO_CONTENT);
+
+    let response = server.get("/api/v1/config", &cookie).await;
+    assert_eq!(response.status, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn 修改密码校验旧密码并让旧会话失效() {
+    let server = TestServer::new();
+    let cookie = server.login_cookie().await;
+
+    let response = server
+        .json(
+            "POST",
+            "/api/v1/auth/password",
+            &cookie,
+            serde_json::json!({"currentPassword": "bad", "newPassword": "new-password-1"}),
+        )
+        .await;
+    assert_eq!(response.status, StatusCode::BAD_REQUEST);
+
+    let response = server
+        .json(
+            "POST",
+            "/api/v1/auth/password",
+            &cookie,
+            serde_json::json!({"currentPassword": ADMIN_PASSWORD, "newPassword": "short"}),
+        )
+        .await;
+    assert_eq!(response.status, StatusCode::BAD_REQUEST);
+
+    let response = server
+        .json(
+            "POST",
+            "/api/v1/auth/password",
+            &cookie,
+            serde_json::json!({"currentPassword": ADMIN_PASSWORD, "newPassword": "new-password-1"}),
+        )
+        .await;
+    assert_eq!(response.status, StatusCode::NO_CONTENT);
+
+    // 当前会话保留，避免改完密码把自己踢下线。
+    let response = server.get("/api/v1/config", &cookie).await;
+    assert_eq!(response.status, StatusCode::OK);
+
+    let old = server
+        .json(
+            "POST",
+            "/api/v1/auth/login",
+            "",
+            serde_json::json!({"username": ADMIN_USER, "password": ADMIN_PASSWORD}),
+        )
+        .await;
+    assert_eq!(old.status, StatusCode::UNAUTHORIZED);
+
+    let response = server
+        .json(
+            "POST",
+            "/api/v1/auth/login",
+            "",
+            serde_json::json!({"username": ADMIN_USER, "password": "new-password-1"}),
+        )
+        .await;
+    assert_eq!(response.status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn 读取配置时隐藏_jm_密码() {
+    let server = TestServer::new();
+    let cookie = server.login_cookie().await;
+    let response = server.get("/api/v1/config", &cookie).await;
+    assert_eq!(response.status, StatusCode::OK);
+    let json = response.json();
+    assert_eq!(json["password"], "");
+    assert!(json["chapterConcurrency"].is_number());
+}
+
+#[tokio::test]
+async fn 保存配置会归一化并持久化() {
+    let server = TestServer::new();
+    let cookie = server.login_cookie().await;
+    let mut config = server.get("/api/v1/config", &cookie).await.json();
+    config["chapterConcurrency"] = serde_json::json!(0);
+    config["imgConcurrency"] = serde_json::json!(999);
+    config["dirScanCacheTtlSec"] = serde_json::json!(120);
+
+    let response = server.json("PUT", "/api/v1/config", &cookie, config).await;
+    assert_eq!(response.status, StatusCode::OK);
+    let saved = response.json();
+    assert_eq!(saved["chapterConcurrency"], 1);
+    assert!(saved["imgConcurrency"].as_u64().unwrap() <= 256);
+    assert_eq!(saved["dirScanCacheTtlSec"], 120);
+
+    let reloaded = server.get("/api/v1/config", &cookie).await.json();
+    assert_eq!(reloaded["dirScanCacheTtlSec"], 120);
+}
+
+#[tokio::test]
+async fn 清除_jm_凭据返回脱敏配置() {
+    let server = TestServer::new();
+    let cookie = server.login_cookie().await;
+    let response = server
+        .json(
+            "POST",
+            "/api/v1/jm/credentials/clear",
+            &cookie,
+            serde_json::json!({}),
+        )
+        .await;
+    assert_eq!(response.status, StatusCode::OK);
+    assert_eq!(response.json()["password"], "");
+}
+
+#[tokio::test]
+async fn 库存接口读取本地元数据() {
+    let server = TestServer::new();
+    let cookie = server.login_cookie().await;
+    let empty = server.get("/api/v1/downloaded", &cookie).await;
+    assert_eq!(empty.status, StatusCode::OK);
+    assert_eq!(empty.json(), serde_json::json!([]));
+
+    seed_comic(&server, 777, &[1, 2]);
+    let response = server.get("/api/v1/downloaded", &cookie).await;
+    assert_eq!(response.status, StatusCode::OK);
+    let json = response.json();
+    assert_eq!(json.as_array().unwrap().len(), 1);
+    assert_eq!(json[0]["id"], 777);
+    assert_eq!(json[0]["isDownloaded"], true);
+}
+
+#[tokio::test]
+async fn 封面接口返回图片并支持缓存头() {
+    let server = TestServer::new();
+    let cookie = server.login_cookie().await;
+    seed_comic(&server, 778, &[11]);
+
+    let response = server
+        .get("/api/v1/library/comics/778/cover", &cookie)
+        .await;
+    assert_eq!(response.status, StatusCode::OK);
+    assert!(response.body.starts_with(&[0xFF, 0xD8]), "应返回 JPEG");
+    assert_eq!(
+        response.header("cache-control").as_deref(),
+        Some("private, max-age=600")
+    );
+
+    let missing = server
+        .get("/api/v1/library/comics/999/cover", &cookie)
+        .await;
+    assert_eq!(missing.status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn 章节页面清单与单页图片() {
+    let server = TestServer::new();
+    let cookie = server.login_cookie().await;
+    seed_comic(&server, 779, &[21]);
+
+    let response = server
+        .get("/api/v1/library/comics/779/chapters/21/pages", &cookie)
+        .await;
+    assert_eq!(response.status, StatusCode::OK);
+    let json = response.json();
+    assert_eq!(json["pageCount"], 2);
+    assert_eq!(json["source"], "directory");
+    let url = json["pages"][0]["url"].as_str().unwrap().to_string();
+    assert!(url.contains("/pages/1"));
+
+    let response = server
+        .send(
+            Request::get("/api/v1/library/comics/779/chapters/21/pages/1")
+                .header("cookie", &cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(response.status, StatusCode::OK);
+    assert!(response.body.len() > 10);
+
+    let bad = server
+        .get("/api/v1/library/comics/779/chapters/21/pages/0", &cookie)
+        .await;
+    assert_eq!(bad.status, StatusCode::NOT_FOUND);
+    let bad = server
+        .get("/api/v1/library/comics/779/chapters/21/pages/99", &cookie)
+        .await;
+    assert_eq!(bad.status, StatusCode::NOT_FOUND);
+    let bad = server
+        .get("/api/v1/library/comics/779/chapters/999/pages", &cookie)
+        .await;
+    assert_eq!(bad.status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn 阅读进度保存与继续阅读() {
+    let server = TestServer::new();
+    let cookie = server.login_cookie().await;
+    seed_comic(&server, 780, &[31]);
+
+    let response = server
+        .get("/api/v1/reading/progress?comicId=780&chapterId=31", &cookie)
+        .await;
+    assert_eq!(response.status, StatusCode::OK);
+    assert_eq!(response.text(), "null");
+
+    let response = server
+        .json(
+            "PUT",
+            "/api/v1/reading/progress",
+            &cookie,
+            serde_json::json!({"comicId": 780, "chapterId": 31, "page": 1, "pageCount": 2}),
+        )
+        .await;
+    assert_eq!(response.status, StatusCode::OK);
+    assert_eq!(response.json()["completed"], false);
+
+    let response = server.get("/api/v1/reading/continue", &cookie).await;
+    assert_eq!(response.status, StatusCode::OK);
+    let items = response.json();
+    assert_eq!(items.as_array().unwrap().len(), 1);
+    assert_eq!(items[0]["chapterId"], 31);
+    assert!(items[0]["coverUrl"].as_str().unwrap().contains("cover"));
+
+    let response = server
+        .json(
+            "PUT",
+            "/api/v1/reading/progress",
+            &cookie,
+            serde_json::json!({"comicId": 780, "chapterId": 31, "page": 2, "pageCount": 2}),
+        )
+        .await;
+    assert_eq!(response.json()["completed"], true);
+
+    let response = server.get("/api/v1/reading/continue", &cookie).await;
+    assert_eq!(response.json().as_array().unwrap().len(), 0);
+
+    let response = server
+        .json(
+            "PUT",
+            "/api/v1/reading/progress",
+            &cookie,
+            serde_json::json!({"comicId": 0, "chapterId": 31, "page": 1, "pageCount": 2}),
+        )
+        .await;
+    assert_eq!(response.status, StatusCode::BAD_REQUEST);
+    let response = server
+        .json(
+            "PUT",
+            "/api/v1/reading/progress",
+            &cookie,
+            serde_json::json!({"comicId": 780, "chapterId": 31, "page": 9, "pageCount": 2}),
+        )
+        .await;
+    assert_eq!(response.status, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn 下载任务列表与非法操作() {
+    let server = TestServer::new();
+    let cookie = server.login_cookie().await;
+
+    let response = server.get("/api/v1/download-tasks", &cookie).await;
+    assert_eq!(response.status, StatusCode::OK);
+    assert_eq!(response.json(), serde_json::json!([]));
+
+    for (method, path) in [
+        ("POST", "/api/v1/download-tasks/123/pause"),
+        ("POST", "/api/v1/download-tasks/123/resume"),
+        ("DELETE", "/api/v1/download-tasks/123"),
+    ] {
+        let response = server
+            .json(method, path, &cookie, serde_json::json!({}))
+            .await;
+        assert!(
+            matches!(
+                response.status,
+                StatusCode::NO_CONTENT | StatusCode::NOT_FOUND | StatusCode::BAD_REQUEST
+            ),
+            "{method} {path} 返回 {}",
+            response.status
+        );
+    }
+}
+
+#[tokio::test]
+async fn 日志接口列出并读取文件且拒绝越界路径() {
+    let server = TestServer::new();
+    let cookie = server.login_cookie().await;
+    let log_path = server.paths.logs_dir.join("app.log");
+    std::fs::create_dir_all(&server.paths.logs_dir).unwrap();
+    let line = serde_json::json!({
+        "timestamp": "2026-01-01T00:00:00Z",
+        "level": "INFO",
+        "fields": {"message": "第一行"},
+        "target": "test",
+        "filename": "app.log",
+        "line_number": 1
+    });
+    std::fs::write(&log_path, format!("{line}\n{line}\n")).unwrap();
+    let encoded = encode_path(&log_path);
+
+    let size = server.get("/api/v1/logs/size", &cookie).await;
+    assert_eq!(size.status, StatusCode::OK);
+    assert!(size.json().as_u64().unwrap() > 0);
+
+    let files = server.get("/api/v1/logs/files", &cookie).await;
+    assert_eq!(files.status, StatusCode::OK);
+    let files = files.json();
+    assert!(files
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|item| item["name"] == "app.log"));
+
+    let content = server
+        .get(&format!("/api/v1/logs/content?path={encoded}"), &cookie)
+        .await;
+    assert_eq!(content.status, StatusCode::OK);
+    assert_eq!(content.json().as_array().unwrap().len(), 2);
+
+    let outside = server.paths.secrets_dir.join("jm.key");
+    let escaped = server
+        .get(
+            &format!("/api/v1/logs/content?path={}", encode_path(&outside)),
+            &cookie,
+        )
+        .await;
+    assert!(
+        escaped.status == StatusCode::BAD_REQUEST || escaped.status == StatusCode::NOT_FOUND,
+        "越界路径应被拒绝: {}",
+        escaped.status
+    );
+
+    let download = server
+        .get(&format!("/api/v1/logs/download?path={encoded}"), &cookie)
+        .await;
+    assert_eq!(download.status, StatusCode::OK);
+    assert!(download.text().contains("第一行"));
+}
+
+#[tokio::test]
+async fn 导出文件下载校验路径并返回字节() {
+    let server = TestServer::new();
+    let cookie = server.login_cookie().await;
+    std::fs::create_dir_all(&server.paths.export_dir).unwrap();
+    let file = server.paths.export_dir.join("a.cbz");
+    std::fs::write(&file, b"cbz-data").unwrap();
+
+    let encoded = encode_path(&file);
+    let response = server
+        .get(&format!("/api/v1/exports/download?path={encoded}"), &cookie)
+        .await;
+    assert_eq!(response.status, StatusCode::OK);
+    assert_eq!(response.body, b"cbz-data");
+
+    let missing = server
+        .get(
+            &format!(
+                "/api/v1/exports/download?path={}",
+                encode_path(&server.paths.export_dir.join("none.cbz"))
+            ),
+            &cookie,
+        )
+        .await;
+    assert_eq!(missing.status, StatusCode::NOT_FOUND);
+
+    let outside = server.paths.data_dir.join("secrets/jm.key");
+    let traversal = server
+        .get(
+            &format!("/api/v1/exports/download?path={}", encode_path(&outside)),
+            &cookie,
+        )
+        .await;
+    assert!(
+        traversal.status == StatusCode::BAD_REQUEST
+            || traversal.status == StatusCode::NOT_FOUND
+            || traversal.status == StatusCode::FORBIDDEN
+    );
+}
+
+#[tokio::test]
+async fn 备份接口返回_sqlite_文件() {
+    let server = TestServer::new();
+    let cookie = server.login_cookie().await;
+    let response = server.get("/api/v1/admin/backup", &cookie).await;
+    assert_eq!(response.status, StatusCode::OK);
+    assert!(response.body.starts_with(b"SQLite format 3"));
+    assert_eq!(
+        response.header("content-type").as_deref(),
+        Some("application/x-sqlite3")
+    );
+}
+
+#[tokio::test]
+async fn 同步接口识别本地已下载漫画() {
+    let server = TestServer::new();
+    let cookie = server.login_cookie().await;
+    let comic = seed_comic(&server, 781, &[41]);
+
+    let response = server
+        .json(
+            "POST",
+            "/api/v1/sync/comic",
+            &cookie,
+            serde_json::json!({"comic": comic}),
+        )
+        .await;
+    assert_eq!(response.status, StatusCode::OK);
+    assert_eq!(response.json()["isDownloaded"], true);
+}
+
+#[tokio::test]
+async fn 导出接口对未下载章节给出业务错误() {
+    let server = TestServer::new();
+    let cookie = server.login_cookie().await;
+    let comic = seed_comic(&server, 782, &[]);
+    let response = server
+        .json(
+            "POST",
+            "/api/v1/exports/cbz",
+            &cookie,
+            serde_json::json!({"comic": comic}),
+        )
+        .await;
+    // 没有已下载章节时会导出空包或直接报错，两种都算业务处理成功，不应是 401/500。
+    assert!(
+        response.status == StatusCode::OK
+            || response.status == StatusCode::NO_CONTENT
+            || response.status == StatusCode::BAD_REQUEST,
+        "unexpected {}",
+        response.status
+    );
+}

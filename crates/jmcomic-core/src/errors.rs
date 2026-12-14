@@ -85,3 +85,32 @@ pub fn install_custom_eyre_handler() -> eyre::Result<()> {
     }))?;
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn command_error_保留标题和完整错误链() {
+        let report = eyre::eyre!("底层失败").wrap_err("中间层");
+        let error = CommandError::from("下载失败", report);
+        assert_eq!(error.err_title, "下载失败");
+        assert!(error.message.contains("中间层"));
+        assert!(error.message.contains("底层失败"));
+    }
+
+    #[test]
+    fn command_error_可以直接从字符串构造() {
+        let error = CommandError::from("标题", eyre::eyre!("纯文本错误"));
+        assert_eq!(error.err_title, "标题");
+        assert!(error.message.contains("纯文本错误"));
+    }
+
+    #[test]
+    fn command_error_可以被序列化() {
+        let error = CommandError::from("标题", eyre::eyre!("错误"));
+        let json = serde_json::to_value(&error).unwrap();
+        assert_eq!(json["err_title"], "标题");
+        assert!(json["message"].as_str().unwrap().contains("错误"));
+    }
+}

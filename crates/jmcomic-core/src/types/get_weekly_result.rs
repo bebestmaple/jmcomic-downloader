@@ -87,3 +87,68 @@ impl ComicInWeekly {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        responses::ComicInWeeklyRespData,
+        test_support::TestApp,
+        types::{Category, CategorySub},
+    };
+
+    fn weekly_resp(id: i64) -> GetWeeklyRespData {
+        GetWeeklyRespData {
+            total: 1,
+            list: vec![ComicInWeeklyRespData {
+                id,
+                author: "作者".to_string(),
+                description: "简介".to_string(),
+                name: "漫画".to_string(),
+                image: "cover.jpg".to_string(),
+                category: Category {
+                    id: Some("1".to_string()),
+                    title: Some("分类".to_string()),
+                },
+                category_sub: CategorySub::default(),
+                liked: true,
+                is_favorite: false,
+                update_at: 123,
+            }],
+        }
+    }
+
+    #[test]
+    fn 每周必看解析并标记已下载() {
+        let app = TestApp::new();
+        let comic_dir = app.download_dir().join("漫画");
+        std::fs::create_dir_all(&comic_dir).unwrap();
+        std::fs::write(
+            comic_dir.join("元数据.json"),
+            crate::test_support::comic_json(66, "漫画", &[1]),
+        )
+        .unwrap();
+
+        let result = GetWeeklyResult::from_resp_data(&app.app, weekly_resp(66)).unwrap();
+        assert_eq!(result.total, 1);
+        assert!(result.list[0].is_downloaded);
+        assert_eq!(result.list[0].comic_download_dir, comic_dir);
+    }
+
+    #[test]
+    fn 未下载的每周必看保持空目录() {
+        let app = TestApp::new();
+        let result = GetWeeklyResult::from_resp_data(&app.app, weekly_resp(67)).unwrap();
+        assert!(!result.list[0].is_downloaded);
+        assert!(result.list[0].comic_download_dir.as_os_str().is_empty());
+    }
+
+    #[test]
+    fn 字符串_id_反序列化为整数() {
+        let resp: GetWeeklyRespData = serde_json::from_str(
+            r#"{"total":1,"list":[{"id":"42","author":"a","description":"d","name":"n","image":"i","category":{},"category_sub":{},"liked":false,"is_favorite":false,"update_at":0}]}"#,
+        )
+        .unwrap();
+        assert_eq!(resp.list[0].id, 42);
+    }
+}

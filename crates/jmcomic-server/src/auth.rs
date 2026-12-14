@@ -91,10 +91,18 @@ impl AuthService {
         if username.trim().is_empty() || password.is_empty() {
             return Err(eyre!("ADMIN_USERNAME 和 ADMIN_PASSWORD 不能为空"));
         }
+        self.create_admin(username.trim(), &password)
+    }
+
+    /// 直接创建管理员账号，供启动引导与测试复用。
+    pub fn create_admin(&self, username: &str, password: &str) -> eyre::Result<()> {
+        if username.trim().is_empty() || password.is_empty() {
+            return Err(eyre!("ADMIN_USERNAME 和 ADMIN_PASSWORD 不能为空"));
+        }
         if password.len() < 8 {
             return Err(eyre!("ADMIN_PASSWORD 至少需要 8 个字符"));
         }
-        let hash = hash_password(&password)?;
+        let hash = hash_password(password)?;
         self.db
             .create_user(username.trim(), &hash)
             .wrap_err("初始化管理员失败")?;

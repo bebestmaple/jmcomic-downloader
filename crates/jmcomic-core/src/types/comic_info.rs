@@ -71,3 +71,59 @@ impl ComicInfo {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_comic() -> Comic {
+        Comic {
+            id: 7,
+            name: "漫画名".to_string(),
+            description: "简介".to_string(),
+            author: vec!["甲".to_string(), "乙".to_string()],
+            tags: vec!["标签1".to_string(), "标签2".to_string()],
+            chapter_infos: vec![
+                ChapterInfo {
+                    chapter_id: 1,
+                    chapter_title: "第1话".to_string(),
+                    order: 1,
+                    ..Default::default()
+                },
+                ChapterInfo {
+                    chapter_id: 2,
+                    chapter_title: "第2话".to_string(),
+                    order: 2,
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn 从漫画与章节生成_comicinfo() {
+        let comic = sample_comic();
+        let info = ComicInfo::from(&comic, &comic.chapter_infos[1]);
+        assert_eq!(info.manga, "Yes");
+        assert_eq!(info.series, "漫画名");
+        assert_eq!(info.publisher, "禁漫天堂");
+        assert_eq!(info.writer, "甲, 乙");
+        assert_eq!(info.tags, "标签1, 标签2");
+        assert_eq!(info.summary, "简介");
+        assert_eq!(info.title, "第2话");
+        assert_eq!(info.number.as_deref(), Some("2"));
+        assert_eq!(info.count, 2);
+    }
+
+    #[test]
+    fn 序列化为_kavita_使用的_xml() {
+        let comic = sample_comic();
+        let info = ComicInfo::from(&comic, &comic.chapter_infos[0]);
+        let xml = yaserde::ser::to_string(&info).unwrap();
+        assert!(xml.contains("<ComicInfo"));
+        assert!(xml.contains("<Series>漫画名</Series>"));
+        assert!(xml.contains("<Number>1</Number>"));
+        assert!(xml.contains("<Count>2</Count>"));
+    }
+}

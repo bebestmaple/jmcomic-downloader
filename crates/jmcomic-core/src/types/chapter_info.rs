@@ -228,3 +228,209 @@ pub struct DirFmtParams {
     pub chapter_title: String,
     pub order: i64,
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::TestApp;
+
+    fn sample_chapter() -> ChapterInfo {
+        ChapterInfo {
+            chapter_id: 11,
+            chapter_title: "第1话".to_string(),
+            order: 1,
+            is_pdf_exported: true,
+            is_cbz_exported: false,
+            is_downloaded: Some(true),
+            chapter_download_dir: None,
+        }
+    }
+
+    #[test]
+    fn 缺少下载目录时取目录名报错() {
+        let chapter = sample_chapter();
+        let err = chapter.get_chapter_download_dir_name().unwrap_err();
+        assert!(err.to_string().contains("chapter_download_dir"));
+    }
+
+    #[test]
+    fn 取目录名成功() {
+        let mut chapter = sample_chapter();
+        chapter.chapter_download_dir = Some(PathBuf::from("/data/downloads/漫画/第1话"));
+        assert_eq!(chapter.get_chapter_download_dir_name().unwrap(), "第1话");
+    }
+
+    #[test]
+    fn 保存章节元数据会忽略运行时字段() {
+        let app = TestApp::new();
+        let chapter_dir = app.download_dir().join("漫画/第1话");
+        let mut chapter = sample_chapter();
+        chapter.chapter_download_dir = Some(chapter_dir.clone());
+
+        chapter.save_chapter_metadata().unwrap();
+
+        let raw = std::fs::read_to_string(chapter_dir.join("章节元数据.json")).unwrap();
+        assert!(raw.contains("\"chapterId\": 11"));
+        assert!(!raw.contains("isDownloaded"));
+        assert!(!raw.contains("chapterDownloadDir"));
+        assert!(!raw.contains("isPdfExported") || raw.contains("\"isPdfExported\": true"));
+    }
+
+    #[test]
+    fn 保存章节元数据缺少目录时失败() {
+        let chapter = sample_chapter();
+        assert!(chapter.save_chapter_metadata().is_err());
+    }
+
+    #[test]
+    fn 章节相对目录需要漫画目录() {
+        let chapter = sample_chapter();
+        let comic = Comic::default();
+        assert!(chapter.get_chapter_relative_dir(&comic).is_err());
+
+        let mut chapter = sample_chapter();
+        chapter.chapter_download_dir = None;
+        let comic = Comic {
+            comic_download_dir: Some(PathBuf::from("/data/downloads/漫画")),
+            ..Default::default()
+        };
+        assert!(chapter.get_chapter_relative_dir(&comic).is_err());
+    }
+
+    #[test]
+    fn 章节相对目录取子路径() {
+        let comic = Comic {
+            comic_download_dir: Some(PathBuf::from("/data/downloads/漫画")),
+            ..Default::default()
+        };
+        let mut chapter = sample_chapter();
+        chapter.chapter_download_dir = Some(PathBuf::from("/data/downloads/漫画/第1话"));
+        assert_eq!(
+            chapter.get_chapter_relative_dir(&comic).unwrap(),
+            PathBuf::from("第1话")
+        );
+    }
+
+    #[test]
+    fn 章节不在漫画目录下时报错() {
+        let comic = Comic {
+            comic_download_dir: Some(PathBuf::from("/data/downloads/漫画A")),
+            ..Default::default()
+        };
+        let mut chapter = sample_chapter();
+        chapter.chapter_download_dir = Some(PathBuf::from("/data/downloads/漫画B/第1话"));
+        assert!(chapter.get_chapter_relative_dir(&comic).is_err());
+    }
+
+    fn fmt_params() -> DirFmtParams {
+        DirFmtParams {
+            comic_id: 5,
+            comic_title: "漫画名".to_string(),
+            author: "作者".to_string(),
+            chapter_id: 9,
+            chapter_title: "第3话".to_string(),
+            order: 3,
+        }
+    }
+
+    #[test]
+    fn 按格式生成章节目录() {
+        let dir = ChapterInfo::format_chapter_download_dir(
+            &fmt_params(),
+            Path::new("/data/downloads"),
+            "{author}/{comic_title}/{chapter_title}",
+            DirNameNormalization::Disabled,
+        )
+        .unwrap();
+        assert_eq!(dir, Path::new("/data/downloads/作者/漫画名/第3话"));
+    }
+
+    #[test]
+    fn 目录名会过滤非法字符并去掉末尾点() {
+        let mut params = fmt_params();
+        params.chapter_title = "第1话: 上/下?".to_string();
+        let dir = ChapterInfo::format_chapter_download_dir(
+            &params,
+            Path::new("/d"),
+            "{comic_title}/{chapter_title}",
+            DirNameNormalization::Disabled,
+        )
+        .unwrap();
+        let name = dir.file_name().unwrap().to_string_lossy().to_string();
+        assert!(!name.contains('/'));
+        assert!(!name.contains(':'));
+        assert!(!name.contains('?'));
+        assert!(!name.ends_with('.'));
+    }
+
+    #[test]
+    fn 目录名支持简繁转换() {
+        let params = fmt_params();
+        let dir = ChapterInfo::format_chapter_download_dir(
+            &params,
+            Path::new("/d"),
+            "{comic_title}/{chapter_title}",
+            DirNameNormalization::Traditional,
+        )
+        .unwrap();
+        assert_eq!(dir, Path::new("/d/漫畫名/第3話"));
+    }
+
+    #[test]
+    fn 少于两级目录时报错() {
+        let err = ChapterInfo::format_chapter_download_dir(
+            &fmt_params(),
+            Path::new("/d"),
+            "{comic_title}",
+            DirNameNormalization::Disabled,
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("至少要有两个层级"));
+
+        // 全是空片段也视为不足两级。
+        assert!(ChapterInfo::format_chapter_download_dir(
+            &fmt_params(),
+            Path::new("/d"),
+            "{comic_title}//",
+            DirNameNormalization::Disabled,
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn 未知占位符报错() {
+        let err = ChapterInfo::format_chapter_download_dir(
+            &fmt_params(),
+            Path::new("/d"),
+            "{comic_title}/{unknown}",
+            DirNameNormalization::Disabled,
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("格式化目录名失败"));
+    }
+
+    #[test]
+    fn 临时下载目录带下载中前缀() {
+        let mut chapter = sample_chapter();
+        chapter.chapter_download_dir = Some(PathBuf::from("/data/downloads/漫画/第1话"));
+        assert_eq!(
+            chapter.get_temp_download_dir().unwrap(),
+            PathBuf::from("/data/downloads/漫画/.下载中-第1话")
+        );
+    }
+
+    #[test]
+    fn 临时下载目录缺少章节目录时报错() {
+        let chapter = sample_chapter();
+        assert!(chapter.get_temp_download_dir().is_err());
+    }
+
+    #[test]
+    fn 反序列化时缺失字段使用默认值() {
+        let chapter: ChapterInfo =
+            serde_json::from_str(r#"{"chapterId":3,"chapterTitle":"第1话","order":1}"#).unwrap();
+        assert_eq!(chapter.chapter_id, 3);
+        assert!(!chapter.is_pdf_exported);
+        assert!(chapter.is_downloaded.is_none());
+    }
+}

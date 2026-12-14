@@ -81,3 +81,120 @@ fn env_path(name: &str) -> Option<PathBuf> {
         .filter(|value| !value.is_empty())
         .map(PathBuf::from)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Mutex;
+
+    // 环境变量是进程级的，串行化相关用例，避免互相覆盖。
+    static ENV_LOCK: Mutex<()> = Mutex::new(());
+
+    struct EnvGuard(Vec<&'static str>);
+
+    impl EnvGuard {
+        fn clear(names: &[&'static str]) -> Self {
+            for name in names {
+                std::env::remove_var(name);
+            }
+            Self(names.to_vec())
+        }
+    }
+
+    impl Drop for EnvGuard {
+        fn drop(&mut self) {
+            for name in &self.0 {
+                std::env::remove_var(name);
+            }
+        }
+    }
+
+    const NAMES: &[&str] = &[
+        "DATA_DIR",
+        "DOWNLOAD_DIR",
+        "EXPORT_DIR",
+        "TEMP_DIR",
+        "LOG_DIR",
+        "DB_PATH",
+        "SECRETS_DIR",
+        "STATIC_DIR",
+    ];
+
+    #[test]
+    fn 默认路径全部挂在数据目录下() {
+        let _lock = ENV_LOCK.lock().unwrap();
+        let _guard = EnvGuard::clear(NAMES);
+        let temp = tempfile::tempdir().unwrap();
+        std::env::set_var("DATA_DIR", temp.path());
+        let paths = AppPaths::from_env().unwrap();
+
+        assert_eq!(paths.data_dir, temp.path());
+        assert_eq!(paths.download_dir, temp.path().join("downloads"));
+        assert_eq!(paths.export_dir, temp.path().join("exports"));
+        assert_eq!(paths.temp_dir, temp.path().join("tmp"));
+        assert_eq!(paths.logs_dir, temp.path().join("logs"));
+        assert_eq!(paths.db_path, temp.path().join("db/jmcomic.db"));
+        assert_eq!(paths.secrets_dir, temp.path().join("secrets"));
+        assert_eq!(paths.static_dir, PathBuf::from("dist"));
+        assert!(paths.download_dir.is_dir());
+        assert!(paths.db_path.parent().unwrap().is_dir());
+    }
+
+    #[test]
+    fn 单项环境变量覆盖默认值且空值被忽略() {
+        let _lock = ENV_LOCK.lock().unwrap();
+        let _guard = EnvGuard::clear(NAMES);
+        let temp = tempfile::tempdir().unwrap();
+        std::env::set_var("DATA_DIR", temp.path());
+        std::env::set_var("DOWNLOAD_DIR", temp.path().join("d"));
+        std::env::set_var("EXPORT_DIR", temp.path().join("e"));
+        std::env::set_var("TEMP_DIR", "");
+        std::env::set_var("LOG_DIR", temp.path().join("l"));
+        std::env::set_var("DB_PATH", temp.path().join("db/custom.sqlite"));
+        std::env::set_var("SECRETS_DIR", temp.path().join("s"));
+        std::env::set_var("STATIC_DIR", temp.path().join("web"));
+
+        let paths = AppPaths::from_env().unwrap();
+        assert_eq!(paths.download_dir, temp.path().join("d"));
+        assert_eq!(paths.export_dir, temp.path().join("e"));
+        assert_eq!(paths.temp_dir, temp.path().join("tmp"));
+        assert_eq!(paths.logs_dir, temp.path().join("l"));
+        assert_eq!(paths.db_path, temp.path().join("db/custom.sqlite"));
+        assert_eq!(paths.secrets_dir, temp.path().join("s"));
+        assert_eq!(paths.static_dir, temp.path().join("web"));
+    }
+
+    #[test]
+    fn 路径无法创建时报错() {
+        let _lock = ENV_LOCK.lock().unwrap();
+        let _guard = EnvGuard::clear(NAMES);
+        let temp = tempfile::tempdir().unwrap();
+        let blocker = temp.path().join("file");
+        std::fs::write(&blocker, b"x").unwrap();
+        std::env::set_var("DATA_DIR", blocker.join("sub"));
+
+        let err = AppPaths::from_env().unwrap_err();
+        assert!(err.to_string().contains("创建目录"));
+    }
+
+    #[test]
+    fn 判断路径归属() {
+        let root = Path::new("/data");
+        let paths = AppPaths {
+            data_dir: root.to_path_buf(),
+            download_dir: root.join("downloads"),
+            export_dir: root.join("exports"),
+            temp_dir: root.join("tmp"),
+            logs_dir: root.join("logs"),
+            db_path: root.join("db/a.db"),
+            secrets_dir: root.join("secrets"),
+            static_dir: root.join("dist"),
+        };
+        assert!(paths.is_in_download_dir(Path::new("/data/downloads/漫画")));
+        assert!(!paths.is_in_download_dir(Path::new("/data/exports/漫画.pdf")));
+        assert!(paths.is_in_export_dir(Path::new("/data/exports/a.pdf")));
+        assert!(!paths.is_in_export_dir(Path::new("/data/downloads/a.jpg")));
+        assert!(paths.is_in_logs_dir(Path::new("/data/logs/a.log")));
+        assert!(!paths.is_in_logs_dir(Path::new("/data/tmp/a.log")));
+    }
+}

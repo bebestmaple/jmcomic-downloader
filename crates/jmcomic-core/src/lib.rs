@@ -19,6 +19,8 @@ pub mod logger;
 pub mod paths;
 pub mod responses;
 pub mod task;
+#[cfg(test)]
+pub mod test_support;
 pub mod types;
 pub mod utils;
 
