@@ -653,7 +653,11 @@ async function loadChapter(chapterId: number, targetPage?: number) {
     if (requestId !== loadSeq) {
       return
     }
-    error.value = reason instanceof Error ? reason.message : '加载章节失败'
+    const text = reason instanceof Error ? reason.message : '加载章节失败'
+    // 章节来源是文件系统，用户可能在外部删掉了章节目录或 CBZ，重试不会自愈，提示回库存刷新。
+    error.value = /不存在|没有可阅读/.test(text)
+      ? `${text}。文件可能已被移动或删除，返回本地库存刷新后再试`
+      : text
   } finally {
     if (requestId === loadSeq) {
       loading.value = false

@@ -1,6 +1,6 @@
 use std::{
     collections::HashMap,
-    io::{Cursor, Read},
+    io::{Cursor, Read, Write},
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicU64, Ordering},
@@ -412,6 +412,8 @@ fn build_continue_items(
 ) -> ApiResult<Vec<ContinueReadingItem>> {
     let id_to_dir_map = utils::create_id_to_dir_map(app).map_err(AppError::internal)?;
     let cache_ttl_sec = app.config_ref().read().dir_scan_cache_ttl_sec;
+    let root = download_root(app);
+    let export_root = export_root(app);
     let mut seen_comics = std::collections::HashSet::new();
     let mut items = Vec::new();
 
@@ -434,7 +436,9 @@ fn build_continue_items(
         else {
             continue;
         };
-        if chapter.chapter_download_dir.is_none() && !chapter.is_cbz_exported {
+        // 元数据里的 `is_cbz_exported` 只是“曾经导出成功”的标记，用户删掉或移动归档后
+        // 仍会为真。这里按真实文件再确认一次，避免继续阅读点进去才 404。
+        if !chapter_is_readable(app, &comic, chapter, &root, &export_root) {
             continue;
         }
         items.push(ContinueReadingItem {
@@ -452,6 +456,25 @@ fn build_continue_items(
         }
     }
     Ok(items)
+}
+
+/// 章节是否真的有可读页面：目录里有图片，或者能找到对应的 CBZ/ZIP。
+///
+/// 只做一次目录项枚举和少量 `canonicalize`，不递归扫描图片，适合在列表接口里逐章判断。
+fn chapter_is_readable(
+    app: &AppHandle,
+    comic: &Comic,
+    chapter: &jmcomic_core::types::ChapterInfo,
+    download_root: &Path,
+    export_root: &Path,
+) -> bool {
+    let has_directory_pages = chapter
+        .chapter_download_dir
+        .as_ref()
+        .and_then(|dir| check_dir_under_root(download_root, dir).ok())
+        .is_some_and(|dir| directory_has_pages(&dir));
+    has_directory_pages
+        || resolve_chapter_archive_path(app, comic, chapter, download_root, export_root).is_some()
 }
 
 fn resolve_cover_sync(app: &AppHandle, comic_id: i64) -> Result<PathBuf, AppError> {
@@ -806,9 +829,14 @@ fn collect_page_files(chapter_dir: &Path) -> eyre::Result<Vec<PageFile>> {
             version: source_version(&metadata),
         });
     }
-    // 下载器按 0001、0002 命名，按文件名排序即可保持阅读顺序。
-    // 预先缓存小写排序键，避免比较器对每个文件名重复分配字符串。
-    files.sort_by_cached_key(|page| page.filename.to_lowercase());
+    // 下载器按 0001、0002 定宽命名，字典序本来就正确；但用户从桌面版或第三方工具
+    // 拿到的图片可能是 1.jpg、10.jpg，需要按自然顺序排，避免第 10 页跑到第 2 页前面。
+    files.sort_by_cached_key(|page| {
+        (
+            jmcomic_core::utils::natural_sort_key(&page.filename),
+            page.filename.to_lowercase(),
+        )
+    });
     Ok(files)
 }
 
@@ -851,7 +879,14 @@ fn collect_archive_pages(archive_path: &Path) -> eyre::Result<Vec<PageFile>> {
             version: format!("{archive_version}-{index:x}-{:x}-{size:x}", file.crc32()),
         });
     }
-    pages.sort_by_cached_key(|page| page.filename.to_lowercase());
+    // 外部工具打的 CBZ 常带多卷目录（`第2卷/001.jpg`、`第10卷/001.jpg`），
+    // 按自然顺序排才能让卷号和页码都符合阅读顺序。
+    pages.sort_by_cached_key(|page| {
+        (
+            jmcomic_core::utils::natural_sort_key(&page.filename),
+            page.filename.to_lowercase(),
+        )
+    });
     if pages.is_empty() {
         return Err(eyre::eyre!(
             "归档 `{}` 中没有可阅读的图片",
@@ -1175,17 +1210,25 @@ fn extract_archive_entry(page: &PageFile, cache_path: &Path) -> eyre::Result<()>
     let temp_path = parent.join(format!(".{name}.tmp-{}-{sequence}", std::process::id()));
 
     let result = (|| -> eyre::Result<u64> {
-        let mut output = std::fs::File::create(&temp_path)
+        let output = std::fs::File::create(&temp_path)
             .wrap_err_with(|| format!("创建临时文件 `{}` 失败", temp_path.display()))?;
-        let copied = std::io::copy(
-            &mut (&mut entry).take(MAX_ARCHIVE_ENTRY_BYTES.saturating_add(1)),
-            &mut output,
-        )
-        .wrap_err("解压归档条目失败")?;
+        // BufWriter 把大量 8KB 小写合并成 64KB 落盘，低配 NAS 上能明显减少系统调用。
+        let mut output = std::io::BufWriter::with_capacity(IMAGE_STREAM_BUFFER, output);
+        let mut source = std::io::BufReader::with_capacity(
+            IMAGE_STREAM_BUFFER,
+            (&mut entry).take(MAX_ARCHIVE_ENTRY_BYTES.saturating_add(1)),
+        );
+        let copied = std::io::copy(&mut source, &mut output).wrap_err("解压归档条目失败")?;
         if copied == 0 || copied > MAX_ARCHIVE_ENTRY_BYTES {
             return Err(eyre::eyre!("归档条目解压后大小异常（{copied} 字节）"));
         }
-        output.sync_all().wrap_err("刷写归档缓存失败")?;
+        // 这里不做 fsync：缓存是可再生的派生数据，进程或主机掉电最多让缓存缺失，
+        // `cache_is_fresh` 会按空文件判定为未命中并重新解压。每页 fsync 在机械盘上
+        // 会额外产生一次寻道，是归档阅读首屏最明显的等待来源。
+        let mut output = output
+            .into_inner()
+            .map_err(|err| eyre::eyre!("刷写归档缓存失败: {err}"))?;
+        output.flush().wrap_err("刷写归档缓存失败")?;
         Ok(copied)
     })();
 
@@ -1827,6 +1870,63 @@ mod tests {
             .collect::<Vec<_>>();
         assert_eq!(names, vec!["0001.webp", "0002.jpg", "0010.png"]);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn page_files_use_natural_order_for_unpadded_names() {
+        let dir = std::env::temp_dir().join(format!(
+            "jmcomic-reader-natural-{}-{}",
+            std::process::id(),
+            line!()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        for name in ["10.jpg", "2.jpg", "1.jpg", "20.jpg"] {
+            std::fs::write(dir.join(name), b"x").unwrap();
+        }
+
+        let pages = collect_page_files(&dir).unwrap();
+        let names = pages
+            .iter()
+            .map(|page| page.path.file_name().unwrap().to_string_lossy().to_string())
+            .collect::<Vec<_>>();
+        // 非定宽命名时，字典序会把 10 排到 2 前面。
+        assert_eq!(names, vec!["1.jpg", "2.jpg", "10.jpg", "20.jpg"]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn archive_volumes_are_sorted_naturally() {
+        use zip::{write::SimpleFileOptions, ZipWriter};
+
+        let root = std::env::temp_dir().join(format!(
+            "jmcomic-reader-archive-volumes-{}-{}",
+            std::process::id(),
+            line!()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let archive_path = root.join("chapter.cbz");
+        {
+            let file = std::fs::File::create(&archive_path).unwrap();
+            let mut writer = ZipWriter::new(file);
+            for name in ["第10卷/001.jpg", "第2卷/002.jpg", "第2卷/001.jpg"] {
+                writer
+                    .start_file(name, SimpleFileOptions::default())
+                    .unwrap();
+                writer.write_all(b"page").unwrap();
+            }
+            writer.finish().unwrap();
+        }
+
+        let pages = collect_archive_pages(&archive_path).unwrap();
+        let names = pages
+            .iter()
+            .map(|page| page.filename.clone())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            names,
+            vec!["第2卷/001.jpg", "第2卷/002.jpg", "第10卷/001.jpg"]
+        );
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

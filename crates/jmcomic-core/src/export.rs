@@ -114,6 +114,12 @@ fn get_image_paths(images_dir: &Path, must_be_common_img: bool) -> eyre::Result<
             }
         })
         .collect();
-    image_paths.sort_by(|a, b| a.file_name().cmp(&b.file_name()));
+    // 自然排序：`2.jpg` 要排在 `10.jpg` 前面，避免非定宽命名的章节导出后页码错乱。
+    image_paths.sort_by_cached_key(|path| {
+        let name = path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned());
+        crate::utils::natural_sort_key(name.as_deref().unwrap_or_default())
+    });
     Ok(image_paths)
 }

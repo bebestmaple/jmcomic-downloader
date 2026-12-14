@@ -74,6 +74,72 @@ pub fn md5_hex(data: &str) -> String {
     format!("{:x}", md5::compute(data))
 }
 
+/// 自然排序片段：数字按数值比较，其余按小写文本比较。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NaturalSegment {
+    /// 数字片段，已去掉前导零，直接用长度加字典序比较即可避免解析溢出。
+    Number(String),
+    /// 文本片段，统一转成小写。
+    Text(String),
+}
+
+impl Ord for NaturalSegment {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        use std::cmp::Ordering;
+        match (self, other) {
+            (Self::Number(left), Self::Number(right)) => {
+                left.len().cmp(&right.len()).then_with(|| left.cmp(right))
+            }
+            (Self::Text(left), Self::Text(right)) => left.cmp(right),
+            // 数字片段排在文本片段前面，和常见文件管理器的表现一致。
+            (Self::Number(_), Self::Text(_)) => Ordering::Less,
+            (Self::Text(_), Self::Number(_)) => Ordering::Greater,
+        }
+    }
+}
+
+impl PartialOrd for NaturalSegment {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+/// 生成自然排序键，让 `2.jpg` 排在 `10.jpg` 前面。
+///
+/// 下载器自己的文件是 `0001.jpg` 这种定宽命名，字典序本来就正确；但用户在桌面版
+/// 或第三方工具里拿到的图片可能是 `1.jpg`、`10.jpg`、`第2卷/001.jpg` 这类命名，
+/// 直接按字节比较会把第 10 页排到第 2 页前面。
+pub fn natural_sort_key(name: &str) -> Vec<NaturalSegment> {
+    let mut segments = Vec::new();
+    let mut current = String::new();
+    let mut current_is_digit = false;
+    for character in name.to_lowercase().chars() {
+        let is_digit = character.is_ascii_digit();
+        if !current.is_empty() && is_digit != current_is_digit {
+            segments.push(natural_segment(&current, current_is_digit));
+            current.clear();
+        }
+        current_is_digit = is_digit;
+        current.push(character);
+    }
+    if !current.is_empty() {
+        segments.push(natural_segment(&current, current_is_digit));
+    }
+    segments
+}
+
+fn natural_segment(text: &str, is_digit: bool) -> NaturalSegment {
+    if !is_digit {
+        return NaturalSegment::Text(text.to_string());
+    }
+    let trimmed = text.trim_start_matches('0');
+    NaturalSegment::Number(if trimmed.is_empty() {
+        "0".to_string()
+    } else {
+        trimmed.to_string()
+    })
+}
+
 /// 下载目录扫描结果的缓存。
 ///
 /// 每完成一个章节，前端会连续调用多个`get_synced_comic*`命令，
@@ -397,7 +463,46 @@ pub async fn get_comic(app: AppHandle, aid: i64) -> eyre::Result<Comic> {
 
 #[cfg(test)]
 mod tests {
-    use super::write_file_atomically;
+    use super::{natural_sort_key, write_file_atomically};
+
+    #[test]
+    fn natural_sort_orders_numbers_by_value() {
+        let mut names = vec!["10.jpg", "2.jpg", "1.jpg", "100.jpg", "20.jpg"];
+        names.sort_by_cached_key(|name| natural_sort_key(name));
+        assert_eq!(names, vec!["1.jpg", "2.jpg", "10.jpg", "20.jpg", "100.jpg"]);
+    }
+
+    #[test]
+    fn natural_sort_handles_zero_padding_prefixes_and_volumes() {
+        let mut names = vec![
+            "第10卷/001.jpg",
+            "第2卷/002.jpg",
+            "第2卷/010.jpg",
+            "第2卷/001.jpg",
+            "0001.jpg",
+            "1.jpg",
+        ];
+        names.sort_by_cached_key(|name| natural_sort_key(name));
+        // 数字片段按数值比较，短目录名先于长目录名；同数值时保持稳定顺序。
+        assert_eq!(
+            names,
+            vec![
+                "0001.jpg",
+                "1.jpg",
+                "第2卷/001.jpg",
+                "第2卷/002.jpg",
+                "第2卷/010.jpg",
+                "第10卷/001.jpg",
+            ]
+        );
+    }
+
+    #[test]
+    fn natural_sort_is_case_insensitive_for_text() {
+        let mut names = vec!["B.jpg", "a.jpg", "c.JPG"];
+        names.sort_by_cached_key(|name| natural_sort_key(name));
+        assert_eq!(names, vec!["a.jpg", "B.jpg", "c.JPG"]);
+    }
 
     #[test]
     fn atomic_write_replaces_existing_file_without_leftovers() {
