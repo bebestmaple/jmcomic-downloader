@@ -97,6 +97,8 @@ Dockerfile 使用 BuildKit 缓存 Cargo 依赖和 pnpm 包；需要 Docker 23+�
 
 继续阅读会在返回前用真实文件确认章节仍可读（目录里有图片或归档仍存在），归档被移动或删除后不会再出现在列表里。
 
+导出文件按章节下载目录名命名。用户后来改过 `DIR_FMT` 或目录名规范化时，按当前配置反推的路径会落空；这时会在该漫画的导出目录里做一次最大 4 层、30 秒缓存的有界扫描，按章节 ID、旧目录名、当前配置还原名和章节标题（含简繁两种写法）匹配同名 CBZ/ZIP。扫描只覆盖导出目录，不会越出 `DOWNLOAD_DIR` / `EXPORT_DIR`。
+
 阅读进度接口为 `GET/PUT /api/v1/reading/progress`，继续阅读为 `GET /api/v1/reading/continue`。
 
 阅读图片转码默认关闭，开启后由服务端根据浏览器 `Accept` 选择格式，并在 `DATA_DIR/cache/reader-images` 缓存转换结果：

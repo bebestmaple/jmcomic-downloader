@@ -23,7 +23,7 @@ use image::{
     ExtendedColorType, ImageEncoder,
 };
 use jmcomic_core::{
-    config::{Config, ReaderImageTranscodeFormat},
+    config::{Config, DirNameNormalization, ReaderImageTranscodeFormat},
     types::Comic,
     utils, AppHandle,
 };
@@ -35,6 +35,7 @@ use tokio::{
     sync::Semaphore,
 };
 use tokio_util::io::ReaderStream;
+use walkdir::WalkDir;
 use zip::ZipArchive;
 
 use crate::{
@@ -76,11 +77,21 @@ static CHAPTER_CACHE: OnceLock<RwLock<HashMap<ChapterCacheKey, ChapterCacheEntry
 static TRANSCODE_LIMITER: OnceLock<Semaphore> = OnceLock::new();
 /// 归档解压同样会读磁盘、解压和写缓存；Webtoon 预取会同时发起多页请求，低配 NAS 上必须限流。
 static ARCHIVE_LIMITER: OnceLock<Semaphore> = OnceLock::new();
+/// 导出目录扫描缓存：用户改过 `dir_fmt` 后旧归档的层级和文件名都会变，按配置反推会落空。
+static EXPORT_SCAN_CACHE: OnceLock<RwLock<HashMap<PathBuf, ExportScanEntry>>> = OnceLock::new();
+/// 扫描导出目录的最大深度，覆盖 `cbz/<卷>/<章节>.cbz` 这类分层结构即可，不做全盘递归。
+const EXPORT_SCAN_MAX_DEPTH: usize = 4;
 
 struct PageCacheEntry {
     modified: Option<SystemTime>,
     created_at: Instant,
     pages: Arc<Vec<PageFile>>,
+}
+
+struct ExportScanEntry {
+    created_at: Instant,
+    /// 小写文件名（不含扩展名）到归档路径。
+    archives: Arc<Vec<(String, PathBuf)>>,
 }
 
 /// 章节目录和归档共用同一套页面清单、图片缓存和 Range 响应。
@@ -581,6 +592,36 @@ fn resolve_chapter_archive_path(
         }
     }
 
+    if let Some(found) = find_archive_candidate(candidates, &allowed_roots) {
+        return Some(found);
+    }
+
+    // 走到这里说明按当前配置反推的路径都不存在：用户可能改过 `dir_fmt`、目录名规范化，
+    // 或者手工挪过导出文件。降级为在漫画导出目录里做一次有界扫描，按章节名匹配。
+    let comic_export_dir = comic.get_comic_export_dir(app).ok()?;
+    let dir_name = chapter
+        .chapter_download_dir
+        .as_ref()
+        .and_then(|dir| dir.file_name())
+        .and_then(|name| name.to_str());
+    let relative_name = chapter_relative_dir_for_export(app, comic, chapter)
+        .and_then(|relative| relative.file_name().map(|name| name.to_owned()))
+        .and_then(|name| name.into_string().ok());
+    let normalization = app.config_ref().read().dir_name_normalization;
+    let stems = archive_stem_candidates(
+        chapter.chapter_id,
+        &chapter.chapter_title,
+        dir_name,
+        relative_name.as_deref(),
+        normalization,
+    );
+    if stems.is_empty() {
+        return None;
+    }
+    find_archive_by_stem(&comic_export_dir, &stems, &allowed_roots)
+}
+
+fn find_archive_candidate(candidates: Vec<PathBuf>, allowed_roots: &[&Path]) -> Option<PathBuf> {
     candidates.into_iter().find_map(|candidate| {
         let canonical = candidate.canonicalize().ok()?;
         if !canonical.is_file() {
@@ -591,6 +632,136 @@ fn resolve_chapter_archive_path(
             .any(|root| canonical.starts_with(root))
             .then_some(canonical)
     })
+}
+
+/// 章节归档可能用过的文件名（不含扩展名），用于在导出目录扫描时按名字匹配。
+///
+/// 导出文件名来自章节下载目录名，而目录名又由 `dir_fmt` 和目录名规范化决定，
+/// 用户改了配置以后旧文件名会和当前配置算出来的不一样，所以这里把所有可能的名字都列上：
+/// 章节 ID、元数据里记录的目录名、按当前配置还原的相对目录名、章节标题的三种规范化结果。
+fn archive_stem_candidates(
+    chapter_id: i64,
+    chapter_title: &str,
+    dir_name: Option<&str>,
+    relative_name: Option<&str>,
+    normalization: DirNameNormalization,
+) -> Vec<String> {
+    let mut stems = Vec::new();
+    push_stem(&mut stems, &chapter_id.to_string());
+    if let Some(name) = dir_name {
+        push_stem(&mut stems, name);
+    }
+    if let Some(name) = relative_name {
+        push_stem(&mut stems, name);
+    }
+    push_stem(&mut stems, chapter_title);
+    // 目录名规范化也参与文件名，用户切换简繁后旧归档不会跟着改名。
+    for mode in [
+        DirNameNormalization::Simplified,
+        DirNameNormalization::Traditional,
+    ] {
+        push_stem(
+            &mut stems,
+            &jmcomic_core::utils::normalize_dir_name_with_mode(mode, chapter_title),
+        );
+    }
+    // 当前模式算出来的名字也放进来，避免 Disabled 模式下漏掉原始标题。
+    push_stem(
+        &mut stems,
+        &jmcomic_core::utils::normalize_dir_name_with_mode(normalization, chapter_title),
+    );
+    stems
+}
+
+fn push_stem(stems: &mut Vec<String>, name: &str) {
+    let name = name.trim();
+    if name.is_empty() {
+        return;
+    }
+    let lowered = name.to_lowercase();
+    if !stems.iter().any(|existing| existing == &lowered) {
+        stems.push(lowered);
+    }
+}
+
+fn find_archive_by_stem(
+    export_dir: &Path,
+    stems: &[String],
+    allowed_roots: &[&Path],
+) -> Option<PathBuf> {
+    let archives = scan_export_archives(export_dir);
+    archives.iter().find_map(|(stem, path)| {
+        if !stems.iter().any(|candidate| candidate == stem) {
+            return None;
+        }
+        let canonical = path.canonicalize().ok()?;
+        if !canonical.is_file() {
+            return None;
+        }
+        allowed_roots
+            .iter()
+            .any(|root| canonical.starts_with(root))
+            .then_some(canonical)
+    })
+}
+
+/// 列出一本漫画导出目录下的全部 CBZ/ZIP，跳过符号链接并限制深度。
+/// 只在按配置反推失败时才会走到这里，结果按 30 秒缓存，避免预取下一章时重复遍历。
+fn scan_export_archives(export_dir: &Path) -> Arc<Vec<(String, PathBuf)>> {
+    let cache = EXPORT_SCAN_CACHE.get_or_init(|| RwLock::new(HashMap::new()));
+    if let Ok(cache) = cache.read() {
+        if let Some(entry) = cache.get(export_dir) {
+            if entry.created_at.elapsed() < CHAPTER_CACHE_TTL {
+                return Arc::clone(&entry.archives);
+            }
+        }
+    }
+
+    let mut archives = Vec::new();
+    for entry in WalkDir::new(export_dir)
+        .max_depth(EXPORT_SCAN_MAX_DEPTH)
+        .follow_links(false)
+    {
+        let Ok(entry) = entry else {
+            continue;
+        };
+        if !entry.file_type().is_file() {
+            continue;
+        }
+        let path = entry.path();
+        let Some(extension) = path.extension().and_then(|value| value.to_str()) else {
+            continue;
+        };
+        if !extension.eq_ignore_ascii_case("cbz") && !extension.eq_ignore_ascii_case("zip") {
+            continue;
+        }
+        let Some(stem) = path.file_stem().and_then(|value| value.to_str()) else {
+            continue;
+        };
+        archives.push((stem.to_lowercase(), path.to_path_buf()));
+    }
+    archives.sort_by(|left, right| left.1.cmp(&right.1));
+    let archives = Arc::new(archives);
+
+    if let Ok(mut cache) = cache.write() {
+        if cache.len() >= CHAPTER_CACHE_MAX_ENTRIES {
+            if let Some(oldest) = cache
+                .iter()
+                .min_by_key(|(_, entry)| entry.created_at)
+                .map(|(key, _)| key.clone())
+            {
+                cache.remove(&oldest);
+            }
+        }
+        cache.insert(
+            export_dir.to_path_buf(),
+            ExportScanEntry {
+                created_at: Instant::now(),
+                archives: Arc::clone(&archives),
+            },
+        );
+    }
+    archives
 }
 
 /// 章节目录被删除后，仍按当前目录格式还原导出路径，避免必须保留图片目录才能读 CBZ。
@@ -1637,10 +1808,11 @@ fn range_not_satisfiable(file_len: u64) -> ApiResult<Response> {
 #[cfg(test)]
 mod tests {
     use super::{
-        accepts_image, archive_entry_cache_path, auto_target, cached_chapter_source,
-        cleanup_reader_image_cache, collect_archive_pages, collect_page_files,
-        extract_archive_entry, insert_chapter_cache, is_supported_image, parse_range,
-        transcode_cache_path, transcode_image, ChapterSource, ImageTarget,
+        accepts_image, archive_entry_cache_path, archive_stem_candidates, auto_target,
+        cached_chapter_source, cleanup_reader_image_cache, collect_archive_pages,
+        collect_page_files, extract_archive_entry, find_archive_by_stem, insert_chapter_cache,
+        is_supported_image, parse_range, transcode_cache_path, transcode_image, ChapterSource,
+        ImageTarget,
     };
     use jmcomic_core::config::{Config, ReaderImageTranscodeFormat};
     use std::{
@@ -1870,6 +2042,63 @@ mod tests {
             .collect::<Vec<_>>();
         assert_eq!(names, vec!["0001.webp", "0002.jpg", "0010.png"]);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn archive_stem_candidates_cover_id_names_and_both_chinese_variants() {
+        let stems = archive_stem_candidates(
+            6001,
+            "第1話 歸檔",
+            Some("第1話 歸檔"),
+            None,
+            jmcomic_core::config::DirNameNormalization::Disabled,
+        );
+        assert!(stems.contains(&"6001".to_string()));
+        assert!(stems.contains(&"第1話 歸檔".to_string()));
+        // 用户切换过简繁后，旧归档仍是另一种字形，也要能匹配。
+        assert!(stems.contains(&"第1话 归档".to_string()));
+        // 同一名字只保留一份。
+        assert_eq!(stems.iter().filter(|stem| *stem == "第1話 歸檔").count(), 1);
+    }
+
+    #[test]
+    fn archive_scan_finds_archive_after_dir_format_changed() {
+        let root = std::env::temp_dir().join(format!(
+            "jmcomic-reader-scan-{}-{}",
+            std::process::id(),
+            line!()
+        ));
+        let export_dir = root.join("exports").join("漫画").join("cbz");
+        std::fs::create_dir_all(export_dir.join("旧格式")).unwrap();
+        let archive_path = export_dir.join("旧格式").join("第1话 归档.cbz");
+        std::fs::write(&archive_path, b"pk").unwrap();
+        // 当前配置算出来的是另一个名字，直接反推找不到，只能靠扫描。
+        let stems = archive_stem_candidates(
+            6001,
+            "第1话 归档",
+            None,
+            Some("第1话 归档 [6001]"),
+            jmcomic_core::config::DirNameNormalization::Disabled,
+        );
+        let comic_export_dir = root.join("exports").join("漫画");
+        let root_canonical = root.canonicalize().unwrap();
+        let found = find_archive_by_stem(&comic_export_dir, &stems, &[root_canonical.as_path()])
+            .expect("扫描应找到旧归档");
+        assert_eq!(found, archive_path.canonicalize().unwrap());
+
+        // 目录之外的归档仍然不能被扫描出来。
+        let outside = root.parent().unwrap().join(format!(
+            "jmcomic-reader-scan-outside-{}-{}",
+            std::process::id(),
+            line!()
+        ));
+        std::fs::write(&outside, b"pk").unwrap();
+        let outside_dir = root.join("exports").join("另一个漫画");
+        std::fs::create_dir_all(&outside_dir).unwrap();
+        assert!(find_archive_by_stem(&outside_dir, &stems, &[root_canonical.as_path()]).is_none());
+        std::fs::remove_file(&outside).unwrap();
+
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
