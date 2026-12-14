@@ -26,10 +26,9 @@
 
 ```bash
 mkdir -p ./data
-sudo chown -R 1000:1000 ./data
 ```
 
-容器以 UID 1000 的非 root 用户运行，数据目录必须可写。
+不需要手动 chown：容器入口会按 `PUID/PGID`（默认 `1000:1000`）自动修正 `/data` 属主，再降权运行服务。要换用户就改 `.env` 的 `PUID/PGID`。
 
 ### 2. 配置管理员
 
@@ -180,7 +179,7 @@ location / {
 
 升级前备份整个 `/data`，至少包含 `db/jmcomic.db` 和 `secrets/jm.key`。SQLite 使用 WAL 模式，在线备份请同时复制 `jmcomic.db`、`jmcomic.db-wal`、`jmcomic.db-shm`，或先停止容器再复制。不要将 SQLite 放在 NFS/SMB 等网络文件系统上。
 
-恢复时把备份目录放回 `/data`，保持文件所有者 UID 1000，然后启动容器。
+恢复时把备份目录放回 `/data`，直接启动容器（属主会被自动修正）。
 
 ## 本地开发
 

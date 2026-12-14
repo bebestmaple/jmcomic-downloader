@@ -68,6 +68,8 @@ jobs:
         with:
           context: .
           push: false
+          load: true
+          tags: jmcomic-ci:smoke
           # CI 使用官方镜像源，避免依赖国内镜像站的可用性。
           build-args: |
             APP_VERSION=${{ github.sha }}
@@ -76,3 +78,28 @@ jobs:
             NPM_REGISTRY=https://registry.npmjs.org
             CARGO_MIRROR=
           cache-from: type=gha
+
+      - name: 启动容器验证入口脚本
+        run: |
+          set -eux
+          mkdir -p ci-data
+          # 故意用当前用户创建目录，验证入口脚本会把它修正成 PUID:PGID
+          docker run -d --name jm-smoke \
+            -e PORT=19063 \
+            -e PUID=1000 -e PGID=1000 \
+            -e ADMIN_USERNAME=admin -e ADMIN_PASSWORD=CiSmokeTest123 \
+            -p 19063:19063 \
+            -v "$PWD/ci-data:/data" \
+            jmcomic-ci:smoke
+          ok=0
+          for i in $(seq 1 40); do
+            if curl -fsS http://127.0.0.1:19063/health; then ok=1; break; fi
+            sleep 1
+          done
+          docker logs jm-smoke
+          test "$ok" = "1"
+          test -f ci-data/db/jmcomic.db
+          test "$(stat -c '%u:%g' ci-data/db/jmcomic.db)" = "1000:1000"
+          # 镜像默认 root 起容器，exec 也是 root，所以直接读主进程的 Uid 确认已降权
+          docker exec jm-smoke sh -c "awk '/^Uid:/{print \$2}' /proc/1/status" | grep -qx 1000
+          docker rm -f jm-smoke

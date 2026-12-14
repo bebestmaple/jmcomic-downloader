@@ -102,14 +102,30 @@ ADMIN_PASSWORD=换成一个足够长的密码
 
 `ADMIN_PASSWORD` 至少 8 位（服务端强制），建议 12 位以上，不要用站内其他站点的同款密码。
 
-容器内进程以 UID 1000 运行，数据目录必须对 1000 可写：
+### 目录权限
+
+容器入口会先用 root 修正 `/data` 的属主，再降权到 `PUID:PGID`（默认 `1000:1000`）运行服务，所以**一般不需要手动 chown**：
 
 ```bash
 sudo mkdir -p /srv/jmcomic/data
-sudo chown -R 1000:1000 /srv/jmcomic/data
+# 不需要 chown，首次启动会自动处理
 ```
 
-群晖、威联通上如果 `1000` 已经被系统占用或你希望用别的用户，可以在 compose 里加 `user: "1026:100"`（换成你自己的 `id -u`:`id -g`），但目录属主也要跟着改；两者不一致会直接报「Permission denied」并退出。
+三个相关变量：
+
+| 变量 | 默认 | 说明 |
+| --- | --- | --- |
+| `PUID` / `PGID` | `1000` / `1000` | 容器内运行用户。群晖常见 `1026:100`，用 `id -u`、`id -g` 查自己的值填进去即可 |
+| `DATA_CHOWN` | `auto` | `auto` 启动时检查 `/data` 及一级子目录属主，不匹配才全量修正；`always` 每次启动都修正；`never` 不处理 |
+
+`auto` 是有意做得比较克制的：几千个章节的数据目录全量遍历不便宜，正常启动不会每次都扫。从别处往 `downloads/` 拷了文件、或者看到写入报权限错误时，执行一次：
+
+```bash
+docker compose restart      # 先把 DATA_CHOWN 改成 always，或直接执行下面这条
+docker compose exec -u 0 jmcomic chown -R 1000:1000 /data/downloads
+```
+
+如果不用 `PUID/PGID`、而是习惯在 compose 里写 `user: "1026:100"`，也能正常工作：此时容器不是 root 启动，入口脚本会跳过属主修正，直接用该用户运行，目录权限需要你自己保证。
 
 ## 4. 首次启动
 
@@ -168,6 +184,8 @@ curl -s http://127.0.0.1:9063/health
 | `SERVER_ADDR` | 空 | 完整监听地址，优先级高于 `PORT`，如 `0.0.0.0:8080` |
 | `JM_SECRET_KEY` | 无 | Base64 的 32 字节密钥；不设置则自动生成 `jm.key` |
 | `COOKIE_SECURE` | `false` | 走 HTTPS 反代时设为 `true` |
+| `PUID` / `PGID` | `1000` / `1000` | 容器内运行用户，与宿主机目录属主对齐即可 |
+| `DATA_CHOWN` | `auto` | 启动时是否修正 `/data` 属主：`auto` / `always` / `never` |
 | `TZ` | 镜像内为 `Asia/Shanghai` | 影响日志时间与定时任务 |
 
 已经把漫画下载在别的盘上时，单独挂一个卷即可：
@@ -240,7 +258,7 @@ docker compose logs -f --tail 50
 
 如果直接热拷贝文件，WAL 模式下要同时复制 `jmcomic.db`、`jmcomic.db-wal`、`jmcomic.db-shm` 三个文件，否则可能拿到不一致的状态。
 
-恢复：停容器 → 把备份放回原位 → 保持属主为 UID 1000 → 启动。**`jm.key` 丢了不会影响登录，但已保存的 JM 账号密码解不开**，需要在设置页重新登录一次 JM。
+恢复：停容器 → 把备份放回原位 → 启动（入口脚本会把属主修正成 `PUID:PGID`）。**`jm.key` 丢了不会影响登录，但已保存的 JM 账号密码解不开**，需要在设置页重新登录一次 JM。
 
 SQLite 不要放在 NFS/SMB 上，网络文件系统的锁语义会让数据库损坏；下载目录放网络盘只是慢，数据库放网络盘会出事。
 
@@ -269,7 +287,8 @@ docker compose exec -e ADMIN_PASSWORD='新密码' jmcomic \
 | 现象 | 原因 | 处理 |
 | --- | --- | --- |
 | 容器启动即退出，日志提示 `首次启动必须提供 ADMIN_PASSWORD` | 数据库里没有管理员，又没给环境变量 | 在 `.env` 补 `ADMIN_USERNAME` / `ADMIN_PASSWORD` |
-| `Permission denied` / `Read-only file system` | 数据目录属主不是 UID 1000 | `sudo chown -R 1000:1000 ./data`，或 compose 里指定 `user:` |
+| `Permission denied` / `Read-only file system` | 数据目录属主与 `PUID/PGID` 不一致，或挂载为只读 | 设 `DATA_CHOWN=always` 重启；仍失败则 `docker compose exec -u 0 jmcomic chown -R 1000:1000 /data` |
+| 导入的漫画读不出来 / 封面空白 | 外部文件属主不是 `PUID` | 同上，重启一次即可自动修正 |
 | 页面 404 或白屏 | 镜像里没有前端产物 | 用官方镜像；自己构建时确认 `pnpm build` 成功 |
 | 登录成功后立刻掉线 | `COOKIE_SECURE=true` 但走的是 HTTP | 改回 `false`，或补上 HTTPS |
 | `docker pull` 报 `no matching manifest` | 架构不匹配（如 32 位 ARM） | 本项目只发 amd64/arm64；32 位 ARM 需自行构建 |

@@ -91,6 +91,8 @@ RUN set -eux; \
 
 COPY --from=rust-builder /tmp/jmcomic-server /usr/local/bin/jmcomic-server
 COPY --from=web-builder /app/dist /app/web
+COPY docker/entrypoint.sh /usr/local/bin/entrypoint.sh
+RUN chmod 0755 /usr/local/bin/entrypoint.sh
 
 ENV DATA_DIR=/data \
     DOWNLOAD_DIR=/data/downloads \
@@ -101,13 +103,16 @@ ENV DATA_DIR=/data \
     SECRETS_DIR=/data/secrets \
     STATIC_DIR=/app/web \
     PORT=9063 \
+    PUID=1000 \
+    PGID=1000 \
+    DATA_CHOWN=auto \
     TZ=Asia/Shanghai
 
 VOLUME ["/data"]
 EXPOSE 9063
-USER jmcomic
+# 入口脚本以 root 修正 /data 属主后，用 setpriv 降权到 PUID:PGID 运行服务；不用 root 启动时会直接透传。
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
     CMD if [ -n "$SERVER_ADDR" ]; then port="${SERVER_ADDR##*:}"; else port="${PORT:-9063}"; fi; curl -fsS "http://127.0.0.1:${port}/health" || exit 1
 
-ENTRYPOINT ["jmcomic-server"]
+ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]

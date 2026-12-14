@@ -16,9 +16,14 @@ services:
       # 配置中的 JM 密码使用该密钥加密；不设置则自动生成到 /data/secrets/jm.key
       JM_SECRET_KEY: ${JM_SECRET_KEY:-}
       COOKIE_SECURE: ${COOKIE_SECURE:-false}
+      # 容器内运行用户；与宿主机数据目录属主保持一致即可，不需要手动 chown
+      PUID: ${PUID:-1000}
+      PGID: ${PGID:-1000}
+      # auto=启动时检查并按需修正属主，always=每次启动全量修正，never=不处理
+      DATA_CHOWN: ${DATA_CHOWN:-auto}
       TZ: Asia/Shanghai
     volumes:
-      # 首次启动前确保宿主机目录对 UID 1000 可写：sudo chown -R 1000:1000 ./data
+      # 数据目录属主会按 PUID/PGID 自动修正；只想让容器有写权限也可手动 chown 一次
       - ./data:/data
     # 停止时给正在写入的章节留出收尾时间，避免留下 .part 文件
     stop_grace_period: 30s
