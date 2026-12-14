@@ -330,6 +330,7 @@ function withRetryParameter(url: string, attempt: number): string {
 
 /** 单页加载失败后重试并清理错误状态。 */
 function retryPage(item: PageInfo): void {
+  // 当前页累计重试次数。
   const attempt = (retryCounts.get(item.page) ?? 0) + 1
   retryCounts.set(item.page, attempt)
   pageSources.value = { ...pageSources.value, [item.page]: withRetryParameter(item.url, attempt) }
@@ -601,6 +602,7 @@ function onWebtoonScroll() {
     let low = 0
     let high = webtoonPageElements.length - 1
     while (low <= high) {
+      // 二分查找当前可见页。
       const middle = (low + high) >> 1
       const element = webtoonPageElements[middle]
       const top = element.getBoundingClientRect().top - containerTop
@@ -816,6 +818,7 @@ function handleReaderTap(event: MouseEvent) {
   if (rect.width <= 0) {
     return
   }
+  // 点击位置在阅读区宽度中的比例。
   const ratio = (event.clientX - rect.left) / rect.width
   const action: ReaderTapAction = readerTapAction(ratio, settings.direction, settings.chapterTapZones)
   if (action === 'none') {

@@ -505,6 +505,7 @@ type RequestSpec = {
   transform?: (value: any) => any
 }
 
+/** 把桌面版命令名映射为 Web API 的请求方法、路径和参数。 */
 function commandSpec(command: string, args: any): RequestSpec {
   const a = args ?? {}
   switch (command) {
@@ -556,6 +557,7 @@ function commandSpec(command: string, args: any): RequestSpec {
   }
 }
 
+/** 兼容桌面版 `invoke` 的调用入口，实际转发到 Web API。 */
 async function TAURI_INVOKE<T = any>(command: string, args?: any): Promise<T> {
   const spec = commandSpec(command, args)
   const url = new URL(spec.path, window.location.origin)
@@ -616,12 +618,14 @@ let eventSource: EventSource | undefined
 let eventSourceRetry: number | undefined
 let eventSourceStarted = false
 
+/** 懒启动 SSE 连接，确保只建立一次。 */
 function ensureEventSource() {
   if (eventSourceStarted) return
   eventSourceStarted = true
   connectEventSource()
 }
 
+/** 建立 SSE 连接，并在断开后自动重连。 */
 function connectEventSource() {
   if (eventSource) eventSource.close()
   eventSource = new EventSource("/api/v1/events")
@@ -650,6 +654,7 @@ function connectEventSource() {
   }
 }
 
+/** 按事件映射表生成 `listen`/`once`/`emit` 兼容对象。 */
 function __makeEvents__<T extends Record<string, any>>(mappings: Record<keyof T, string>) {
   const events: Record<string, EventObj<any>> = {}
   for (const key of Object.keys(mappings)) {
@@ -672,6 +677,7 @@ function __makeEvents__<T extends Record<string, any>>(mappings: Record<keyof T,
           callbacks = new Set()
           eventListeners.set(name, callbacks)
         }
+        /** 一次性监听包装器，触发后自动移除。 */
         const wrapped = (event: EventPayload<any>) => {
           callbacks?.delete(wrapped)
           callback(event)

@@ -46,6 +46,7 @@ const pageCount = computed(() => {
   return Math.ceil(filteredComics.value.length / PAGE_SIZE)
 })
 const currentPageComics = computed<Comic[]>(() => {
+  // 当前页第一条漫画在筛选结果中的下标。
   const start = (currentPage.value - 1) * PAGE_SIZE
   return filteredComics.value.slice(start, start + PAGE_SIZE)
 })

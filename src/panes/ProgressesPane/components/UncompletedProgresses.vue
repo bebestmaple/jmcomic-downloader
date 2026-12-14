@@ -266,6 +266,7 @@ const UncompletedProgress = defineComponent({
       return ''
     })
 
+    /** 根据百分比决定显示进度条还是纯文本指示器。 */
     const ProgressContent = () => {
       if (Number.isNaN(props.p.percentage)) {
         return <div class="ml-auto">{props.p.indicator}</div>
