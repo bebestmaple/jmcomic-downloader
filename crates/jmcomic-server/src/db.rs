@@ -366,7 +366,7 @@ impl Database {
         })
     }
 
-    /// 返回最近未读完的记录，供“继续阅读”使用。
+    /// 返回最近未读完的记录，供“继续阅读”使用。同一本漫画只取最近阅读的一话。
     pub fn recent_reading_progress(
         &self,
         user_id: i64,
@@ -376,8 +376,16 @@ impl Database {
         let conn = self.lock()?;
         let mut stmt = conn.prepare(
             "SELECT comic_id, chapter_id, page, page_count, completed, updated_at
-             FROM reading_progress
-             WHERE user_id = ?1 AND completed = 0 AND page > 0
+             FROM (
+                SELECT comic_id, chapter_id, page, page_count, completed, updated_at,
+                       ROW_NUMBER() OVER (
+                           PARTITION BY comic_id
+                           ORDER BY updated_at DESC, id DESC
+                       ) AS row_num
+                FROM reading_progress
+                WHERE user_id = ?1 AND completed = 0 AND page > 0
+             )
+             WHERE row_num = 1
              ORDER BY updated_at DESC
              LIMIT ?2",
         )?;
@@ -918,8 +926,20 @@ mod tests {
         assert_eq!(recent.len(), 1);
         assert_eq!(recent[0].chapter_id, 200);
 
-        // 已读完的记录不再出现在“继续阅读”。
+        // 同一本漫画有多话未读完时，只返回最近阅读的一话，避免“继续阅读”被同一本漫画占满。
+        db.save_reading_progress(user_id, 100, 201, 2, 10, false)
+            .unwrap();
+        let recent = db.recent_reading_progress(user_id, 5).unwrap();
+        assert_eq!(recent.len(), 1);
+        assert_eq!(recent[0].chapter_id, 201);
+
+        // 已读完的记录不再出现在“继续阅读”，但同一本漫画其他未读完的章节仍可继续。
         db.save_reading_progress(user_id, 100, 200, 10, 10, true)
+            .unwrap();
+        let recent = db.recent_reading_progress(user_id, 5).unwrap();
+        assert_eq!(recent.len(), 1);
+        assert_eq!(recent[0].chapter_id, 201);
+        db.save_reading_progress(user_id, 100, 201, 10, 10, true)
             .unwrap();
         assert!(db.recent_reading_progress(user_id, 5).unwrap().is_empty());
 
