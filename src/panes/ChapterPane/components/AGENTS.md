@@ -1,0 +1,8 @@
+# ChapterPane/components/
+
+章节页的操作面板。
+
+- `ChapterDownloadPanel.vue`：章节多选、全选、批量下载、单章重试；调用 `commands.createDownloadTask(s)`。
+- `ChapterExportPanel.vue`：CBZ/PDF、整本/选中章节导出；订阅导出事件展示进度。
+
+面板不直接操作 DOM 外的全局状态，章节选择状态尽量留在本组件，提交时再写入后端。
