@@ -55,6 +55,17 @@ type ReaderSettings = {
   preloadAhead: number
 }
 
+// 低配手机/平板默认少预取，避免刚打开章节就占用过多带宽和解码内存。
+function recommendedPreloadAhead(): number {
+  const navigatorWithMemory = navigator as Navigator & { deviceMemory?: number }
+  const memory = navigatorWithMemory.deviceMemory
+  const cores = navigator.hardwareConcurrency
+  if ((memory !== undefined && memory <= 2) || (cores !== undefined && cores <= 2)) {
+    return 4
+  }
+  return 8
+}
+
 const SETTINGS_KEY = 'jmcomic.reader.settings.v1'
 const DEFAULT_SETTINGS: ReaderSettings = {
   mode: 'paged',
@@ -65,7 +76,7 @@ const DEFAULT_SETTINGS: ReaderSettings = {
   theme: 'auto',
   tapZones: true,
   chapterTapZones: true,
-  preloadAhead: 8,
+  preloadAhead: recommendedPreloadAhead(),
 }
 
 function loadSettings(): ReaderSettings {
@@ -101,6 +112,9 @@ const webtoonScrollRef = ref<HTMLElement>()
 const pagedScrollRef = ref<HTMLElement>()
 const readerRootRef = ref<HTMLElement>()
 const progressOverride = ref<{ page: number; completed: boolean }>()
+const failedPage = ref<PageInfo>()
+const pageSources = ref<Record<number, string>>({})
+const webtoonPageHeights = ref<Record<number, number>>({})
 
 let loadSeq = 0
 let saveTimer: number | undefined
@@ -109,6 +123,12 @@ let programmaticScroll = false
 const preloadImages = new Map<number, HTMLImageElement>()
 let preloadWindowStart = 0
 let preloadWindowEnd = 0
+let prefetchedChapter: { chapterId: number; pages: PageInfo[] } | undefined
+let nextChapterPrefetch: { chapterId: number; promise: Promise<PageInfo[] | null> } | undefined
+let nextChapterFirstImage: HTMLImageElement | undefined
+let nextChapterPrefetchTimer: number | undefined
+let retryCounts = new Map<number, number>()
+let resizeFrame: number | undefined
 let touchStartX = 0
 let touchStartY = 0
 let touchActive = false
@@ -134,6 +154,9 @@ const activeChapterIndex = computed(() =>
 const hasPreviousChapter = computed(() => activeChapterIndex.value > 0)
 const hasNextChapter = computed(
   () => activeChapterIndex.value >= 0 && activeChapterIndex.value < chapters.value.length - 1,
+)
+const nextChapterInfo = computed(() =>
+  hasNextChapter.value ? chapters.value[activeChapterIndex.value + 1] : undefined,
 )
 const pageCount = computed(() => pages.value.length)
 const pageBackground = computed(() => {
@@ -287,6 +310,31 @@ function normalizePage(value: number): number {
   return clamped % 2 === 1 ? clamped - 1 : clamped
 }
 
+function pageImageUrl(item: PageInfo): string {
+  return pageSources.value[item.page] ?? item.url
+}
+
+function withRetryParameter(url: string, attempt: number): string {
+  const separator = url.includes('?') ? '&' : '?'
+  return `${url}${separator}_retry=${attempt}`
+}
+
+function retryPage(item: PageInfo): void {
+  const attempt = (retryCounts.get(item.page) ?? 0) + 1
+  retryCounts.set(item.page, attempt)
+  pageSources.value = { ...pageSources.value, [item.page]: withRetryParameter(item.url, attempt) }
+  if (failedPage.value?.page === item.page) {
+    failedPage.value = undefined
+  }
+  error.value = ''
+}
+
+function resetPageRetries(): void {
+  failedPage.value = undefined
+  pageSources.value = {}
+  retryCounts = new Map()
+}
+
 function setPage(value: number, options: { scroll?: boolean; save?: boolean } = {}) {
   if (pageCount.value === 0) {
     return
@@ -297,6 +345,7 @@ function setPage(value: number, options: { scroll?: boolean; save?: boolean } = 
   }
   if (error.value.startsWith('第 ')) {
     error.value = ''
+    failedPage.value = undefined
   }
   progressOverride.value = undefined
   page.value = next
@@ -372,13 +421,93 @@ function scrollToPage(target: number) {
   }
 }
 
+function clearNextChapterPrefetchImage(): void {
+  if (nextChapterPrefetchTimer !== undefined) {
+    window.clearTimeout(nextChapterPrefetchTimer)
+    nextChapterPrefetchTimer = undefined
+  }
+  if (nextChapterFirstImage !== undefined) {
+    nextChapterFirstImage.src = 'data:,'
+    nextChapterFirstImage = undefined
+  }
+}
+
 function clearPreloads() {
   for (const image of preloadImages.values()) {
-    image.src = ''
+    image.src = 'data:,'
   }
   preloadImages.clear()
   preloadWindowStart = 0
   preloadWindowEnd = 0
+  clearNextChapterPrefetchImage()
+}
+
+function prefetchNextChapterImage(list: PageInfo[]): void {
+  const firstPage = list[0]
+  if (firstPage === undefined || nextChapterFirstImage !== undefined) {
+    return
+  }
+  // 首图只做浏览器缓存预热，不在页面上显示；加载完成后仍保留引用直到切章。
+  const image = new Image()
+  image.decoding = 'async'
+  image.src = firstPage.url
+  nextChapterFirstImage = image
+}
+
+function prefetchNextChapter(): void {
+  const activeSession = store.readerSession
+  const next = nextChapterInfo.value
+  if (activeSession === undefined || next === undefined || pages.value.length === 0) {
+    return
+  }
+  if (page.value < pages.value.length - 2) {
+    return
+  }
+  if (prefetchedChapter?.chapterId === next.chapterId) {
+    prefetchNextChapterImage(prefetchedChapter.pages)
+    return
+  }
+  if (nextChapterPrefetch?.chapterId === next.chapterId) {
+    return
+  }
+  const chapterId = next.chapterId
+  const promise = commands
+    .getReaderPages(activeSession.comic.id, chapterId)
+    .then((pageList) => {
+      if (pageList.pages.length === 0) {
+        return null
+      }
+      prefetchedChapter = { chapterId, pages: pageList.pages }
+      return pageList.pages
+    })
+    .catch(() => null)
+  nextChapterPrefetch = { chapterId, promise }
+  void promise
+    .then((list) => {
+      if (list === null) {
+        return
+      }
+      if (session.value?.comic.id !== activeSession.comic.id || nextChapterInfo.value?.chapterId !== chapterId) {
+        return
+      }
+      prefetchNextChapterImage(list)
+    })
+    .finally(() => {
+      if (nextChapterPrefetch?.promise === promise) {
+        nextChapterPrefetch = undefined
+      }
+    })
+}
+
+function scheduleNextChapterPrefetch(): void {
+  if (nextChapterPrefetchTimer !== undefined || nextChapterFirstImage !== undefined) {
+    return
+  }
+  // 让当前页先发请求，下一章清单和首图稍后再占用网络。
+  nextChapterPrefetchTimer = window.setTimeout(() => {
+    nextChapterPrefetchTimer = undefined
+    prefetchNextChapter()
+  }, 300)
 }
 
 function preloadAroundPage(force = false) {
@@ -420,6 +549,9 @@ function preloadAroundPage(force = false) {
   }
   preloadWindowStart = start
   preloadWindowEnd = end
+  if (page.value >= pages.value.length - 2) {
+    scheduleNextChapterPrefetch()
+  }
 }
 
 function onWebtoonScroll() {
@@ -471,10 +603,19 @@ async function loadChapter(chapterId: number, targetPage?: number) {
   progressOverride.value = undefined
   pages.value = []
   clearPreloads()
+  resetPageRetries()
+  webtoonPageHeights.value = {}
+  const cachedPages = prefetchedChapter?.chapterId === chapterId ? prefetchedChapter.pages : undefined
+  if (prefetchedChapter !== undefined && cachedPages === undefined) {
+    prefetchedChapter = undefined
+  }
   try {
     // 页面清单和阅读进度互不依赖，并发请求减少一次往返等待。
+    const pageListPromise = cachedPages
+      ? Promise.resolve({ pages: cachedPages, pageCount: cachedPages.length })
+      : commands.getReaderPages(activeSession.comic.id, chapterId)
     const [pageList, progress] = await Promise.all([
-      commands.getReaderPages(activeSession.comic.id, chapterId),
+      pageListPromise,
       commands.getReadingProgress(activeSession.comic.id, chapterId).catch(() => null),
     ])
     if (requestId !== loadSeq) {
@@ -484,6 +625,7 @@ async function loadChapter(chapterId: number, targetPage?: number) {
       throw new Error('这一话没有可阅读的图片，可能尚未下载完成')
     }
     pages.value = pageList.pages
+    prefetchedChapter = undefined
     const preferredPage =
       targetPage !== undefined && targetPage > 0 ? targetPage : progress?.page && progress.page > 0 ? progress.page : 1
     page.value = normalizePage(preferredPage)
@@ -707,13 +849,61 @@ function onTouchCancel() {
   touchActive = false
 }
 
-function onImageError(item: PageInfo) {
+function onImageError(item: PageInfo): void {
   if (error.value !== '') {
     return
   }
   if (settings.mode === 'webtoon' || visiblePages.value.some((pageInfo) => pageInfo.page === item.page)) {
+    failedPage.value = item
     error.value = `第 ${item.page} 页加载失败`
   }
+}
+
+function updateWebtoonPageHeight(item: PageInfo, image: HTMLImageElement): void {
+  if (settings.mode !== 'webtoon' || image.naturalWidth <= 0 || image.clientWidth <= 0) {
+    return
+  }
+  webtoonPageHeights.value[item.page] = Math.round((image.naturalHeight / image.naturalWidth) * image.clientWidth)
+}
+
+function refreshWebtoonHeights(): void {
+  if (settings.mode !== 'webtoon' || webtoonScrollRef.value === undefined) {
+    return
+  }
+  for (const pageElement of webtoonPageElements) {
+    const image = pageElement.querySelector('img')
+    const pageNumber = Number(pageElement.dataset.page)
+    if (!(image instanceof HTMLImageElement) || !Number.isFinite(pageNumber)) {
+      continue
+    }
+    updateWebtoonPageHeight({ page: pageNumber, url: image.currentSrc }, image)
+  }
+}
+
+function webtoonPageStyle(pageNumber: number): { containIntrinsicSize?: string } {
+  const height = webtoonPageHeights.value[pageNumber]
+  return height === undefined ? {} : { containIntrinsicSize: `auto ${height}px` }
+}
+
+function onImageLoad(item: PageInfo, event: Event): void {
+  if (failedPage.value?.page === item.page) {
+    failedPage.value = undefined
+    error.value = ''
+  }
+  if (event.currentTarget instanceof HTMLImageElement) {
+    updateWebtoonPageHeight(item, event.currentTarget)
+  }
+}
+
+function onWindowResize(): void {
+  if (resizeFrame !== undefined) {
+    return
+  }
+  resizeFrame = window.requestAnimationFrame(() => {
+    resizeFrame = undefined
+    refreshWebtoonPageElements()
+    refreshWebtoonHeights()
+  })
 }
 
 async function toggleFullscreen() {
@@ -800,6 +990,10 @@ async function closeReader() {
 }
 
 function retry() {
+  if (failedPage.value !== undefined) {
+    retryPage(failedPage.value)
+    return
+  }
   const activeSession = store.readerSession
   if (activeSession !== undefined) {
     void loadChapter(activeSession.chapterId, 1)
@@ -809,6 +1003,7 @@ function retry() {
 onMounted(async () => {
   window.addEventListener('keydown', onKeydown)
   window.addEventListener('pagehide', onPageHide)
+  window.addEventListener('resize', onWindowResize)
   document.addEventListener('fullscreenchange', onFullscreenChange)
   themeMediaQuery = window.matchMedia('(prefers-color-scheme: dark)')
   themeMediaQuery.addEventListener('change', onSystemThemeChange)
@@ -831,6 +1026,7 @@ function onPageHide() {
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', onKeydown)
   window.removeEventListener('pagehide', onPageHide)
+  window.removeEventListener('resize', onWindowResize)
   document.removeEventListener('fullscreenchange', onFullscreenChange)
   themeMediaQuery?.removeEventListener('change', onSystemThemeChange)
   document.body.style.overflow = previousBodyOverflow
@@ -840,7 +1036,12 @@ onBeforeUnmount(() => {
   if (scrollFrame !== undefined) {
     window.cancelAnimationFrame(scrollFrame)
   }
+  if (resizeFrame !== undefined) {
+    window.cancelAnimationFrame(resizeFrame)
+  }
   clearPreloads()
+  prefetchedChapter = undefined
+  nextChapterPrefetch = undefined
   webtoonPageElements = []
 })
 </script>
@@ -927,13 +1128,14 @@ onBeforeUnmount(() => {
             <img
               v-for="item in visiblePages"
               :key="item.page"
-              :src="item.url"
+              :src="pageImageUrl(item)"
               :alt="`第 ${item.page} 页`"
               class="block h-auto w-auto max-h-full max-w-full object-contain select-none"
               :style="imageStyle"
               :fetchpriority="item.page === page ? 'high' : 'auto'"
               draggable="false"
               decoding="async"
+              @load="onImageLoad(item, $event)"
               @error="onImageError(item)" />
           </div>
         </div>
@@ -945,15 +1147,21 @@ onBeforeUnmount(() => {
         class="h-full w-full overflow-auto overscroll-contain"
         @scroll.passive="onWebtoonScroll">
         <div class="mx-auto flex w-full max-w-[900px] flex-col items-center px-2 py-2 md:px-4">
-          <div v-for="item in pages" :key="item.page" :data-page="item.page" class="webtoon-page w-full">
+          <div
+            v-for="item in pages"
+            :key="item.page"
+            :data-page="item.page"
+            class="webtoon-page w-full"
+            :style="webtoonPageStyle(item.page)">
             <img
-              :src="item.url"
+              :src="pageImageUrl(item)"
               :alt="`第 ${item.page} 页`"
               class="block h-auto w-full select-none"
               :loading="item.page <= 2 || Math.abs(item.page - page) <= 2 ? 'eager' : 'lazy'"
               :fetchpriority="item.page === page ? 'high' : 'auto'"
               decoding="async"
               draggable="false"
+              @load="onImageLoad(item, $event)"
               @error="onImageError(item)" />
           </div>
           <div class="h-10 w-full shrink-0" />
@@ -968,7 +1176,9 @@ onBeforeUnmount(() => {
         v-if="error !== ''"
         class="absolute inset-x-4 top-[calc(3.75rem+env(safe-area-inset-top))] z-30 mx-auto flex max-w-xl items-start gap-3 rounded-2xl border border-red-400/20 bg-[#2a1518]/95 p-3 text-red-100 shadow-2xl">
         <div class="min-w-0 flex-1 text-[12px] leading-5">{{ error }}</div>
-        <button type="button" class="shrink-0 text-[11px] font-600 text-red-200 underline" @click="retry">重试</button>
+        <button type="button" class="shrink-0 text-[11px] font-600 text-red-200 underline" @click="retry">
+          {{ failedPage === undefined ? '重试' : '重试本页' }}
+        </button>
         <button
           type="button"
           class="shrink-0 border-0 bg-transparent text-red-200/70"
