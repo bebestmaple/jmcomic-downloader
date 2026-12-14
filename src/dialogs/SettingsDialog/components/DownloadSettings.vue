@@ -8,6 +8,8 @@ const store = useStore()
 const message = useMessage()
 
 const dirFmt = ref<string>(store.config?.dirFmt ?? '')
+const dirHintShowing = ref(false)
+const normHintShowing = ref(false)
 
 watch([() => store.config?.apiDomainMode, () => store.config?.customApiDomain], () => {
   message.warning('切换线路后可能需要重新登录')
@@ -26,7 +28,7 @@ watch(
   <div v-if="store.config !== undefined" class="flex flex-col">
     <span class="font-bold mt-2">下载格式</span>
     <n-radio-group v-model:value="store.config.downloadFormat">
-      <n-tooltip placement="top" trigger="hover">
+      <n-tooltip placement="top" trigger="click">
         <template #trigger>
           <n-radio value="Jpeg">jpg</n-radio>
         </template>
@@ -41,7 +43,7 @@ watch(
         3. 编码速度最快
         <br />
       </n-tooltip>
-      <n-tooltip placement="top" trigger="hover">
+      <n-tooltip placement="top" trigger="click">
         <template #trigger>
           <n-radio value="Png">png</n-radio>
         </template>
@@ -53,7 +55,7 @@ watch(
         3. 编码速度最慢
         <br />
       </n-tooltip>
-      <n-tooltip placement="top" trigger="hover">
+      <n-tooltip placement="top" trigger="click">
         <template #trigger>
           <n-radio value="Webp">webp</n-radio>
         </template>
@@ -70,8 +72,18 @@ watch(
       </n-tooltip>
     </n-radio-group>
 
-    <span class="font-bold mt-2">下载目录格式</span>
-    <n-tooltip placement="top" trigger="hover" :width="550">
+    <div class="mt-2 flex items-center gap-1">
+      <span class="font-bold">下载目录格式</span>
+      <button
+        type="button"
+        class="settings-inline-hint__toggle"
+        :aria-expanded="dirHintShowing"
+        aria-label="查看下载目录格式说明"
+        @click="dirHintShowing = !dirHintShowing">
+        ?
+      </button>
+    </div>
+    <div v-if="dirHintShowing" class="settings-inline-hint">
       <div>
         可以用斜杠
         <span class="rounded bg-gray-500 px-1 text-white">/</span>
@@ -79,7 +91,7 @@ watch(
       </div>
       <div class="text-orange">至少要有两个层级，最后一层存放章节元数据，倒数第二层存放漫画元数据</div>
       <div class="font-semibold mt-2">可用字段：</div>
-      <div class="grid grid-cols-2">
+      <div class="grid grid-cols-1 gap-x-2 sm:grid-cols-2">
         <div>
           <span class="rounded bg-gray-500 px-1">comic_id</span>
           <span class="ml-2">漫画ID</span>
@@ -102,32 +114,40 @@ watch(
         </div>
         <div>
           <span class="rounded bg-gray-500 px-1">order</span>
-          <span class="ml-2">章节在漫画里对应的序号</span>
+          <span class="ml-2">章节序号</span>
         </div>
       </div>
       <div class="font-semibold mt-2">例如格式</div>
-      <div class="bg-gray-200 rounded-md p-1 text-black w-fit">
+      <div class="format-example w-fit rounded-md bg-gray-200 p-1 text-black">
         {author}/[{author}] {comic_title}({comic_id})/{order} - {chapter_title}
       </div>
       <div class="font-semibold">下载《蓦然回首》第1话会产生三层文件夹，分别是</div>
-      <div class="flex gap-1 text-black">
-        <span class="bg-gray-200 rounded-md px-2 w-fit">藤本树, 藤本タツキ</span>
+      <div class="flex flex-wrap gap-1 text-black">
+        <span class="w-fit rounded-md bg-gray-200 px-2">藤本树, 藤本タツキ</span>
         <span class="rounded bg-gray-500 px-1 text-white">/</span>
-        <span class="bg-gray-200 rounded-md px-2 w-fit">[藤本树, 藤本タツキ] 蓦然回首(384524)</span>
+        <span class="w-fit rounded-md bg-gray-200 px-2">[藤本树, 藤本タツキ] 蓦然回首(384524)</span>
         <span class="rounded bg-gray-500 px-1 text-white">/</span>
-        <span class="bg-gray-200 rounded-md px-2 w-fit">1 - 第1话</span>
+        <span class="w-fit rounded-md bg-gray-200 px-2">1 - 第1话</span>
       </div>
-      <template #trigger>
-        <n-input
-          v-model:value="dirFmt"
-          size="small"
-          @blur="store.config.dirFmt = dirFmt"
-          @keydown.enter="store.config.dirFmt = dirFmt" />
-      </template>
-    </n-tooltip>
+    </div>
+    <n-input
+      v-model:value="dirFmt"
+      size="small"
+      @blur="store.config.dirFmt = dirFmt"
+      @keydown.enter="store.config.dirFmt = dirFmt" />
 
-    <span class="font-bold mt-2">目录名简繁转换</span>
-    <n-tooltip placement="top" trigger="hover">
+    <div class="mt-2 flex items-center gap-1">
+      <span class="font-bold">目录名简繁转换</span>
+      <button
+        type="button"
+        class="settings-inline-hint__toggle"
+        :aria-expanded="normHintShowing"
+        aria-label="查看目录名简繁转换说明"
+        @click="normHintShowing = !normHintShowing">
+        ?
+      </button>
+    </div>
+    <div v-if="normHintShowing" class="settings-inline-hint">
       <div>对生成的下载目录名进行简繁中文转换</div>
       <div class="mt-1">
         <span class="rounded bg-gray-500 px-1 text-white">不转换</span>
@@ -141,17 +161,49 @@ watch(
         <span class="rounded bg-gray-500 px-1 text-white">繁体</span>
         <span class="ml-2">简体字 → 繁体字</span>
       </div>
-      <div class="text-orange mt-1">已下载的目录不会自动改名，切换后可能产生重复目录</div>
-      <template #trigger>
-        <n-radio-group v-model:value="store.config.dirNameNormalization" size="small">
-          <n-radio-button value="Disabled">不转换</n-radio-button>
-          <n-radio-button value="Simplified">简体</n-radio-button>
-          <n-radio-button value="Traditional">繁体</n-radio-button>
-        </n-radio-group>
-      </template>
-    </n-tooltip>
+      <div class="mt-1 text-orange">已下载的目录不会自动改名，切换后可能产生重复目录</div>
+    </div>
+    <n-radio-group v-model:value="store.config.dirNameNormalization" size="small">
+      <n-radio-button value="Disabled">不转换</n-radio-button>
+      <n-radio-button value="Simplified">简体</n-radio-button>
+      <n-radio-button value="Traditional">繁体</n-radio-button>
+    </n-radio-group>
 
     <span class="font-bold mt-2">其他</span>
     <n-checkbox class="w-fit" v-model:checked="store.config.shouldDownloadCover">下载封面</n-checkbox>
   </div>
 </template>
+
+<style scoped>
+.settings-inline-hint__toggle {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: 1px solid #cbd5e1;
+  border-radius: 50%;
+  background: #fff;
+  color: #94a3b8;
+  font-size: 10px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.settings-inline-hint {
+  margin-top: 8px;
+  padding: 10px 12px;
+  border: 1px solid #e2e8f0;
+  border-radius: 10px;
+  background: #f8fafc;
+  color: #475569;
+  font-size: 12px;
+  line-height: 1.7;
+}
+
+.format-example {
+  overflow-wrap: anywhere;
+}
+</style>
