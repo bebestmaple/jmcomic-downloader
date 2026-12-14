@@ -1,10 +1,29 @@
 name: Publish Docker Image
 
+# 标签推送发正式版本（semver + latest），分支推送发分支镜像和 sha 镜像，
+# 便于自托管用户不做本地构建就直接拉取试用。
 on:
   workflow_dispatch:
+    inputs:
+      tag:
+        description: 额外推送的镜像标签（可选，例如 test）
+        required: false
+        type: string
+      platforms:
+        description: 目标架构，逗号分隔
+        required: false
+        default: linux/amd64,linux/arm64
+        type: string
   push:
+    branches:
+      - main
+      - reader
     tags:
       - "v*"
+
+concurrency:
+  group: publish-${{ github.ref }}
+  cancel-in-progress: false
 
 env:
   REGISTRY: ghcr.io
@@ -12,6 +31,7 @@ env:
 
 jobs:
   build-and-push:
+    name: 构建并推送镜像
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -29,6 +49,15 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      - name: 计算版本号
+        id: version
+        run: |
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            echo "value=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
+          else
+            echo "value=${GITHUB_REF_NAME}-${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: 生成镜像元数据
         id: meta
         uses: docker/metadata-action@v5
@@ -37,18 +66,25 @@ jobs:
           tags: |
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
-            type=raw,value=latest
+            type=ref,event=branch
+            type=sha,format=short,prefix=sha-
+            type=raw,value=latest,enable=${{ github.ref_type == 'tag' }}
+            type=raw,value=${{ inputs.tag || 'manual' }},enable=${{ inputs.tag != '' }}
 
-      - name: 构建并推送 amd64/arm64 镜像
+      - name: 构建并推送镜像
         uses: docker/build-push-action@v6
         with:
           context: .
-          platforms: linux/amd64,linux/arm64
+          # 分支推送默认出 amd64 + arm64；只想快速验证时可手动触发并只填 linux/amd64。
+          platforms: ${{ inputs.platforms || 'linux/amd64,linux/arm64' }}
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
+          # 关闭 provenance/SBOM：部分 NAS 上的旧版 Docker 不认识附加清单，会直接报错。
+          provenance: false
+          sbom: false
           build-args: |
-            APP_VERSION=${{ github.ref_name }}
+            APP_VERSION=${{ steps.version.outputs.value }}
             REGISTRY=docker.io
             APT_MIRROR=deb.debian.org
             NPM_REGISTRY=https://registry.npmjs.org

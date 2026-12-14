@@ -23,7 +23,8 @@ ENV APP_VERSION=$APP_VERSION
 RUN pnpm run build
 
 # Rust 服务端构建
-FROM ${REGISTRY}/library/rust:1.96-bookworm AS rust-builder
+# 与 CI 的 stable 工具链保持同一代次；固定小版本，避免浮动标签在构建时悄悄升级。
+FROM ${REGISTRY}/library/rust:1.100-bookworm AS rust-builder
 
 ARG APP_VERSION=dev
 ARG APT_MIRROR=mirrors.tuna.tsinghua.edu.cn
