@@ -56,12 +56,13 @@ case "$DATA_CHOWN" in
         fix_owner
         ;;
     *)
-        # auto：只检查数据根目录和一级子目录，发现不匹配才做完整修正，避免每次启动都全量遍历。
+        # auto：只看数据根目录、它的直接子目录，以及各子目录下的一层条目。
+        # 目的是抓住"往 downloads 里拷了一部漫画"这类最常见的属主不一致，同时
+        # 避免每次启动都遍历整库（几十万文件在 ARM NAS 上要几十秒）。
         need_fix=0
         for path in "$DATA_DIR" "$DATA_DIR/downloads" "$DATA_DIR/exports" "$DATA_DIR/tmp" "$DATA_DIR/logs" "$DATA_DIR/db" "$DATA_DIR/secrets" "$DATA_DIR/cache"; do
             [ -e "$path" ] || continue
-            owner=$(stat -c '%u:%g' "$path" 2>/dev/null || true)
-            if [ "$owner" != "$PUID:$PGID" ]; then
+            if find "$path" -maxdepth 1 \( ! -uid "$PUID" -o ! -gid "$PGID" \) -print -quit 2>/dev/null | grep -q .; then
                 need_fix=1
                 break
             fi
@@ -77,7 +78,7 @@ if [ "$PUID" = "0" ]; then
 fi
 
 if ! command -v setpriv >/dev/null 2>&1; then
-    log "镜像内缺少 setpriv，无法降权，请使用 DATA_UID 之外的部署方式或反馈问题"
+    log "镜像内缺少 setpriv，无法降权到 PUID/PGID，请提交 issue"
     exit 1
 fi
 
