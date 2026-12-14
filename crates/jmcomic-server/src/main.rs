@@ -3,6 +3,7 @@ mod config_service;
 mod db;
 mod error;
 mod maintenance;
+mod reader;
 mod routes;
 mod state;
 
@@ -171,6 +172,20 @@ fn build_router(state: ServerState) -> Router {
             post(routes::update_downloaded_comics),
         )
         .route("/api/v1/downloaded", get(routes::downloaded_comics))
+        .route("/api/v1/library/comics/:comic_id/cover", get(reader::cover))
+        .route(
+            "/api/v1/library/comics/:comic_id/chapters/:chapter_id/pages",
+            get(reader::pages),
+        )
+        .route(
+            "/api/v1/library/comics/:comic_id/chapters/:chapter_id/pages/:page",
+            get(reader::page_image),
+        )
+        .route(
+            "/api/v1/reading/progress",
+            get(reader::get_progress).put(reader::save_progress),
+        )
+        .route("/api/v1/reading/continue", get(reader::continue_reading))
         .route("/api/v1/exports/cbz", post(routes::export_cbz))
         .route("/api/v1/exports/pdf", post(routes::export_pdf))
         .route(

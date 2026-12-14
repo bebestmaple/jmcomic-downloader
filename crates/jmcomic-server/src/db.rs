@@ -19,7 +19,7 @@ use jmcomic_core::{
 };
 use rusqlite::{params, Connection, OptionalExtension};
 
-const CURRENT_SCHEMA_VERSION: i64 = 1;
+const CURRENT_SCHEMA_VERSION: i64 = 2;
 
 /// 下载任务快照里的漫画 JSON 通常包含整本章节列表，单个任务可能有几百 KB。
 /// 一个几百章的漫画会为每个章节各存一份完整列表，压缩后可以显著减少写入量和库体积。
@@ -44,6 +44,16 @@ pub struct SessionRow {
     pub username: String,
     pub expires_at: i64,
     pub last_seen_at: i64,
+}
+
+#[derive(Debug, Clone)]
+pub struct ReadingProgressRow {
+    pub comic_id: i64,
+    pub chapter_id: i64,
+    pub page: i64,
+    pub page_count: i64,
+    pub completed: bool,
+    pub updated_at: i64,
 }
 
 fn encode_task_json(value: &str) -> eyre::Result<String> {
@@ -294,6 +304,85 @@ impl Database {
             None => conn.execute("DELETE FROM sessions WHERE user_id = ?1", params![user_id])?,
         };
         Ok(deleted as u64)
+    }
+
+    pub fn get_reading_progress(
+        &self,
+        user_id: i64,
+        comic_id: i64,
+        chapter_id: i64,
+    ) -> eyre::Result<Option<ReadingProgressRow>> {
+        let conn = self.lock()?;
+        conn.query_row(
+            "SELECT comic_id, chapter_id, page, page_count, completed, updated_at
+             FROM reading_progress
+             WHERE user_id = ?1 AND comic_id = ?2 AND chapter_id = ?3",
+            params![user_id, comic_id, chapter_id],
+            reading_progress_from_row,
+        )
+        .optional()
+        .wrap_err("查询阅读进度失败")
+    }
+
+    /// 页码从 1 开始；`page = 0` 表示未读，`completed = 1` 表示已读完。
+    pub fn save_reading_progress(
+        &self,
+        user_id: i64,
+        comic_id: i64,
+        chapter_id: i64,
+        page: i64,
+        page_count: i64,
+        completed: bool,
+    ) -> eyre::Result<ReadingProgressRow> {
+        let conn = self.lock()?;
+        let now = now_unix();
+        conn.execute(
+            "INSERT INTO reading_progress
+                (user_id, comic_id, chapter_id, page, page_count, completed, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+             ON CONFLICT(user_id, comic_id, chapter_id) DO UPDATE SET
+                page = excluded.page,
+                page_count = excluded.page_count,
+                completed = excluded.completed,
+                updated_at = excluded.updated_at",
+            params![
+                user_id,
+                comic_id,
+                chapter_id,
+                page,
+                page_count,
+                i64::from(completed),
+                now
+            ],
+        )
+        .wrap_err("保存阅读进度失败")?;
+        Ok(ReadingProgressRow {
+            comic_id,
+            chapter_id,
+            page,
+            page_count,
+            completed,
+            updated_at: now,
+        })
+    }
+
+    /// 返回最近未读完的记录，供“继续阅读”使用。
+    pub fn recent_reading_progress(
+        &self,
+        user_id: i64,
+        limit: i64,
+    ) -> eyre::Result<Vec<ReadingProgressRow>> {
+        let limit = limit.clamp(1, 50);
+        let conn = self.lock()?;
+        let mut stmt = conn.prepare(
+            "SELECT comic_id, chapter_id, page, page_count, completed, updated_at
+             FROM reading_progress
+             WHERE user_id = ?1 AND completed = 0 AND page > 0
+             ORDER BY updated_at DESC
+             LIMIT ?2",
+        )?;
+        let rows = stmt.query_map(params![user_id, limit], reading_progress_from_row)?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
     }
 
     pub fn prune_sessions(&self) -> eyre::Result<u64> {
@@ -586,6 +675,17 @@ impl TaskStore for Database {
     }
 }
 
+fn reading_progress_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ReadingProgressRow> {
+    Ok(ReadingProgressRow {
+        comic_id: row.get(0)?,
+        chapter_id: row.get(1)?,
+        page: row.get(2)?,
+        page_count: row.get(3)?,
+        completed: row.get::<_, i64>(4)? != 0,
+        updated_at: row.get(5)?,
+    })
+}
+
 fn migrate(conn: &Connection) -> eyre::Result<()> {
     conn.execute_batch(
         r#"
@@ -612,6 +712,20 @@ fn migrate(conn: &Connection) -> eyre::Result<()> {
         );
         CREATE INDEX IF NOT EXISTS idx_sessions_user_id ON sessions(user_id);
         CREATE INDEX IF NOT EXISTS idx_sessions_expires_at ON sessions(expires_at);
+
+        CREATE TABLE IF NOT EXISTS reading_progress (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            comic_id INTEGER NOT NULL,
+            chapter_id INTEGER NOT NULL,
+            page INTEGER NOT NULL DEFAULT 0,
+            page_count INTEGER NOT NULL DEFAULT 0,
+            completed INTEGER NOT NULL DEFAULT 0,
+            updated_at INTEGER NOT NULL,
+            UNIQUE(user_id, comic_id, chapter_id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_reading_progress_recent
+            ON reading_progress(user_id, updated_at DESC);
 
         CREATE TABLE IF NOT EXISTS download_tasks (
             chapter_id INTEGER PRIMARY KEY,
@@ -699,6 +813,8 @@ pub fn now_unix() -> i64 {
 #[cfg(test)]
 mod tests {
     use super::{decode_task_json, encode_task_json};
+    use crate::db::Database;
+    use jmcomic_core::paths::AppPaths;
 
     #[test]
     fn task_json_roundtrip_and_legacy_passthrough() {
@@ -708,5 +824,106 @@ mod tests {
         assert_eq!(decode_task_json(&encoded).unwrap(), json);
         // 升级前保存的明文记录必须仍然可以读取。
         assert_eq!(decode_task_json(json).unwrap(), json);
+    }
+
+    #[test]
+    fn opening_v1_database_migrates_reading_progress_table() {
+        let root = std::env::temp_dir().join(format!(
+            "jmcomic-db-upgrade-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let paths = AppPaths {
+            data_dir: root.clone(),
+            download_dir: root.join("downloads"),
+            export_dir: root.join("exports"),
+            temp_dir: root.join("tmp"),
+            logs_dir: root.join("logs"),
+            db_path: root.join("db/jmcomic.db"),
+            secrets_dir: root.join("secrets"),
+            static_dir: root.join("dist"),
+        };
+        paths.create_dirs().unwrap();
+
+        let db = Database::open(&paths.db_path, &paths).unwrap();
+        drop(db);
+        {
+            let conn = rusqlite::Connection::open(&paths.db_path).unwrap();
+            conn.execute_batch("DROP TABLE reading_progress; PRAGMA user_version = 1;")
+                .unwrap();
+        }
+
+        let db = Database::open(&paths.db_path, &paths).unwrap();
+        let version: i64 = db
+            .lock()
+            .unwrap()
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, super::CURRENT_SCHEMA_VERSION);
+        let table_exists: i64 = db
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'reading_progress'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(table_exists, 1);
+
+        drop(db);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn reading_progress_roundtrip_and_continue_filter() {
+        let root = std::env::temp_dir().join(format!(
+            "jmcomic-db-progress-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let paths = AppPaths {
+            data_dir: root.clone(),
+            download_dir: root.join("downloads"),
+            export_dir: root.join("exports"),
+            temp_dir: root.join("tmp"),
+            logs_dir: root.join("logs"),
+            db_path: root.join("db/jmcomic.db"),
+            secrets_dir: root.join("secrets"),
+            static_dir: root.join("dist"),
+        };
+        paths.create_dirs().unwrap();
+        let db = Database::open(&paths.db_path, &paths).unwrap();
+        let user_id = db.create_user("reader-test", "hash").unwrap();
+
+        assert!(db
+            .get_reading_progress(user_id, 100, 200)
+            .unwrap()
+            .is_none());
+        db.save_reading_progress(user_id, 100, 200, 3, 10, false)
+            .unwrap();
+        let progress = db.get_reading_progress(user_id, 100, 200).unwrap().unwrap();
+        assert_eq!(
+            (progress.page, progress.page_count, progress.completed),
+            (3, 10, false)
+        );
+
+        let recent = db.recent_reading_progress(user_id, 5).unwrap();
+        assert_eq!(recent.len(), 1);
+        assert_eq!(recent[0].chapter_id, 200);
+
+        // 已读完的记录不再出现在“继续阅读”。
+        db.save_reading_progress(user_id, 100, 200, 10, 10, true)
+            .unwrap();
+        assert!(db.recent_reading_progress(user_id, 5).unwrap().is_empty());
+
+        drop(db);
+        std::fs::remove_dir_all(root).unwrap();
     }
 }
