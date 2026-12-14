@@ -6,6 +6,7 @@ import DownloadSettings from './components/DownloadSettings.vue'
 import NetworkSettings from './components/NetworkSettings.vue'
 import ExportSettings from './components/ExportSettings.vue'
 import ServerSettings from './components/ServerSettings.vue'
+import ReaderSettings from './components/ReaderSettings.vue'
 
 const store = useStore()
 
@@ -35,6 +36,9 @@ const currentTabName = ref<string>('download_settings')
           </n-tab-pane>
           <n-tab-pane name="export_settings" tab="导出相关">
             <ExportSettings />
+          </n-tab-pane>
+          <n-tab-pane name="reader_settings" tab="阅读相关">
+            <ReaderSettings />
           </n-tab-pane>
           <n-tab-pane name="server_settings" tab="服务端">
             <ServerSettings />

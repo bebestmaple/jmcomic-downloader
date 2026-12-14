@@ -2,13 +2,15 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { commands, PageInfo } from '../../bindings.ts'
 import { useStore } from '../../store.ts'
-import { NButton, NIcon, NSelect, NSlider, NSpin, NSwitch, useMessage } from 'naive-ui'
-import { PhArrowLeft, PhArrowsOut, PhCaretLeft, PhCaretRight, PhCheckCircle, PhGearSix, PhX } from '@phosphor-icons/vue'
+import { NButton, NCheckbox, NIcon, NSelect, NSlider, NSpin, NSwitch, useMessage } from 'naive-ui'
+import { PhArrowLeft, PhArrowsOut, PhCaretLeft, PhCaretRight, PhCheckCircle, PhGearSix, PhMoon, PhSkipBack, PhSkipForward, PhSun, PhX } from '@phosphor-icons/vue'
+import { readerTapAction, type ReaderTapAction } from './readerGestures.ts'
 
 type ReaderMode = 'paged' | 'webtoon'
 type ReaderDirection = 'ltr' | 'rtl'
 type ReaderFit = 'screen' | 'width' | 'height' | 'original'
 type ReaderBackground = 'black' | 'gray' | 'white'
+type ReaderTheme = 'auto' | 'light' | 'dark'
 
 type ReaderSettings = {
   mode: ReaderMode
@@ -16,6 +18,9 @@ type ReaderSettings = {
   fit: ReaderFit
   doublePage: boolean
   background: ReaderBackground
+  theme: ReaderTheme
+  tapZones: boolean
+  chapterTapZones: boolean
 }
 
 const SETTINGS_KEY = 'jmcomic.reader.settings.v1'
@@ -25,6 +30,9 @@ const DEFAULT_SETTINGS: ReaderSettings = {
   fit: 'screen',
   doublePage: false,
   background: 'black',
+  theme: 'auto',
+  tapZones: true,
+  chapterTapZones: true,
 }
 
 function loadSettings(): ReaderSettings {
@@ -50,6 +58,8 @@ const error = ref('')
 const zoom = ref(1)
 const settingsShowing = ref(false)
 const isFullscreen = ref(false)
+const chromeVisible = ref(true)
+const systemDark = ref(window.matchMedia('(prefers-color-scheme: dark)').matches)
 const webtoonScrollRef = ref<HTMLElement>()
 const pagedScrollRef = ref<HTMLElement>()
 const readerRootRef = ref<HTMLElement>()
@@ -65,6 +75,8 @@ let touchStartY = 0
 let touchActive = false
 let previousBodyOverflow = ''
 let webtoonPageElements: HTMLElement[] = []
+let themeMediaQuery: MediaQueryList | undefined
+let suppressTapUntil = 0
 
 const session = computed(() => store.readerSession)
 const comic = computed(() => session.value?.comic)
@@ -96,6 +108,27 @@ const pageBackground = computed(() => {
   }
 })
 const imageColor = computed(() => (settings.background === 'white' ? '#172033' : '#f8fafc'))
+const isDark = computed(() => {
+  if (settings.theme === 'auto') {
+    return systemDark.value
+  }
+  return settings.theme === 'dark'
+})
+const readerStyle = computed(() => ({
+  '--reader-chrome-bg': isDark.value ? 'rgba(0, 0, 0, 0.62)' : 'rgba(255, 255, 255, 0.9)',
+  '--reader-chrome-border': isDark.value ? 'rgba(255, 255, 255, 0.1)' : 'rgba(15, 23, 42, 0.12)',
+  '--reader-fg': isDark.value ? 'rgba(255, 255, 255, 0.94)' : '#172033',
+  '--reader-muted': isDark.value ? 'rgba(255, 255, 255, 0.5)' : 'rgba(23, 32, 51, 0.58)',
+  '--reader-hover': isDark.value ? 'rgba(255, 255, 255, 0.1)' : 'rgba(23, 32, 51, 0.08)',
+  '--reader-panel': isDark.value ? '#151820' : '#ffffff',
+  '--reader-panel-border': isDark.value ? 'rgba(255, 255, 255, 0.1)' : 'rgba(15, 23, 42, 0.12)',
+  '--reader-zone': isDark.value ? 'rgba(255, 255, 255, 0.18)' : 'rgba(15, 23, 42, 0.18)',
+}))
+const themeOptions = [
+  { label: '跟随系统', value: 'auto' },
+  { label: '白天模式', value: 'light' },
+  { label: '夜晚模式', value: 'dark' },
+]
 const fitOptions = [
   { label: '适应屏幕', value: 'screen' },
   { label: '适应宽度', value: 'width' },
@@ -358,6 +391,7 @@ async function loadChapter(chapterId: number, targetPage?: number) {
     const preferredPage =
       targetPage !== undefined && targetPage > 0 ? targetPage : progress?.page && progress.page > 0 ? progress.page : 1
     page.value = normalizePage(preferredPage)
+    zoom.value = 1
     activeSession.chapterId = chapterId
     activeSession.page = page.value
     store.updateReaderPage(page.value)
@@ -470,6 +504,61 @@ function onSliderChange(value: number | number[]) {
   setPage(value)
 }
 
+function toggleChrome() {
+  settingsShowing.value = false
+  chromeVisible.value = !chromeVisible.value
+}
+
+function toggleDayNight() {
+  settings.theme = isDark.value ? 'light' : 'dark'
+}
+
+function onSystemThemeChange(event: MediaQueryListEvent) {
+  systemDark.value = event.matches
+}
+
+function handleReaderTap(event: MouseEvent) {
+  if (loading.value || performance.now() < suppressTapUntil || settingsShowing.value || isInteractiveTarget(event.target)) {
+    return
+  }
+  if (!settings.tapZones) {
+    return
+  }
+  const container = event.currentTarget
+  if (!(container instanceof HTMLElement)) {
+    return
+  }
+  const rect = container.getBoundingClientRect()
+  if (rect.width <= 0) {
+    return
+  }
+  const ratio = (event.clientX - rect.left) / rect.width
+  const action: ReaderTapAction = readerTapAction(ratio, settings.direction, settings.chapterTapZones)
+  if (action === 'none') {
+    return
+  }
+  if (action === 'menu') {
+    toggleChrome()
+    return
+  }
+  // 点中翻页/切章区域后自动收起菜单，避免遮挡画面。
+  chromeVisible.value = false
+  switch (action) {
+    case 'previousChapter':
+      void previousChapter()
+      break
+    case 'previousPage':
+      previousPage()
+      break
+    case 'nextPage':
+      nextPage()
+      break
+    case 'nextChapter':
+      void nextChapter()
+      break
+  }
+}
+
 function isInteractiveTarget(target: EventTarget | null): boolean {
   return (
     target instanceof HTMLElement &&
@@ -478,7 +567,7 @@ function isInteractiveTarget(target: EventTarget | null): boolean {
 }
 
 function onTouchStart(event: TouchEvent) {
-  if (settings.mode !== 'paged' || event.touches.length !== 1 || isInteractiveTarget(event.target)) {
+  if (event.touches.length !== 1 || isInteractiveTarget(event.target)) {
     touchActive = false
     return
   }
@@ -488,7 +577,7 @@ function onTouchStart(event: TouchEvent) {
 }
 
 function onTouchEnd(event: TouchEvent) {
-  if (!touchActive || settings.mode !== 'paged' || event.changedTouches.length !== 1) {
+  if (!touchActive || event.changedTouches.length !== 1) {
     touchActive = false
     return
   }
@@ -499,6 +588,13 @@ function onTouchEnd(event: TouchEvent) {
   }
   const dx = end.clientX - touchStartX
   const dy = end.clientY - touchStartY
+  if (Math.abs(dx) > 12 || Math.abs(dy) > 12) {
+    // 浏览器在 touchend 后还会补发 click；滑动翻页不能再次触发点击分区。
+    suppressTapUntil = performance.now() + 400
+  }
+  if (settings.mode !== 'paged') {
+    return
+  }
   // 只处理明确水平滑动，避免和浏览器纵向滚动、返回手势冲突。
   if (Math.abs(dx) < 48 || Math.abs(dx) < Math.abs(dy) * 1.2) {
     return
@@ -618,6 +714,8 @@ onMounted(async () => {
   window.addEventListener('keydown', onKeydown)
   window.addEventListener('pagehide', onPageHide)
   document.addEventListener('fullscreenchange', onFullscreenChange)
+  themeMediaQuery = window.matchMedia('(prefers-color-scheme: dark)')
+  themeMediaQuery.addEventListener('change', onSystemThemeChange)
   previousBodyOverflow = document.body.style.overflow
   document.body.style.overflow = 'hidden'
   await nextTick()
@@ -638,6 +736,7 @@ onBeforeUnmount(() => {
   window.removeEventListener('keydown', onKeydown)
   window.removeEventListener('pagehide', onPageHide)
   document.removeEventListener('fullscreenchange', onFullscreenChange)
+  themeMediaQuery?.removeEventListener('change', onSystemThemeChange)
   document.body.style.overflow = previousBodyOverflow
   if (saveTimer !== undefined) {
     window.clearTimeout(saveTimer)
@@ -657,31 +756,44 @@ onBeforeUnmount(() => {
   <div
     ref="readerRootRef"
     tabindex="-1"
-    class="fixed inset-0 z-[120] flex flex-col bg-[#08090d] text-white outline-none"
+    class="fixed inset-0 z-[120] overflow-hidden outline-none"
     role="dialog"
     aria-modal="true"
-    :aria-label="comic === undefined ? '阅读器' : `阅读 ${comic.name}`">
+    :aria-label="comic === undefined ? '阅读器' : `阅读 ${comic.name}`"
+    :style="[readerStyle, { backgroundColor: pageBackground }]">
     <header
-      class="flex h-14 shrink-0 items-center gap-2 border-b border-white/10 bg-black/55 px-3 backdrop-blur md:px-5">
+      class="reader-chrome absolute inset-x-0 top-0 z-40 flex min-h-14 items-center gap-2 border-b px-3 pt-[env(safe-area-inset-top)] backdrop-blur transition duration-200 md:px-5"
+      :class="chromeVisible ? 'translate-y-0 opacity-100' : '-translate-y-full opacity-0 pointer-events-none'">
       <button type="button" class="reader-bar-button shrink-0" aria-label="退出阅读" @click="closeReader">
         <n-icon :size="20"><PhArrowLeft /></n-icon>
       </button>
 
       <div class="min-w-0 flex-1">
-        <div class="truncate text-[13px] font-600 leading-5 text-white/95">
+        <div class="reader-text truncate text-[13px] font-600 leading-5">
           {{ activeChapter?.chapterTitle ?? '阅读' }}
         </div>
-        <div class="truncate text-[10px] leading-4 text-white/45">{{ comic?.name }}</div>
+        <div class="reader-muted truncate text-[10px] leading-4">{{ comic?.name }}</div>
       </div>
 
-      <div class="flex shrink-0 items-center gap-1.5">
-        <span class="hidden rounded-full bg-white/8 px-2 py-1 text-[10px] tabular-nums text-white/55 sm:block">
+      <div class="flex shrink-0 items-center gap-1">
+        <span class="reader-chip hidden rounded-full px-2 py-1 text-[10px] tabular-nums sm:block">
           {{ page }} / {{ pageCount || '-' }}
         </span>
         <button
           type="button"
           class="reader-bar-button"
-          :class="{ 'bg-white/15': settingsShowing }"
+          :title="isDark ? '切换到白天模式' : '切换到夜晚模式'"
+          :aria-label="isDark ? '切换到白天模式' : '切换到夜晚模式'"
+          @click="toggleDayNight">
+          <n-icon :size="18">
+            <PhSun v-if="isDark" />
+            <PhMoon v-else />
+          </n-icon>
+        </button>
+        <button
+          type="button"
+          class="reader-bar-button"
+          :class="{ 'reader-active': settingsShowing }"
           title="阅读设置"
           aria-label="阅读设置"
           @click="settingsShowing = !settingsShowing">
@@ -689,8 +801,8 @@ onBeforeUnmount(() => {
         </button>
         <button
           type="button"
-          class="reader-bar-button hidden sm:flex"
-          :class="{ 'bg-white/15': isFullscreen }"
+          class="reader-bar-button reader-wide-only"
+          :class="{ 'reader-active': isFullscreen }"
           title="全屏"
           aria-label="全屏"
           @click="toggleFullscreen">
@@ -703,12 +815,16 @@ onBeforeUnmount(() => {
     </header>
 
     <main
-      class="relative min-h-0 flex-1"
+      class="absolute inset-0 touch-pan-y"
       :style="{ backgroundColor: pageBackground }"
+      @click="handleReaderTap"
       @touchstart.passive="onTouchStart"
       @touchend.passive="onTouchEnd"
       @touchcancel.passive="onTouchCancel">
-      <div v-if="settings.mode === 'paged'" ref="pagedScrollRef" class="h-full w-full overflow-auto overscroll-contain">
+      <div
+        v-if="settings.mode === 'paged'"
+        ref="pagedScrollRef"
+        class="h-full w-full overflow-auto overscroll-contain">
         <div class="flex h-full min-h-full w-full items-center justify-center p-2 md:p-4">
           <div
             class="reader-stage flex h-full w-full items-center justify-center gap-0"
@@ -721,6 +837,7 @@ onBeforeUnmount(() => {
               :alt="`第 ${item.page} 页`"
               class="block h-auto w-auto max-h-full max-w-full object-contain select-none"
               :style="imageStyle"
+              :fetchpriority="item.page === page ? 'high' : 'auto'"
               draggable="false"
               decoding="async"
               @error="onImageError(item)" />
@@ -740,6 +857,7 @@ onBeforeUnmount(() => {
               :alt="`第 ${item.page} 页`"
               class="block h-auto w-full select-none"
               :loading="item.page <= 2 || Math.abs(item.page - page) <= 2 ? 'eager' : 'lazy'"
+              :fetchpriority="item.page === page ? 'high' : 'auto'"
               decoding="async"
               draggable="false"
               @error="onImageError(item)" />
@@ -748,13 +866,13 @@ onBeforeUnmount(() => {
         </div>
       </div>
 
-      <div v-if="loading" class="absolute inset-0 flex items-center justify-center bg-black/45 backdrop-blur-sm">
+      <div v-if="loading" class="absolute inset-0 z-20 flex items-center justify-center bg-black/45 backdrop-blur-sm">
         <n-spin size="large" />
       </div>
 
       <div
         v-if="error !== ''"
-        class="absolute inset-x-4 top-4 z-10 mx-auto flex max-w-xl items-start gap-3 rounded-2xl border border-red-400/20 bg-[#2a1518]/95 p-3 text-red-100 shadow-2xl">
+        class="absolute inset-x-4 top-[calc(3.75rem+env(safe-area-inset-top))] z-30 mx-auto flex max-w-xl items-start gap-3 rounded-2xl border border-red-400/20 bg-[#2a1518]/95 p-3 text-red-100 shadow-2xl">
         <div class="min-w-0 flex-1 text-[12px] leading-5">{{ error }}</div>
         <button type="button" class="shrink-0 text-[11px] font-600 text-red-200 underline" @click="retry">重试</button>
         <button
@@ -767,16 +885,18 @@ onBeforeUnmount(() => {
       </div>
     </main>
 
-    <footer class="shrink-0 border-t border-white/10 bg-black/60 px-2 py-2 backdrop-blur md:px-5">
+    <footer
+      class="reader-chrome absolute inset-x-0 bottom-0 z-40 border-t px-2 pt-2 pb-[calc(0.5rem+env(safe-area-inset-bottom))] backdrop-blur transition duration-200 md:px-5"
+      :class="chromeVisible ? 'translate-y-0 opacity-100' : 'translate-y-full opacity-0 pointer-events-none'">
       <div class="flex items-center gap-1.5 md:gap-3">
         <button
           type="button"
-          class="reader-bar-button hidden sm:flex"
+          class="reader-bar-button reader-wide-only"
           :disabled="!hasPreviousChapter"
           title="上一话"
           aria-label="上一话"
           @click="previousChapter">
-          <n-icon :size="18"><PhCaretLeft /></n-icon>
+          <n-icon :size="18"><PhSkipBack /></n-icon>
         </button>
 
         <button
@@ -800,7 +920,7 @@ onBeforeUnmount(() => {
             @update:value="onSliderChange" />
         </div>
 
-        <span class="w-[68px] shrink-0 text-center text-[11px] tabular-nums text-white/70">
+        <span class="reader-text w-[68px] shrink-0 text-center text-[11px] tabular-nums">
           {{ page }} / {{ pageCount || '-' }}
         </span>
 
@@ -816,29 +936,30 @@ onBeforeUnmount(() => {
 
         <button
           type="button"
-          class="reader-bar-button hidden sm:flex"
+          class="reader-bar-button reader-wide-only"
           :disabled="!hasNextChapter"
           title="下一话"
           aria-label="下一话"
           @click="nextChapter">
-          <n-icon :size="18"><PhCaretRight /></n-icon>
+          <n-icon :size="18"><PhSkipForward /></n-icon>
         </button>
       </div>
 
-      <div class="mt-1 flex items-center justify-between px-1 text-[10px] text-white/40">
+      <div class="reader-muted mt-1 flex items-center justify-between px-1 text-[10px]">
         <span class="truncate">{{ activeChapter?.chapterTitle }}</span>
-        <span class="hidden sm:block">方向键翻页 · F 全屏 · Esc 退出</span>
+        <span class="hidden md:block">方向键翻页 · F 全屏 · Esc 退出</span>
+        <span v-if="settings.tapZones" class="sm:hidden">轻点中间唤出菜单</span>
       </div>
     </footer>
 
-    <div v-if="settingsShowing" class="absolute inset-0 z-30 bg-black/35" @click.self="settingsShowing = false">
+    <div v-if="settingsShowing" class="absolute inset-0 z-50 bg-black/35" @click.self="settingsShowing = false">
       <section
-        class="absolute right-2 top-16 max-h-[calc(100vh-5rem)] w-[min(92vw,330px)] overflow-y-auto overscroll-contain rounded-2xl border border-white/10 bg-[#151820] p-4 text-white shadow-2xl md:right-4">
+        class="reader-panel absolute inset-x-2 bottom-2 max-h-[72dvh] overflow-y-auto overscroll-contain rounded-2xl border p-4 shadow-2xl sm:inset-x-auto sm:right-3 sm:top-[calc(4.5rem+env(safe-area-inset-top))] sm:bottom-auto sm:w-[min(92vw,340px)] sm:max-h-[calc(100dvh-6.5rem)]">
         <div class="mb-4 flex items-center justify-between">
-          <h2 class="text-[14px] font-700">阅读设置</h2>
+          <h2 class="reader-text text-[14px] font-700">阅读设置</h2>
           <button
             type="button"
-            class="border-0 bg-transparent text-white/55 hover:text-white"
+            class="reader-bar-button"
             aria-label="关闭设置"
             @click="settingsShowing = false">
             <n-icon :size="18"><PhX /></n-icon>
@@ -847,17 +968,22 @@ onBeforeUnmount(() => {
 
         <div class="space-y-3">
           <label class="block">
-            <span class="mb-1 block text-[11px] text-white/55">阅读模式</span>
+            <span class="reader-muted mb-1 block text-[11px]">界面主题</span>
+            <n-select v-model:value="settings.theme" size="small" :options="themeOptions" />
+          </label>
+
+          <label class="block">
+            <span class="reader-muted mb-1 block text-[11px]">阅读模式</span>
             <n-select v-model:value="settings.mode" size="small" :options="modeOptions" />
           </label>
 
           <label class="block">
-            <span class="mb-1 block text-[11px] text-white/55">阅读方向</span>
+            <span class="reader-muted mb-1 block text-[11px]">阅读方向</span>
             <n-select v-model:value="settings.direction" size="small" :options="directionOptions" />
           </label>
 
           <label class="block">
-            <span class="mb-1 block text-[11px] text-white/55">缩放方式</span>
+            <span class="reader-muted mb-1 block text-[11px]">缩放方式</span>
             <n-select
               v-model:value="settings.fit"
               size="small"
@@ -865,16 +991,16 @@ onBeforeUnmount(() => {
               :disabled="settings.mode === 'webtoon'" />
           </label>
 
-          <div class="flex items-center justify-between rounded-xl bg-white/5 px-3 py-2">
+          <div class="reader-subtle flex items-center justify-between rounded-xl px-3 py-2">
             <div>
-              <div class="text-[12px] text-white/80">双页模式</div>
-              <div class="mt-0.5 text-[10px] text-white/35">第一页单页，奇数尾页并入双页</div>
+              <div class="reader-text text-[12px]">双页模式</div>
+              <div class="reader-muted mt-0.5 text-[10px]">第一页单页，奇数尾页并入双页</div>
             </div>
             <n-switch v-model:value="settings.doublePage" size="small" :disabled="settings.mode === 'webtoon'" />
           </div>
 
           <div>
-            <div class="mb-1 flex items-center justify-between text-[11px] text-white/55">
+            <div class="reader-muted mb-1 flex items-center justify-between text-[11px]">
               <span>页面缩放{{ settings.mode === 'webtoon' ? '（翻页模式可用）' : '' }}</span>
               <span class="tabular-nums">{{ Math.round(zoom * 100) }}%</span>
             </div>
@@ -904,7 +1030,7 @@ onBeforeUnmount(() => {
           </div>
 
           <div>
-            <span class="mb-1 block text-[11px] text-white/55">背景</span>
+            <span class="reader-muted mb-1 block text-[11px]">背景</span>
             <div class="flex gap-2">
               <button
                 v-for="option in backgroundOptions"
@@ -914,7 +1040,7 @@ onBeforeUnmount(() => {
                 :class="
                   settings.background === option.value
                     ? 'border-[#f97316]/60 bg-[#f97316]/15 text-[#fdba74]'
-                    : 'border-white/10 bg-transparent text-white/55 hover:border-white/25'
+                    : 'reader-border reader-muted hover:opacity-80'
                 "
                 @click="settings.background = option.value">
                 {{ option.label }}
@@ -922,7 +1048,28 @@ onBeforeUnmount(() => {
             </div>
           </div>
 
-          <div class="grid grid-cols-2 gap-2 border-t border-white/10 pt-3">
+          <div class="reader-border rounded-xl border p-3">
+            <div class="flex items-center justify-between gap-3">
+              <div>
+                <div class="reader-text text-[12px]">点击分区</div>
+                <div class="reader-muted mt-0.5 text-[10px]">
+                  左侧边缘上一话 · 左区上一页 · 中间唤出菜单 · 右区下一页 · 右侧边缘下一话
+                </div>
+              </div>
+              <n-switch v-model:value="settings.tapZones" size="small" />
+            </div>
+            <div class="mt-2 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+              <div class="reader-muted text-[10px]">误触时关闭边缘切章，仍可左右翻页和点中间唤出菜单</div>
+              <n-checkbox
+                v-model:checked="settings.chapterTapZones"
+                size="small"
+                :disabled="!settings.tapZones">
+                边缘切章
+              </n-checkbox>
+            </div>
+          </div>
+
+          <div class="reader-border grid grid-cols-2 gap-2 border-t pt-3">
             <n-button size="small" secondary @click="markRead">
               <template #icon>
                 <n-icon><PhCheckCircle /></n-icon>
@@ -938,10 +1085,64 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
+.reader-chrome {
+  background-color: var(--reader-chrome-bg);
+  border-color: var(--reader-chrome-border);
+  color: var(--reader-fg);
+}
+
+.reader-panel {
+  background-color: var(--reader-panel);
+  border-color: var(--reader-panel-border);
+  color: var(--reader-fg);
+}
+
+.reader-text {
+  color: var(--reader-fg);
+}
+
+.reader-muted {
+  color: var(--reader-muted);
+}
+
+.reader-border {
+  border-color: var(--reader-panel-border);
+}
+
+.reader-subtle {
+  background-color: var(--reader-hover);
+}
+
+.reader-chip {
+  background-color: var(--reader-hover);
+  color: var(--reader-muted);
+}
+
+.reader-active {
+  background-color: var(--reader-hover);
+  color: var(--reader-fg);
+}
+
 .reader-bar-button {
   border: 0;
   background-color: transparent;
-  @apply flex h-9 w-9 cursor-pointer items-center justify-center rounded-full text-white/65 transition hover:bg-white/10 hover:text-white disabled:cursor-not-allowed disabled:opacity-30;
+  color: var(--reader-muted);
+  @apply flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-full transition disabled:cursor-not-allowed disabled:opacity-30;
+}
+
+.reader-bar-button:hover {
+  background-color: var(--reader-hover);
+  color: var(--reader-fg);
+}
+
+.reader-wide-only {
+  display: none;
+}
+
+@media (min-width: 640px) {
+  .reader-wide-only {
+    display: flex;
+  }
 }
 
 .reader-stage {

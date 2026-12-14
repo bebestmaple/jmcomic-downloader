@@ -236,7 +236,8 @@ fn build_router(state: ServerState) -> Router {
 ///
 /// 如果直接用 `fallback_service(ServeDir)`，访问不存在的接口会拿到 200 的
 /// `index.html`，前端会把 HTML 当成 JSON 解析，错误信息完全失真。
-/// 给所有响应补上基础安全头；接口响应禁止缓存，避免代理或浏览器保存账号、任务等敏感数据。
+/// 给所有响应补上基础安全头；接口响应默认禁止缓存，避免代理或浏览器保存账号、任务等敏感数据。
+/// 阅读器图片会显式设置长缓存，这里必须保留端点自己的 Cache-Control。
 fn apply_security_headers<B>(response: &mut axum::response::Response<B>, is_api: bool) {
     let headers = response.headers_mut();
     headers.insert(
@@ -255,7 +256,7 @@ fn apply_security_headers<B>(response: &mut axum::response::Response<B>, is_api:
         HeaderName::from_static("permissions-policy"),
         HeaderValue::from_static("geolocation=(), microphone=(), camera=()"),
     );
-    if is_api {
+    if is_api && !headers.contains_key(header::CACHE_CONTROL) {
         headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     }
 }
@@ -432,7 +433,9 @@ async fn shutdown_signal() {
 
 #[cfg(test)]
 mod tests {
-    use super::{listen_addr, DEFAULT_PORT};
+    use axum::{body::Body, http::header, http::HeaderValue, response::Response};
+
+    use super::{apply_security_headers, listen_addr, DEFAULT_PORT};
 
     #[test]
     fn default_port_is_uncommon() {
@@ -467,5 +470,32 @@ mod tests {
     fn invalid_port_returns_error() {
         assert!(listen_addr(None, Some("abc")).is_err());
         assert!(listen_addr(None, Some("0")).is_err());
+    }
+
+    #[test]
+    fn api_cache_control_keeps_endpoint_header_and_defaults_to_no_store() {
+        let mut response = Response::new(Body::empty());
+        response.headers_mut().insert(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static("private, max-age=31536000, immutable"),
+        );
+        apply_security_headers(&mut response, true);
+        assert_eq!(
+            response
+                .headers()
+                .get(header::CACHE_CONTROL)
+                .and_then(|value| value.to_str().ok()),
+            Some("private, max-age=31536000, immutable")
+        );
+
+        let mut response = Response::new(Body::empty());
+        apply_security_headers(&mut response, true);
+        assert_eq!(
+            response
+                .headers()
+                .get(header::CACHE_CONTROL)
+                .and_then(|value| value.to_str().ok()),
+            Some("no-store")
+        );
     }
 }

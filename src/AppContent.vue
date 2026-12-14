@@ -172,7 +172,7 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <div v-if="store.config !== undefined" class="flex h-screen overflow-hidden bg-[#f5f6f8] text-[#172033]">
+  <div v-if="store.config !== undefined" class="flex h-[100dvh] overflow-hidden bg-[#f5f6f8] text-[#172033]">
     <DownloadEventsBridge />
 
     <aside class="hidden w-[236px] shrink-0 lg:flex">

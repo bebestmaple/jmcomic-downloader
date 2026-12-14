@@ -85,11 +85,26 @@ Dockerfile 使用 BuildKit 缓存 Cargo 依赖和 pnpm 包；需要 Docker 23+�
 本地库存卡片、漫画详情页和章节下载列表都可以直接进入阅读器，只读取已下载完成的章节：
 
 - 阅读模式支持单页翻页和 Webtoon 纵向滚动；翻页模式可切换单页/双页、从左到右/从右到左，以及适应屏幕、宽度、高度和原始尺寸。
-- 键盘方向键、PageUp/PageDown、空格、F 全屏、Esc 退出；移动端支持左右滑动翻页。阅读设置保存在浏览器本地，阅读进度保存在 SQLite。
-- 页面图片按需流式读取，支持 Range 和 ETag；服务端不会为显示而解码整张大图。
+- 手机和平板自动使用全屏阅读：上下工具栏变成浮层，点击画面中间可显示或隐藏；手机底部设置面板可滚动，平板和桌面显示在右上角。
+- 点击分区默认是“左侧边缘上一话、左区上一页、中间唤出菜单、右区下一页、右侧边缘下一话”；不想用边缘切章时可在阅读设置中关闭，只保留左右翻页和中间菜单。RTL 只交换翻页方向，切章方向保持物理左右。
+- 移动端支持左右滑动翻页；滑动后的补发 click 会被抑制，避免误触点击分区。键盘方向键、PageUp/PageDown、空格、F 全屏、Esc 退出在桌面端可用。阅读设置保存在浏览器本地，阅读进度保存在 SQLite。
+- 页面图片按需流式读取，支持 Range、ETag 和版本化 URL；版本匹配时返回 `private, max-age=31536000, immutable`，浏览器可以长期缓存，文件更新后 URL 自动变化。
 - 接口只接受漫画/章节 ID，章节目录和封面会校验必须位于 `DOWNLOAD_DIR` 内，并跳过符号链接文件。
 
 阅读进度接口为 `GET/PUT /api/v1/reading/progress`，继续阅读为 `GET /api/v1/reading/continue`。
+
+阅读图片转码默认关闭，开启后由服务端根据浏览器 `Accept` 选择格式，并在 `DATA_DIR/cache/reader-images` 缓存转换结果：
+
+- `readerImageTranscodeEnabled`：是否在阅读时转码，默认 `false`。
+- `readerImageTranscodeFormat`：`Auto`、`Jpeg`、`Webp`、`Png`，默认 `Auto`。Auto 对 PNG/GIF/BMP 优先无损 WebP，其他优先 JPEG。
+- `readerImageQuality`：JPEG 质量，1–100，默认 82。
+- `readerImageMaxPixelsMegapixels`：允许转码的最大像素数，默认 48MP；超过时直接返回原图，避免解码前占满内存。
+- `readerImageCacheTtlHours`：缓存保留时间，默认 24 小时，最小 1 小时。
+- `readerImageCacheMaxMb`：缓存容量上限，默认 512MB，`0` 表示不限制；超限按最久未访问淘汰。
+
+转码是 CPU 和内存密集型操作，默认关闭；开启后并发按可用核心数的一半限制在 1–4，双核 NAS 只跑 1 个转码。只有转换结果严格小于原图时才写入缓存，失败一律回退原图。AVIF 可以由浏览器直接显示原图，但服务端不做 AVIF 编码，因为低配 ARM 上编码慢且内存开销高。
+
+当前阅读器只读取已下载的章节目录，不直接读取 ZIP/CBZ。后续如果接入归档阅读，建议把章节页来源抽象成“目录/归档”两种：页面清单读 ZIP central directory，缓存键使用归档 mtime、大小和 entry 名，解压到独立缓存后再走现有的 Range/ETag 与转码缓存；同时限制单 entry 大小和解压比，跳过 `ComicInfo.xml`，并校验归档路径位于 `DOWNLOAD_DIR` 或 `EXPORT_DIR` 内。
 
 ## 主要环境变量
 

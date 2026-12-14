@@ -70,6 +70,9 @@ async fn run_daily_maintenance(state: ServerState) -> eyre::Result<()> {
     let log_days = config.log_retention_days;
     let export_days = config.export_retention_days;
     let zip_ttl = Duration::from_secs(config.download_temp_zip_ttl_minutes.max(1) * 60);
+    let reader_cache_dir = paths.data_dir.join(crate::reader::READER_CACHE_DIR);
+    let reader_cache_ttl = Duration::from_secs(config.reader_image_cache_ttl_hours.max(1) * 3600);
+    let reader_cache_max_bytes = config.reader_image_cache_max_mb.saturating_mul(1024 * 1024);
 
     tokio::task::spawn_blocking(move || {
         let orphan = cleanup_orphan_temp_dirs(&paths.download_dir, &active, retention)?;
@@ -86,9 +89,24 @@ async fn run_daily_maintenance(state: ServerState) -> eyre::Result<()> {
             0
         };
         let logs = logger::prune_file_logs(&paths.logs_dir, log_days).unwrap_or(0);
+        let reader_cache = crate::reader::cleanup_reader_image_cache(
+            &reader_cache_dir,
+            reader_cache_ttl,
+            reader_cache_max_bytes,
+        )?;
         info!(
             orphan,
-            zips, exports, logs, pruned_audit, pruned_exports, pruned_tasks, "日常维护完成"
+            zips,
+            exports,
+            logs,
+            reader_cache_expired = reader_cache.expired,
+            reader_cache_oversize = reader_cache.oversize,
+            reader_cache_temporary = reader_cache.temporary,
+            reader_cache_freed_bytes = reader_cache.freed_bytes,
+            pruned_audit,
+            pruned_exports,
+            pruned_tasks,
+            "日常维护完成"
         );
         Ok::<_, eyre::Report>(())
     })

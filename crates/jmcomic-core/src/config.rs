@@ -60,6 +60,24 @@ pub struct Config {
     /// 导出临时 ZIP 过期分钟数
     #[serde(default = "default_download_temp_zip_ttl_minutes")]
     pub download_temp_zip_ttl_minutes: u64,
+    /// 阅读时是否把图片转成浏览器更容易复用的格式。默认关闭，避免低配 NAS 被转码占满 CPU。
+    #[serde(default)]
+    pub reader_image_transcode_enabled: bool,
+    /// 阅读图片转码目标；`Auto` 会按浏览器 Accept 和源格式选择更合适的格式。
+    #[serde(default)]
+    pub reader_image_transcode_format: ReaderImageTranscodeFormat,
+    /// JPEG 转码质量；WebP/PNG 为无损编码，不使用该值。
+    #[serde(default = "default_reader_image_quality")]
+    pub reader_image_quality: u8,
+    /// 阅读图片缓存保留小时数；维护任务按最后访问时间清理。
+    #[serde(default = "default_reader_image_cache_ttl_hours")]
+    pub reader_image_cache_ttl_hours: u64,
+    /// 阅读图片缓存上限 MB；0 表示不限制。
+    #[serde(default = "default_reader_image_cache_max_mb")]
+    pub reader_image_cache_max_mb: u64,
+    /// 单张图片允许转码的最大像素数，单位百万像素；超过则直接返回原图，防止低内存设备 OOM。
+    #[serde(default = "default_reader_image_max_pixels_megapixels")]
+    pub reader_image_max_pixels_megapixels: u64,
 }
 
 impl Config {
@@ -101,6 +119,12 @@ impl Config {
             orphan_temp_retention_hours: default_orphan_temp_retention_hours(),
             log_retention_days: default_log_retention_days(),
             download_temp_zip_ttl_minutes: default_download_temp_zip_ttl_minutes(),
+            reader_image_transcode_enabled: false,
+            reader_image_transcode_format: ReaderImageTranscodeFormat::default(),
+            reader_image_quality: default_reader_image_quality(),
+            reader_image_cache_ttl_hours: default_reader_image_cache_ttl_hours(),
+            reader_image_cache_max_mb: default_reader_image_cache_max_mb(),
+            reader_image_max_pixels_megapixels: default_reader_image_max_pixels_megapixels(),
         }
     }
 
@@ -160,6 +184,11 @@ impl Config {
         self.orphan_temp_retention_hours = self.orphan_temp_retention_hours.clamp(1, 720);
         self.log_retention_days = self.log_retention_days.clamp(1, 3650);
         self.download_temp_zip_ttl_minutes = self.download_temp_zip_ttl_minutes.clamp(1, 1440);
+        self.reader_image_quality = self.reader_image_quality.clamp(1, 100);
+        self.reader_image_cache_ttl_hours = self.reader_image_cache_ttl_hours.clamp(1, 8760);
+        self.reader_image_cache_max_mb = self.reader_image_cache_max_mb.min(10_240);
+        self.reader_image_max_pixels_megapixels =
+            self.reader_image_max_pixels_megapixels.clamp(1, 200);
 
         if self.proxy_port == 0 {
             self.proxy_port = 7890;
@@ -240,6 +269,18 @@ fn default_log_retention_days() -> u64 {
 fn default_download_temp_zip_ttl_minutes() -> u64 {
     60
 }
+fn default_reader_image_quality() -> u8 {
+    82
+}
+fn default_reader_image_cache_ttl_hours() -> u64 {
+    24
+}
+fn default_reader_image_cache_max_mb() -> u64 {
+    512
+}
+fn default_reader_image_max_pixels_megapixels() -> u64 {
+    48
+}
 
 #[derive(Default, Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
 pub enum ApiDomainMode {
@@ -274,6 +315,31 @@ pub enum ExportSkipMode {
     SkipExisting,
     /// 跳过曾导出过的章节（即使本地文件已删除）
     SkipExported,
+}
+
+/// 阅读图片转码目标。
+#[derive(Default, Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub enum ReaderImageTranscodeFormat {
+    /// 按浏览器 Accept 和源格式自动选择；不保证一定比原图小。
+    #[default]
+    Auto,
+    /// 有损 JPEG，编码最快，适合照片型页面。
+    Jpeg,
+    /// 无损 WebP，适合带透明或线条型页面，编码比 JPEG 慢。
+    Webp,
+    /// 无损 PNG，通常只用于需要保留原像素的场景。
+    Png,
+}
+
+impl ReaderImageTranscodeFormat {
+    pub fn cache_key(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Jpeg => "jpeg",
+            Self::Webp => "webp",
+            Self::Png => "png",
+        }
+    }
 }
 
 #[cfg(test)]
@@ -325,10 +391,14 @@ mod tests {
         let config = Config::default_for_dir(Path::new("."));
         assert_eq!(config.log_level, LogLevel::Debug);
         assert_eq!(config.dir_scan_cache_ttl_sec, 30);
+        assert!(!config.reader_image_transcode_enabled);
+        assert_eq!(config.reader_image_cache_ttl_hours, 24);
 
         let value = serde_json::to_value(&config).unwrap();
         assert_eq!(value["logLevel"], "DEBUG");
         assert_eq!(value["dirScanCacheTtlSec"], 30);
+        assert_eq!(value["readerImageTranscodeFormat"], "Auto");
+        assert_eq!(value["readerImageCacheTtlHours"], 24);
     }
 
     #[test]
@@ -341,6 +411,9 @@ mod tests {
         config.proxy_port = 0;
         config.maintenance_interval_hours = 0;
         config.download_temp_zip_ttl_minutes = 0;
+        config.reader_image_quality = 0;
+        config.reader_image_cache_ttl_hours = 0;
+        config.reader_image_max_pixels_megapixels = 0;
 
         config.normalize();
 
@@ -351,6 +424,9 @@ mod tests {
         assert_eq!(config.proxy_port, 7890);
         assert_eq!(config.maintenance_interval_hours, 1);
         assert_eq!(config.download_temp_zip_ttl_minutes, 1);
+        assert_eq!(config.reader_image_quality, 1);
+        assert_eq!(config.reader_image_cache_ttl_hours, 1);
+        assert_eq!(config.reader_image_max_pixels_megapixels, 1);
     }
 
     #[test]

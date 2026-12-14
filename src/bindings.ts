@@ -334,11 +334,12 @@ export type ComicInFavorite = { id: number; author: string; description: string 
 export type ComicInSearch = { id: number; author: string; name: string; image: string; category: CategoryRespData; categorySub: CategorySubRespData; liked: boolean; isFavorite: boolean; updateAt: number; isDownloaded: boolean; comicDownloadDir: string }
 export type ComicInWeekly = { id: number; author: string; description: string; name: string; image: string; category: Category; category_sub: CategorySub; liked: boolean; is_favorite: boolean; update_at: number; is_downloaded: boolean; comic_download_dir: string }
 export type CommandError = { err_title: string; message: string }
+export type ReaderImageTranscodeFormat = "Auto" | "Jpeg" | "Webp" | "Png"
 export type Config = { username: string; password: string; downloadDir: string; exportDir: string; downloadFormat: DownloadFormat; dirFmt: string; proxyMode: ProxyMode; proxyHost: string; proxyPort: number; enableFileLogger: boolean; logLevel: LogLevel; chapterConcurrency: number; chapterDownloadIntervalSec: number; imgConcurrency: number; imgDownloadIntervalSec: number; downloadAllFavoritesIntervalSec: number; updateDownloadedComicsIntervalSec: number; dirScanCacheTtlSec: number; apiDomainMode: ApiDomainMode; customApiDomain: string; shouldDownloadCover: boolean; dirNameNormalization: DirNameNormalization; createPdfConcurrency: number; enableMergePdf: boolean; exportRetentionDays: number; maintenanceIntervalHours: number; orphanTempRetentionHours: number; logRetentionDays: number; downloadTempZipTtlMinutes: number;
 /**
  * 导出跳过模式
  */
-exportSkipMode: ExportSkipMode }
+exportSkipMode: ExportSkipMode; readerImageTranscodeEnabled: boolean; readerImageTranscodeFormat: ReaderImageTranscodeFormat; readerImageQuality: number; readerImageCacheTtlHours: number; readerImageCacheMaxMb: number; readerImageMaxPixelsMegapixels: number }
 /**
  * 目录名简繁转换
  */
