@@ -394,7 +394,7 @@ export type CurrentUser = { id: number; username: string }
 export type TaskSnapshot = { state: DownloadTaskState; comicId: number; comicName: string; chapterInfo: ChapterInfo; downloadedImgCount: number; totalImgCount: number }
 export type LogFileInfo = { name: string; path: string; size: number; modifiedAt: number }
 export type PageInfo = { page: number; url: string }
-export type PageList = { pages: PageInfo[]; pageCount: number }
+export type PageList = { pages: PageInfo[]; pageCount: number; source: "directory" | "archive" }
 export type ReadingProgress = { comicId: number; chapterId: number; page: number; pageCount: number; completed: boolean; updatedAt: number }
 export type ContinueReadingItem = { comicId: number; comicName: string; coverUrl: string; chapterId: number; chapterTitle: string; page: number; pageCount: number; updatedAt: number }
 

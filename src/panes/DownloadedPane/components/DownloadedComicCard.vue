@@ -21,7 +21,10 @@ const coverFailed = ref(false)
 
 const authorText = computed(() => props.comic.author.join(' / ') || '未知')
 const downloadedCount = computed(
-  () => props.comic.chapterInfos.filter((chapter) => chapter.isDownloaded === true).length,
+  () =>
+    props.comic.chapterInfos.filter(
+      (chapter) => chapter.chapterDownloadDir != null || chapter.isCbzExported === true,
+    ).length,
 )
 const tags = computed(() => props.comic.tags.slice(0, 2))
 const coverSrc = computed(() =>
@@ -34,7 +37,9 @@ const readingContinue = computed(() => {
     return undefined
   }
   const chapter = props.comic.chapterInfos.find(
-    (candidate) => candidate.chapterId === props.continueItem?.chapterId && candidate.isDownloaded === true,
+    (candidate) =>
+      candidate.chapterId === props.continueItem?.chapterId &&
+      (candidate.chapterDownloadDir != null || candidate.isCbzExported === true),
   )
   return chapter === undefined ? undefined : props.continueItem
 })
@@ -43,7 +48,9 @@ const readingChapter = computed(() => {
     return readingContinue.value
   }
   const first = props.comic.chapterInfos
-    .filter((chapter) => chapter.isDownloaded === true && chapter.chapterDownloadDir != null)
+    .filter(
+      (chapter) => chapter.chapterDownloadDir != null || chapter.isCbzExported === true,
+    )
     .slice()
     .sort((left, right) => left.order - right.order)[0]
   return first === undefined
@@ -63,11 +70,11 @@ function pickComic() {
 
 function startReading() {
   if (readingChapter.value === undefined) {
-    message.warning('这本漫画还没有已下载完成的章节')
+    message.warning('这本漫画还没有可阅读的章节')
     return
   }
   if (!store.openReader(props.comic, readingChapter.value.chapterId, readingChapter.value.page)) {
-    message.warning('这一话尚未下载完成')
+    message.warning('这一话尚未下载或导出')
   }
 }
 
@@ -134,7 +141,7 @@ async function exportComic(kind: 'cbz' | 'pdf') {
       <div class="mt-auto flex items-center gap-2 pt-1">
         <div class="min-w-0 flex-1">
           <div class="text-[10px] text-[#9aa4b2]">
-            已下载 {{ downloadedCount }} / {{ comic.chapterInfos.length }} 章
+            可阅读 {{ downloadedCount }} / {{ comic.chapterInfos.length }} 章
           </div>
           <div v-if="tags.length > 0" class="mt-0.5 line-clamp-1 text-[10px] text-[#b0b8c4]">
             {{ tags.join(' · ') }}

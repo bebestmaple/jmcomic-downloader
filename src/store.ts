@@ -47,7 +47,10 @@ export const useStore = defineStore('store', () => {
 
   function openReader(comic: Comic, chapterId: number, page = 1): boolean {
     const chapter = comic.chapterInfos.find((item) => item.chapterId === chapterId)
-    if (chapter === undefined || chapter.isDownloaded !== true || chapter.chapterDownloadDir == null) {
+    const readable =
+      chapter !== undefined &&
+      (chapter.chapterDownloadDir != null || chapter.isCbzExported === true)
+    if (!readable) {
       return false
     }
     readerSession.value = {

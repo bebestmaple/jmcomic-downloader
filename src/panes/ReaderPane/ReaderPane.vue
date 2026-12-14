@@ -115,6 +115,7 @@ const progressOverride = ref<{ page: number; completed: boolean }>()
 const failedPage = ref<PageInfo>()
 const pageSources = ref<Record<number, string>>({})
 const webtoonPageHeights = ref<Record<number, number>>({})
+const pageSource = ref<'directory' | 'archive'>('directory')
 
 let loadSeq = 0
 let saveTimer: number | undefined
@@ -123,8 +124,8 @@ let programmaticScroll = false
 const preloadImages = new Map<number, HTMLImageElement>()
 let preloadWindowStart = 0
 let preloadWindowEnd = 0
-let prefetchedChapter: { chapterId: number; pages: PageInfo[] } | undefined
-let nextChapterPrefetch: { chapterId: number; promise: Promise<PageInfo[] | null> } | undefined
+let prefetchedChapter: { chapterId: number; pages: PageInfo[]; source: 'directory' | 'archive' } | undefined
+let nextChapterPrefetch: { chapterId: number; promise: Promise<{ pages: PageInfo[]; source: 'directory' | 'archive' } | null> } | undefined
 let nextChapterFirstImage: HTMLImageElement | undefined
 let nextChapterPrefetchTimer: number | undefined
 let retryCounts = new Map<number, number>()
@@ -141,7 +142,10 @@ const session = computed(() => store.readerSession)
 const comic = computed(() => session.value?.comic)
 const chapters = computed(() =>
   (comic.value?.chapterInfos ?? [])
-    .filter((chapter) => chapter.isDownloaded === true && chapter.chapterDownloadDir != null)
+    .filter(
+      (chapter) =>
+        chapter.chapterDownloadDir != null || chapter.isCbzExported === true,
+    )
     .slice()
     .sort((left, right) => left.order - right.order),
 )
@@ -477,20 +481,24 @@ function prefetchNextChapter(): void {
       if (pageList.pages.length === 0) {
         return null
       }
-      prefetchedChapter = { chapterId, pages: pageList.pages }
-      return pageList.pages
+      prefetchedChapter = {
+        chapterId,
+        pages: pageList.pages,
+        source: pageList.source,
+      }
+      return { pages: pageList.pages, source: pageList.source }
     })
     .catch(() => null)
   nextChapterPrefetch = { chapterId, promise }
   void promise
-    .then((list) => {
-      if (list === null) {
+    .then((result) => {
+      if (result === null) {
         return
       }
       if (session.value?.comic.id !== activeSession.comic.id || nextChapterInfo.value?.chapterId !== chapterId) {
         return
       }
-      prefetchNextChapterImage(list)
+      prefetchNextChapterImage(result.pages)
     })
     .finally(() => {
       if (nextChapterPrefetch?.promise === promise) {
@@ -605,14 +613,14 @@ async function loadChapter(chapterId: number, targetPage?: number) {
   clearPreloads()
   resetPageRetries()
   webtoonPageHeights.value = {}
-  const cachedPages = prefetchedChapter?.chapterId === chapterId ? prefetchedChapter.pages : undefined
-  if (prefetchedChapter !== undefined && cachedPages === undefined) {
+  const cached = prefetchedChapter?.chapterId === chapterId ? prefetchedChapter : undefined
+  if (prefetchedChapter !== undefined && cached === undefined) {
     prefetchedChapter = undefined
   }
   try {
     // 页面清单和阅读进度互不依赖，并发请求减少一次往返等待。
-    const pageListPromise = cachedPages
-      ? Promise.resolve({ pages: cachedPages, pageCount: cachedPages.length })
+    const pageListPromise = cached
+      ? Promise.resolve({ pages: cached.pages, pageCount: cached.pages.length, source: cached.source })
       : commands.getReaderPages(activeSession.comic.id, chapterId)
     const [pageList, progress] = await Promise.all([
       pageListPromise,
@@ -625,6 +633,7 @@ async function loadChapter(chapterId: number, targetPage?: number) {
       throw new Error('这一话没有可阅读的图片，可能尚未下载完成')
     }
     pages.value = pageList.pages
+    pageSource.value = pageList.source
     prefetchedChapter = undefined
     const preferredPage =
       targetPage !== undefined && targetPage > 0 ? targetPage : progress?.page && progress.page > 0 ? progress.page : 1
@@ -1250,7 +1259,15 @@ onBeforeUnmount(() => {
       </div>
 
       <div class="reader-muted mt-1 flex items-center justify-between px-1 text-[10px]">
-        <span class="truncate">{{ activeChapter?.chapterTitle }}</span>
+        <span class="flex min-w-0 items-center gap-1.5">
+          <span class="truncate">{{ activeChapter?.chapterTitle }}</span>
+          <span
+            v-if="pageSource === 'archive'"
+            class="reader-chip shrink-0 rounded-full px-1.5 py-0.5 text-[9px]"
+            title="正在直接读取 CBZ/ZIP 归档">
+            归档
+          </span>
+        </span>
         <span class="hidden md:block">方向键翻页 · F 全屏 · Esc 退出</span>
         <span v-if="settings.tapZones" class="sm:hidden">轻点中间唤出菜单</span>
       </div>

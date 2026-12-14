@@ -180,6 +180,10 @@ function isDownloadedChapter(chapter: ChapterInfo) {
   return chapter.isDownloaded === true
 }
 
+function isReadableChapter(chapter: ChapterInfo) {
+  return chapter.chapterDownloadDir != null || chapter.isCbzExported === true
+}
+
 function isChapterSelectable(chapter: ChapterInfo) {
   return !isDownloadingChapter(chapter) && !isDownloadedChapter(chapter)
 }
@@ -189,7 +193,7 @@ function openReader(chapter: ChapterInfo) {
     return
   }
   if (!store.openReader(store.pickedComic, chapter.chapterId, 0)) {
-    message.warning('这一话尚未下载完成')
+    message.warning('这一话尚未下载或导出')
   }
 }
 
@@ -228,7 +232,7 @@ const ChapterCheckbox = defineComponent({
           label={props.chapter.chapterTitle}
           disabled={!isChapterSelectable(props.chapter)}
         />
-        {isDownloadedChapter(props.chapter) && (
+        {isReadableChapter(props.chapter) && (
           <NButton
             size="tiny"
             quaternary

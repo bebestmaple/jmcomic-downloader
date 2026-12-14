@@ -26,7 +26,10 @@ watch(
 const authorText = computed(() => store.pickedComic?.author.join(' / ') || '未知')
 const tags = computed(() => store.pickedComic?.tags.slice(0, 5) ?? [])
 const downloadedChapterCount = computed(
-  () => store.pickedComic?.chapterInfos.filter((chapter) => chapter.isDownloaded === true).length ?? 0,
+  () =>
+    store.pickedComic?.chapterInfos.filter(
+      (chapter) => chapter.chapterDownloadDir != null || chapter.isCbzExported === true,
+    ).length ?? 0,
 )
 const coverSrc = computed(() => {
   if (store.pickedComic === undefined) {
@@ -38,18 +41,20 @@ const coverSrc = computed(() => {
 })
 const firstDownloadedChapter = computed(() => {
   return store.pickedComic?.chapterInfos
-    .filter((chapter) => chapter.isDownloaded === true && chapter.chapterDownloadDir != null)
+    .filter(
+      (chapter) => chapter.chapterDownloadDir != null || chapter.isCbzExported === true,
+    )
     .slice()
     .sort((left, right) => left.order - right.order)[0]
 })
 
 function startReading() {
   if (store.pickedComic === undefined || firstDownloadedChapter.value === undefined) {
-    message.warning('还没有已下载完成的章节')
+    message.warning('还没有可阅读的章节')
     return
   }
   if (!store.openReader(store.pickedComic, firstDownloadedChapter.value.chapterId, 0)) {
-    message.warning('这一话尚未下载完成')
+    message.warning('这一话尚未下载或导出')
   }
 }
 
@@ -95,7 +100,7 @@ async function reloadPickedComic() {
         返回{{ backLabel }}
       </n-button>
       <span v-if="store.pickedComic !== undefined" class="truncate text-[12px] text-[#9aa4b2]">
-        共 {{ store.pickedComic.chapterInfos.length }} 章 · 已下载 {{ downloadedChapterCount }} 章
+        共 {{ store.pickedComic.chapterInfos.length }} 章 · 可阅读 {{ downloadedChapterCount }} 章
       </span>
       <n-button
         v-if="firstDownloadedChapter !== undefined"

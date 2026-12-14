@@ -1,8 +1,11 @@
 use std::{
     collections::HashMap,
-    io::Cursor,
+    io::{Cursor, Read},
     path::{Path, PathBuf},
-    sync::{Arc, OnceLock, RwLock},
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc, OnceLock, RwLock,
+    },
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
@@ -32,6 +35,7 @@ use tokio::{
     sync::Semaphore,
 };
 use tokio_util::io::ReaderStream;
+use zip::ZipArchive;
 
 use crate::{
     auth::CurrentUser,
@@ -48,8 +52,13 @@ const CHAPTER_CACHE_TTL: Duration = Duration::from_secs(30);
 const CHAPTER_CACHE_MAX_ENTRIES: usize = 256;
 /// 单页图片流缓冲。漫画单页通常几十 KB 到几 MB，64KB 能减少系统调用。
 const IMAGE_STREAM_BUFFER: usize = 64 * 1024;
+/// 归档单页解压上限，避免压缩炸弹把低配 NAS 的内存或磁盘打满。
+const MAX_ARCHIVE_ENTRY_BYTES: u64 = 256 * 1024 * 1024;
+/// 单个归档最多接受的条目数，防止异常归档产生巨大的页面清单。
+const MAX_ARCHIVE_PAGES: usize = 10_000;
 /// 阅读图片缓存目录，放在 data 下，Docker 备份或迁移时会一起带走。
 pub const READER_CACHE_DIR: &str = "cache/reader-images";
+static TEMP_FILE_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 /// 缓存键版本。转换策略变化时提升，避免读到旧算法的文件。
 const READER_CACHE_KEY_VERSION: &str = "v3";
 const CACHE_CONTROL_SHORT: &str = "private, max-age=600";
@@ -61,10 +70,12 @@ fn transcode_max_concurrency() -> usize {
     std::thread::available_parallelism().map_or(1, |cores| (cores.get() / 2).clamp(1, 4))
 }
 
-static PAGE_CACHE: OnceLock<RwLock<HashMap<PathBuf, PageCacheEntry>>> = OnceLock::new();
+static PAGE_CACHE: OnceLock<RwLock<HashMap<ChapterSource, PageCacheEntry>>> = OnceLock::new();
 static CHAPTER_CACHE: OnceLock<RwLock<HashMap<ChapterCacheKey, ChapterCacheEntry>>> =
     OnceLock::new();
 static TRANSCODE_LIMITER: OnceLock<Semaphore> = OnceLock::new();
+/// 归档解压同样会读磁盘、解压和写缓存；Webtoon 预取会同时发起多页请求，低配 NAS 上必须限流。
+static ARCHIVE_LIMITER: OnceLock<Semaphore> = OnceLock::new();
 
 struct PageCacheEntry {
     modified: Option<SystemTime>,
@@ -72,9 +83,30 @@ struct PageCacheEntry {
     pages: Arc<Vec<PageFile>>,
 }
 
+/// 章节目录和归档共用同一套页面清单、图片缓存和 Range 响应。
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum ChapterSource {
+    Directory(PathBuf),
+    Archive(PathBuf),
+}
+
+impl ChapterSource {
+    fn kind(&self) -> PageSourceKind {
+        match self {
+            Self::Directory(_) => PageSourceKind::Directory,
+            Self::Archive(_) => PageSourceKind::Archive,
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 struct PageFile {
+    /// 目录页是真实文件路径；归档页是归档文件路径。
     path: PathBuf,
+    /// 归档内条目下标；目录页为 None。仅用于按索引解压，避免同名条目串页。
+    archive_index: Option<usize>,
+    /// 页面文件名，用于 MIME 判断和转码格式选择。
+    filename: String,
     /// 文件名相同但内容被替换时，ETag 和前端缓存键都要变化。
     version: String,
 }
@@ -88,8 +120,15 @@ struct ChapterCacheKey {
 
 #[derive(Clone)]
 struct ChapterCacheEntry {
-    resolved: PathBuf,
+    source: ChapterSource,
     created_at: Instant,
+}
+
+#[derive(Clone, Copy, Debug, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PageSourceKind {
+    Directory,
+    Archive,
 }
 
 #[derive(Debug, Serialize)]
@@ -105,6 +144,8 @@ pub struct PageInfo {
 pub struct PageList {
     pub pages: Vec<PageInfo>,
     pub page_count: i64,
+    /// `directory` 或 `archive`；前端据此提示当前是否在读 CBZ/ZIP。
+    pub source: PageSourceKind,
 }
 
 #[derive(Debug, Serialize)]
@@ -195,18 +236,21 @@ pub async fn cover(
     serve_plain_image(path, headers).await
 }
 
-/// 章节页面清单。按章节按需读取目录，不在启动时扫描整库图片。
+/// 章节页面清单。按章节按需读取目录或归档，不在启动时扫描整库图片。
 pub async fn pages(
     State(state): State<ServerState>,
     AxumPath((comic_id, chapter_id)): AxumPath<(i64, i64)>,
 ) -> ApiResult<Json<PageList>> {
     let app = state.app.clone();
-    let pages = tokio::task::spawn_blocking(move || {
-        let chapter_dir = resolve_chapter_dir_sync(&app, comic_id, chapter_id)?;
-        get_pages(&chapter_dir).map_err(|err| AppError::from_eyre("读取章节页面失败", err))
+    let source = tokio::task::spawn_blocking(move || {
+        let source = resolve_chapter_source_sync(&app, comic_id, chapter_id)?;
+        get_pages(&source)
+            .map(|pages| (source, pages))
+            .map_err(|err| AppError::from_eyre("读取章节页面失败", err))
     })
     .await
     .map_err(AppError::internal)??;
+    let (source, pages) = source;
 
     let config = state.app.config_ref().read().clone();
     let media_token = reader_media_token(&config);
@@ -225,7 +269,11 @@ pub async fn pages(
             ),
         })
         .collect();
-    Ok(Json(PageList { pages, page_count }))
+    Ok(Json(PageList {
+        pages,
+        page_count,
+        source: source.kind(),
+    }))
 }
 
 /// 单页图片流。支持 Range 和 ETag，方便浏览器只取需要的字节并复用缓存。
@@ -240,9 +288,9 @@ pub async fn page_image(
         if page <= 0 {
             return Err(AppError::not_found("页码不存在"));
         }
-        let chapter_dir = resolve_chapter_dir_sync(&app, comic_id, chapter_id)?;
+        let source = resolve_chapter_source_sync(&app, comic_id, chapter_id)?;
         let pages =
-            get_pages(&chapter_dir).map_err(|err| AppError::from_eyre("读取章节页面失败", err))?;
+            get_pages(&source).map_err(|err| AppError::from_eyre("读取章节页面失败", err))?;
         let index = usize::try_from(page - 1).map_err(|_| AppError::not_found("页码不存在"))?;
         pages
             .get(index)
@@ -254,7 +302,34 @@ pub async fn page_image(
 
     let config = state.app.config_ref().read().clone();
     let cache_dir = state.paths.data_dir.join(READER_CACHE_DIR);
-    serve_image(&page_file, &headers, &config, &cache_dir, &query).await
+
+    // 归档页按需解压到缓存，再走和目录页完全相同的 Range、ETag 和转码逻辑。
+    let (source_path, source_version) = if page_file.archive_index.is_some() {
+        let extracted =
+            materialize_archive_page(&page_file, &cache_dir, config.reader_image_cache_ttl_hours)
+                .await?;
+        (extracted, page_file.version.clone())
+    } else {
+        let metadata = tokio::fs::metadata(&page_file.path)
+            .await
+            .map_err(|_| AppError::not_found("图片不存在"))?;
+        if !metadata.is_file() || metadata.len() == 0 {
+            return Err(AppError::not_found("图片不存在"));
+        }
+        // 目录页仍使用请求时的真实 mtime，避免页面清单缓存过期后 ETag 仍旧。
+        (page_file.path.clone(), source_version(&metadata))
+    };
+
+    serve_image(
+        &source_path,
+        &page_file.filename,
+        &source_version,
+        &headers,
+        &config,
+        &cache_dir,
+        &query,
+    )
+    .await
 }
 
 pub async fn get_progress(
@@ -359,7 +434,7 @@ fn build_continue_items(
         else {
             continue;
         };
-        if chapter.is_downloaded != Some(true) || chapter.chapter_download_dir.is_none() {
+        if chapter.chapter_download_dir.is_none() && !chapter.is_cbz_exported {
             continue;
         }
         items.push(ContinueReadingItem {
@@ -388,14 +463,16 @@ fn resolve_cover_sync(app: &AppHandle, comic_id: i64) -> Result<PathBuf, AppErro
     check_file_under_root(&root, &path)
 }
 
-fn resolve_chapter_dir_sync(
+/// 优先读章节目录；目录为空或已删除时回退到同章节的 CBZ/ZIP 导出。
+fn resolve_chapter_source_sync(
     app: &AppHandle,
     comic_id: i64,
     chapter_id: i64,
-) -> Result<PathBuf, AppError> {
+) -> Result<ChapterSource, AppError> {
     let root = download_root(app);
-    if let Some(path) = cached_chapter_dir(&root, comic_id, chapter_id) {
-        return Ok(path);
+    let export_root = export_root(app);
+    if let Some(source) = cached_chapter_source(&root, &export_root, comic_id, chapter_id) {
+        return Ok(source);
     }
 
     let comic = load_comic_sync(app, comic_id)?;
@@ -404,19 +481,140 @@ fn resolve_chapter_dir_sync(
         .iter()
         .find(|chapter| chapter.chapter_id == chapter_id)
         .ok_or_else(|| AppError::not_found("章节不存在"))?;
+
+    let mut empty_dir = None;
+    if let Some(dir) = chapter.chapter_download_dir.as_ref() {
+        if let Ok(resolved) = check_dir_under_root(&root, dir) {
+            if directory_has_pages(&resolved) {
+                let source = ChapterSource::Directory(resolved);
+                insert_chapter_cache(root, comic_id, chapter_id, source.clone());
+                return Ok(source);
+            }
+            empty_dir = Some(resolved);
+        }
+    }
+
+    if let Some(archive) = resolve_chapter_archive_path(app, &comic, chapter, &root, &export_root) {
+        let source = ChapterSource::Archive(archive);
+        insert_chapter_cache(root, comic_id, chapter_id, source.clone());
+        return Ok(source);
+    }
+
+    // 目录存在但图片尚未落盘时，仍返回目录让页面清单给出“没有可阅读图片”的明确结果。
+    if let Some(dir) = empty_dir {
+        let source = ChapterSource::Directory(dir);
+        insert_chapter_cache(root, comic_id, chapter_id, source.clone());
+        return Ok(source);
+    }
     if chapter.is_downloaded != Some(true) {
         return Err(AppError::not_found("章节尚未下载完成"));
     }
-    let dir = chapter
-        .chapter_download_dir
-        .as_ref()
-        .ok_or_else(|| AppError::not_found("章节目录不存在"))?;
-    let resolved = check_dir_under_root(&root, dir)?;
-    insert_chapter_cache(root, comic_id, chapter_id, resolved.clone());
-    Ok(resolved)
+    Err(AppError::not_found("章节目录或 CBZ/ZIP 归档不存在"))
 }
 
-fn cached_chapter_dir(root: &Path, comic_id: i64, chapter_id: i64) -> Option<PathBuf> {
+fn resolve_chapter_archive_path(
+    app: &AppHandle,
+    comic: &Comic,
+    chapter: &jmcomic_core::types::ChapterInfo,
+    download_root: &Path,
+    export_root: &Path,
+) -> Option<PathBuf> {
+    let mut candidates = Vec::new();
+    let allowed_roots = [download_root, export_root];
+
+    if let Some(dir) = chapter.chapter_download_dir.as_ref() {
+        if dir.is_file() {
+            candidates.push(dir.clone());
+        }
+        // 章节目录名可能带点（如 `第1话 v1.2`），不能用 with_extension 替换后缀，只能在后面追加。
+        if let Some(name) = dir.file_name() {
+            for extension in ["cbz", "zip"] {
+                let mut archive_name = name.to_os_string();
+                archive_name.push(".");
+                archive_name.push(extension);
+                candidates.push(dir.with_file_name(archive_name));
+            }
+        }
+    }
+
+    if let Ok(comic_export_dir) = comic.get_comic_export_dir(app) {
+        if let Some(relative) = chapter_relative_dir_for_export(app, comic, chapter) {
+            if let Some(stem) = relative.file_name().and_then(|name| name.to_str()) {
+                let parent = relative.parent().unwrap_or_else(|| Path::new(""));
+                for extension in ["cbz", "zip"] {
+                    candidates.push(
+                        comic_export_dir
+                            .join("cbz")
+                            .join(parent)
+                            .join(format!("{stem}.{extension}")),
+                    );
+                    candidates.push(
+                        comic_export_dir
+                            .join(parent)
+                            .join(format!("{stem}.{extension}")),
+                    );
+                }
+            }
+        }
+    }
+
+    candidates.into_iter().find_map(|candidate| {
+        let canonical = candidate.canonicalize().ok()?;
+        if !canonical.is_file() {
+            return None;
+        }
+        allowed_roots
+            .iter()
+            .any(|root| canonical.starts_with(root))
+            .then_some(canonical)
+    })
+}
+
+/// 章节目录被删除后，仍按当前目录格式还原导出路径，避免必须保留图片目录才能读 CBZ。
+fn chapter_relative_dir_for_export(
+    app: &AppHandle,
+    comic: &Comic,
+    chapter: &jmcomic_core::types::ChapterInfo,
+) -> Option<PathBuf> {
+    if let Ok(relative) = chapter.get_chapter_relative_dir(comic) {
+        return Some(relative);
+    }
+    let (download_dir, dir_fmt, normalization) = {
+        let config = app.config_ref().read();
+        (
+            config.download_dir.clone(),
+            config.dir_fmt.clone(),
+            config.dir_name_normalization,
+        )
+    };
+    let params = jmcomic_core::types::DirFmtParams {
+        comic_id: comic.id,
+        comic_title: comic.name.clone(),
+        author: comic.author.join(", "),
+        chapter_id: chapter.chapter_id,
+        chapter_title: chapter.chapter_title.clone(),
+        order: chapter.order,
+    };
+    let formatted = jmcomic_core::types::ChapterInfo::format_chapter_download_dir(
+        &params,
+        &download_dir,
+        &dir_fmt,
+        normalization,
+    )
+    .ok()?;
+    let comic_dir = comic.comic_download_dir.as_ref()?;
+    formatted
+        .strip_prefix(comic_dir)
+        .ok()
+        .map(Path::to_path_buf)
+}
+
+fn cached_chapter_source(
+    root: &Path,
+    export_root: &Path,
+    comic_id: i64,
+    chapter_id: i64,
+) -> Option<ChapterSource> {
     let cache = CHAPTER_CACHE.get_or_init(|| RwLock::new(HashMap::new()));
     let entry = cache
         .read()
@@ -430,15 +628,22 @@ fn cached_chapter_dir(root: &Path, comic_id: i64, chapter_id: i64) -> Option<Pat
     if entry.created_at.elapsed() >= CHAPTER_CACHE_TTL {
         return None;
     }
-    // 缓存命中也要重新 canonicalize：章节目录可能在 TTL 内被替换成指向下载目录外的链接。
-    let resolved = entry.resolved.canonicalize().ok()?;
-    if !resolved.starts_with(root) || !resolved.is_dir() {
-        return None;
+    // 缓存命中也要重新 canonicalize：目录或归档可能在 TTL 内被替换成下载目录外的链接。
+    match entry.source {
+        ChapterSource::Directory(path) => {
+            let resolved = path.canonicalize().ok()?;
+            (resolved.starts_with(root) && resolved.is_dir())
+                .then_some(ChapterSource::Directory(resolved))
+        }
+        ChapterSource::Archive(path) => {
+            let resolved = path.canonicalize().ok()?;
+            let in_allowed_root = resolved.starts_with(root) || resolved.starts_with(export_root);
+            (in_allowed_root && resolved.is_file()).then_some(ChapterSource::Archive(resolved))
+        }
     }
-    Some(resolved)
 }
 
-fn insert_chapter_cache(root: PathBuf, comic_id: i64, chapter_id: i64, resolved: PathBuf) {
+fn insert_chapter_cache(root: PathBuf, comic_id: i64, chapter_id: i64, source: ChapterSource) {
     let cache = CHAPTER_CACHE.get_or_init(|| RwLock::new(HashMap::new()));
     let Ok(mut cache) = cache.write() else {
         return;
@@ -459,10 +664,19 @@ fn insert_chapter_cache(root: PathBuf, comic_id: i64, chapter_id: i64, resolved:
             chapter_id,
         },
         ChapterCacheEntry {
-            resolved,
+            source,
             created_at: Instant::now(),
         },
     );
+}
+
+fn directory_has_pages(dir: &Path) -> bool {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return false;
+    };
+    entries.flatten().any(|entry| {
+        entry.file_type().is_ok_and(|kind| kind.is_file()) && is_supported_image(&entry.path())
+    })
 }
 
 fn load_comic_sync(app: &AppHandle, comic_id: i64) -> Result<Comic, AppError> {
@@ -477,6 +691,11 @@ fn load_comic_sync(app: &AppHandle, comic_id: i64) -> Result<Comic, AppError> {
 
 fn download_root(app: &AppHandle) -> PathBuf {
     let dir = app.config_ref().read().download_dir.clone();
+    dir.canonicalize().unwrap_or(dir)
+}
+
+fn export_root(app: &AppHandle) -> PathBuf {
+    let dir = app.config_ref().read().export_dir.clone();
     dir.canonicalize().unwrap_or(dir)
 }
 
@@ -520,34 +739,39 @@ fn reader_media_token(config: &Config) -> String {
     )
 }
 
-fn get_pages(chapter_dir: &Path) -> eyre::Result<Arc<Vec<PageFile>>> {
-    let modified = chapter_dir
-        .metadata()
-        .ok()
-        .and_then(|metadata| metadata.modified().ok());
+fn get_pages(source: &ChapterSource) -> eyre::Result<Arc<Vec<PageFile>>> {
+    let modified = match source {
+        ChapterSource::Directory(path) | ChapterSource::Archive(path) => path
+            .metadata()
+            .ok()
+            .and_then(|metadata| metadata.modified().ok()),
+    };
     let cache = PAGE_CACHE.get_or_init(|| RwLock::new(HashMap::new()));
 
     if let Ok(cache) = cache.read() {
-        if let Some(entry) = cache.get(chapter_dir) {
+        if let Some(entry) = cache.get(source) {
             if entry.modified == modified && entry.created_at.elapsed() < PAGE_CACHE_TTL {
                 return Ok(Arc::clone(&entry.pages));
             }
         }
     }
 
-    let pages = Arc::new(collect_page_files(chapter_dir)?);
+    let pages = Arc::new(match source {
+        ChapterSource::Directory(path) => collect_page_files(path)?,
+        ChapterSource::Archive(path) => collect_archive_pages(path)?,
+    });
     if let Ok(mut cache) = cache.write() {
         if cache.len() >= PAGE_CACHE_MAX_ENTRIES {
             if let Some(oldest) = cache
                 .iter()
                 .min_by_key(|(_, entry)| entry.created_at)
-                .map(|(path, _)| path.clone())
+                .map(|(key, _)| key.clone())
             {
                 cache.remove(&oldest);
             }
         }
         cache.insert(
-            chapter_dir.to_path_buf(),
+            source.clone(),
             PageCacheEntry {
                 modified,
                 created_at: Instant::now(),
@@ -576,19 +800,65 @@ fn collect_page_files(chapter_dir: &Path) -> eyre::Result<Vec<PageFile>> {
         }
         let metadata = entry.metadata()?;
         files.push(PageFile {
+            filename: path.to_string_lossy().into_owned(),
             path,
+            archive_index: None,
             version: source_version(&metadata),
         });
     }
     // 下载器按 0001、0002 命名，按文件名排序即可保持阅读顺序。
     // 预先缓存小写排序键，避免比较器对每个文件名重复分配字符串。
-    files.sort_by_cached_key(|page| {
-        page.path
-            .file_name()
-            .map(|name| name.to_string_lossy().to_lowercase())
-            .unwrap_or_default()
-    });
+    files.sort_by_cached_key(|page| page.filename.to_lowercase());
     Ok(files)
+}
+
+/// 读取 CBZ/ZIP 的中央目录，只保留图片条目。条目按完整路径排序，和常见压缩工具一致。
+fn collect_archive_pages(archive_path: &Path) -> eyre::Result<Vec<PageFile>> {
+    let metadata = std::fs::metadata(archive_path)
+        .wrap_err_with(|| format!("读取归档 `{}` 失败", archive_path.display()))?;
+    let archive_version = source_version(&metadata);
+    let file = std::fs::File::open(archive_path)
+        .wrap_err_with(|| format!("打开归档 `{}` 失败", archive_path.display()))?;
+    let mut archive = ZipArchive::new(file)
+        .wrap_err_with(|| format!("解析归档 `{}` 失败", archive_path.display()))?;
+    if archive.len() > MAX_ARCHIVE_PAGES {
+        return Err(eyre::eyre!(
+            "归档 `{}` 条目过多，最多支持 {MAX_ARCHIVE_PAGES} 个条目",
+            archive_path.display()
+        ));
+    }
+
+    let mut pages = Vec::new();
+    for index in 0..archive.len() {
+        let Ok(file) = archive.by_index(index) else {
+            continue;
+        };
+        if file.is_dir() || file.encrypted() {
+            continue;
+        }
+        let size = file.size();
+        if size == 0 || size > MAX_ARCHIVE_ENTRY_BYTES {
+            continue;
+        }
+        let entry_name = file.name().replace('\\', "/");
+        if !is_supported_image(Path::new(&entry_name)) {
+            continue;
+        }
+        pages.push(PageFile {
+            path: archive_path.to_path_buf(),
+            archive_index: Some(index),
+            filename: entry_name,
+            version: format!("{archive_version}-{index:x}-{:x}-{size:x}", file.crc32()),
+        });
+    }
+    pages.sort_by_cached_key(|page| page.filename.to_lowercase());
+    if pages.is_empty() {
+        return Err(eyre::eyre!(
+            "归档 `{}` 中没有可阅读的图片",
+            archive_path.display()
+        ));
+    }
+    Ok(pages)
 }
 
 fn source_version(metadata: &std::fs::Metadata) -> String {
@@ -740,13 +1010,15 @@ fn source_extension(path: &Path) -> String {
 }
 
 async fn serve_image(
-    page_file: &PageFile,
+    source_path: &Path,
+    source_name: &str,
+    source_version: &str,
     headers: &HeaderMap,
     config: &Config,
     cache_dir: &Path,
     query: &PageImageQuery,
 ) -> ApiResult<Response> {
-    let metadata = tokio::fs::metadata(&page_file.path)
+    let metadata = tokio::fs::metadata(source_path)
         .await
         .map_err(|_| AppError::not_found("图片不存在"))?;
     if !metadata.is_file() {
@@ -756,30 +1028,28 @@ async fn serve_image(
     if source_len == 0 {
         return Err(AppError::not_found("图片为空"));
     }
-    // 使用请求时的真实 mtime，而不是页面清单缓存里的旧版本，避免文件被替换后 ETag 仍是旧的。
-    let source_version = source_version(&metadata);
     let media_token = reader_media_token(config);
-    let versioned = query.v.as_deref() == Some(source_version.as_str())
+    let versioned = query.v.as_deref() == Some(source_version)
         && query.m.as_deref() == Some(media_token.as_str());
     let cache_control = if versioned {
         CACHE_CONTROL_IMMUTABLE
     } else {
         CACHE_CONTROL_SHORT
     };
-    let target = choose_target(config, headers, &page_file.path);
+    let source_name_path = Path::new(source_name);
+    let target = choose_target(config, headers, source_name_path);
 
-    let mut served_path = page_file.path.clone();
-    let mut content_type = mime_guess::from_path(&served_path)
+    let mut served_path = source_path.to_path_buf();
+    let mut content_type = mime_guess::from_path(source_name_path)
         .first_or_octet_stream()
         .to_string();
     let mut etag = format!("\"{source_version}-o\"");
 
     if let Some(target) = target {
-        let media_token = reader_media_token(config);
         let cache_path = transcode_cache_path(
             cache_dir,
-            &page_file.path,
-            &source_version,
+            source_path,
+            source_version,
             target,
             config.reader_image_quality,
             &media_token,
@@ -791,7 +1061,7 @@ async fn serve_image(
             etag = format!("\"{source_version}-{}\"", target.etag_suffix());
         } else {
             let converted = transcode_to_cache(
-                &page_file.path,
+                source_path,
                 &cache_path,
                 target,
                 config.reader_image_quality,
@@ -817,6 +1087,119 @@ async fn serve_image(
         config.reader_image_transcode_enabled,
     )
     .await
+}
+
+/// 把归档中的单页流式解压到缓存。缓存键包含归档版本、条目下标和 CRC，归档被替换后不会串页。
+async fn materialize_archive_page(
+    page: &PageFile,
+    cache_dir: &Path,
+    cache_ttl_hours: u64,
+) -> ApiResult<PathBuf> {
+    let extension = source_extension(Path::new(&page.filename));
+    if extension.is_empty() {
+        return Err(AppError::not_found("归档页面格式不支持"));
+    }
+    let cache_path = archive_entry_cache_path(cache_dir, page, &extension);
+    if cache_is_fresh(&cache_path, cache_ttl_hours).await {
+        touch_cache(&cache_path);
+        return Ok(cache_path);
+    }
+    let Ok(_permit) = ARCHIVE_LIMITER
+        .get_or_init(|| Semaphore::new(transcode_max_concurrency()))
+        .acquire()
+        .await
+    else {
+        return Err(AppError::internal("归档解压并发控制已关闭"));
+    };
+
+    let page = page.clone();
+    let target = cache_path.clone();
+    tokio::task::spawn_blocking(move || extract_archive_entry(&page, &target))
+        .await
+        .map_err(AppError::internal)?
+        .map_err(|err| AppError::from_eyre("解压归档页面失败", err))?;
+    Ok(cache_path)
+}
+
+fn archive_entry_cache_path(cache_dir: &Path, page: &PageFile, extension: &str) -> PathBuf {
+    let mut hasher = Sha256::new();
+    hasher.update(b"archive-entry");
+    hasher.update([0]);
+    hasher.update(page.path.to_string_lossy().as_bytes());
+    hasher.update([0]);
+    hasher.update(page.version.as_bytes());
+    hasher.update([0]);
+    hasher.update(
+        page.archive_index
+            .unwrap_or_default()
+            .to_string()
+            .as_bytes(),
+    );
+    hasher.update([0]);
+    hasher.update(page.filename.as_bytes());
+    let key = URL_SAFE_NO_PAD.encode(hasher.finalize());
+    cache_dir.join(format!("{key}.{extension}"))
+}
+
+fn extract_archive_entry(page: &PageFile, cache_path: &Path) -> eyre::Result<()> {
+    let index = page
+        .archive_index
+        .ok_or_else(|| eyre::eyre!("归档页面缺少条目下标"))?;
+    let file = std::fs::File::open(&page.path)
+        .wrap_err_with(|| format!("打开归档 `{}` 失败", page.path.display()))?;
+    let mut archive = ZipArchive::new(file)
+        .wrap_err_with(|| format!("解析归档 `{}` 失败", page.path.display()))?;
+    let mut entry = archive
+        .by_index(index)
+        .wrap_err_with(|| format!("读取归档 `{}` 第 {index} 项失败", page.path.display()))?;
+    if entry.is_dir() || entry.encrypted() {
+        return Err(eyre::eyre!("归档条目不可读"));
+    }
+    if entry.name().replace('\\', "/") != page.filename {
+        return Err(eyre::eyre!("归档条目已变化，请重新打开章节"));
+    }
+    if entry.size() == 0 || entry.size() > MAX_ARCHIVE_ENTRY_BYTES {
+        return Err(eyre::eyre!("归档条目大小异常（{} 字节）", entry.size()));
+    }
+
+    let parent = cache_path
+        .parent()
+        .ok_or_else(|| eyre::eyre!("缓存路径没有父目录"))?;
+    std::fs::create_dir_all(parent)
+        .wrap_err_with(|| format!("创建缓存目录 `{}` 失败", parent.display()))?;
+    let name = cache_path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| eyre::eyre!("缓存文件名不是有效 UTF-8"))?;
+    let sequence = TEMP_FILE_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+    let temp_path = parent.join(format!(".{name}.tmp-{}-{sequence}", std::process::id()));
+
+    let result = (|| -> eyre::Result<u64> {
+        let mut output = std::fs::File::create(&temp_path)
+            .wrap_err_with(|| format!("创建临时文件 `{}` 失败", temp_path.display()))?;
+        let copied = std::io::copy(
+            &mut (&mut entry).take(MAX_ARCHIVE_ENTRY_BYTES.saturating_add(1)),
+            &mut output,
+        )
+        .wrap_err("解压归档条目失败")?;
+        if copied == 0 || copied > MAX_ARCHIVE_ENTRY_BYTES {
+            return Err(eyre::eyre!("归档条目解压后大小异常（{copied} 字节）"));
+        }
+        output.sync_all().wrap_err("刷写归档缓存失败")?;
+        Ok(copied)
+    })();
+
+    if result.is_err() {
+        let _ = std::fs::remove_file(&temp_path);
+        return result.map(|_| ());
+    }
+    // 缓存键包含条目 CRC，正常不会重复；Windows 上 rename 不能覆盖已有文件，先移除旧文件。
+    let _ = std::fs::remove_file(cache_path);
+    if let Err(err) = std::fs::rename(&temp_path, cache_path) {
+        let _ = std::fs::remove_file(&temp_path);
+        return Err(err).wrap_err_with(|| format!("写入缓存 `{}` 失败", cache_path.display()));
+    }
+    Ok(())
 }
 
 async fn serve_file(
@@ -1162,7 +1545,7 @@ fn is_cache_image(path: &Path) -> bool {
         .is_some_and(|extension| {
             matches!(
                 extension.to_ascii_lowercase().as_str(),
-                "jpg" | "jpeg" | "webp" | "png"
+                "jpg" | "jpeg" | "webp" | "png" | "gif" | "avif" | "bmp"
             )
         })
 }
@@ -1211,12 +1594,14 @@ fn range_not_satisfiable(file_len: u64) -> ApiResult<Response> {
 #[cfg(test)]
 mod tests {
     use super::{
-        accepts_image, auto_target, cached_chapter_dir, cleanup_reader_image_cache,
-        collect_page_files, insert_chapter_cache, is_supported_image, parse_range,
-        transcode_cache_path, transcode_image, ImageTarget,
+        accepts_image, archive_entry_cache_path, auto_target, cached_chapter_source,
+        cleanup_reader_image_cache, collect_archive_pages, collect_page_files,
+        extract_archive_entry, insert_chapter_cache, is_supported_image, parse_range,
+        transcode_cache_path, transcode_image, ChapterSource, ImageTarget,
     };
     use jmcomic_core::config::{Config, ReaderImageTranscodeFormat};
     use std::{
+        io::{Cursor, Write},
         path::Path,
         time::{Duration, SystemTime},
     };
@@ -1385,14 +1770,25 @@ mod tests {
             line!()
         ));
         let chapter = root.join("chapter");
+        let export_root = root.join("export");
         std::fs::create_dir_all(&chapter).unwrap();
+        std::fs::create_dir_all(&export_root).unwrap();
         let root = root.canonicalize().unwrap();
         let chapter = chapter.canonicalize().unwrap();
-        insert_chapter_cache(root.clone(), 1, 2, chapter.clone());
-        assert_eq!(cached_chapter_dir(&root, 1, 2), Some(chapter.clone()));
+        let export_root = export_root.canonicalize().unwrap();
+        insert_chapter_cache(
+            root.clone(),
+            1,
+            2,
+            ChapterSource::Directory(chapter.clone()),
+        );
+        assert_eq!(
+            cached_chapter_source(&root, &export_root, 1, 2),
+            Some(ChapterSource::Directory(chapter.clone()))
+        );
 
         std::fs::remove_dir_all(&chapter).unwrap();
-        assert_eq!(cached_chapter_dir(&root, 1, 2), None);
+        assert_eq!(cached_chapter_source(&root, &export_root, 1, 2), None);
 
         #[cfg(unix)]
         {
@@ -1404,7 +1800,7 @@ mod tests {
             std::fs::create_dir_all(&outside).unwrap();
             std::os::unix::fs::symlink(&outside, &chapter).unwrap();
             // 章节目录被替换成指向下载目录外的链接后，缓存不能继续放行。
-            assert_eq!(cached_chapter_dir(&root, 1, 2), None);
+            assert_eq!(cached_chapter_source(&root, &export_root, 1, 2), None);
             std::fs::remove_dir_all(&outside).unwrap();
         }
 
@@ -1431,5 +1827,102 @@ mod tests {
             .collect::<Vec<_>>();
         assert_eq!(names, vec!["0001.webp", "0002.jpg", "0010.png"]);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn archive_pages_are_sorted_and_non_images_ignored() {
+        use zip::{write::SimpleFileOptions, CompressionMethod, ZipWriter};
+
+        let root = std::env::temp_dir().join(format!(
+            "jmcomic-reader-archive-pages-{}-{}",
+            std::process::id(),
+            line!()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let archive_path = root.join("chapter.cbz");
+        let file = std::fs::File::create(&archive_path).unwrap();
+        let mut writer = ZipWriter::new(file);
+        writer
+            .start_file("ComicInfo.xml", SimpleFileOptions::default())
+            .unwrap();
+        writer.write_all(b"<ComicInfo />").unwrap();
+        writer
+            .start_file(
+                "0002.jpg",
+                SimpleFileOptions::default().compression_method(CompressionMethod::Deflated),
+            )
+            .unwrap();
+        writer.write_all(b"deflated-jpeg").unwrap();
+        writer
+            .start_file("0001.png", SimpleFileOptions::default())
+            .unwrap();
+        writer.write_all(b"stored-png").unwrap();
+        writer
+            .start_file("sub/0003.webp", SimpleFileOptions::default())
+            .unwrap();
+        writer.write_all(b"nested-webp").unwrap();
+        writer.finish().unwrap();
+
+        let pages = collect_archive_pages(&archive_path).unwrap();
+        let names = pages
+            .iter()
+            .map(|page| page.filename.clone())
+            .collect::<Vec<_>>();
+        assert_eq!(names, vec!["0001.png", "0002.jpg", "sub/0003.webp"]);
+        assert!(pages.iter().all(|page| page.archive_index.is_some()));
+        assert_ne!(pages[0].version, pages[1].version);
+
+        let root = root.canonicalize().unwrap();
+        let archive_path = archive_path.canonicalize().unwrap();
+        insert_chapter_cache(
+            root.clone(),
+            1,
+            2,
+            ChapterSource::Archive(archive_path.clone()),
+        );
+        assert_eq!(
+            cached_chapter_source(&root, &root, 1, 2),
+            Some(ChapterSource::Archive(archive_path))
+        );
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn archive_entry_is_extracted_to_stable_cache_key() {
+        use zip::{write::SimpleFileOptions, ZipWriter};
+
+        let root = std::env::temp_dir().join(format!(
+            "jmcomic-reader-archive-extract-{}-{}",
+            std::process::id(),
+            line!()
+        ));
+        let cache_dir = root.join("cache");
+        std::fs::create_dir_all(&cache_dir).unwrap();
+        let archive_path = root.join("chapter.zip");
+        let mut png = Vec::new();
+        let image = image::RgbImage::from_pixel(8, 12, image::Rgb([220, 80, 40]));
+        image
+            .write_to(&mut Cursor::new(&mut png), image::ImageFormat::Png)
+            .unwrap();
+        {
+            let file = std::fs::File::create(&archive_path).unwrap();
+            let mut writer = ZipWriter::new(file);
+            writer
+                .start_file("0001.png", SimpleFileOptions::default())
+                .unwrap();
+            writer.write_all(&png).unwrap();
+            writer.finish().unwrap();
+        }
+
+        let pages = collect_archive_pages(&archive_path).unwrap();
+        let page = pages.first().unwrap();
+        let cache_path = archive_entry_cache_path(&cache_dir, page, "png");
+        assert_eq!(
+            cache_path,
+            archive_entry_cache_path(&cache_dir, page, "png")
+        );
+        extract_archive_entry(page, &cache_path).unwrap();
+        assert_eq!(std::fs::read(&cache_path).unwrap(), png);
+        std::fs::remove_dir_all(&root).unwrap();
     }
 }

@@ -97,7 +97,7 @@ function openContinueReading(item: ContinueReadingItem) {
     return
   }
   if (!store.openReader(comic, item.chapterId, item.page)) {
-    message.warning('这一话尚未下载完成')
+    message.warning('这一话尚未下载或导出')
   }
 }
 
