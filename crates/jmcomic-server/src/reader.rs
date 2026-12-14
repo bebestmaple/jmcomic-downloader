@@ -31,15 +31,33 @@ use crate::{
 /// 页面清单缓存时间。下载完成后章节目录 mtime 会变化，能及时失效。
 const PAGE_CACHE_TTL: Duration = Duration::from_secs(30);
 const PAGE_CACHE_MAX_ENTRIES: usize = 64;
+/// 章节定位缓存。阅读时每张图片都会请求一次，不能每次都重新解析整本漫画的元数据。
+const CHAPTER_CACHE_TTL: Duration = Duration::from_secs(30);
+const CHAPTER_CACHE_MAX_ENTRIES: usize = 256;
 /// 单页图片流缓冲。漫画单页通常几十 KB 到几 MB，64KB 能减少系统调用。
 const IMAGE_STREAM_BUFFER: usize = 64 * 1024;
 
 static PAGE_CACHE: OnceLock<RwLock<HashMap<PathBuf, PageCacheEntry>>> = OnceLock::new();
+static CHAPTER_CACHE: OnceLock<RwLock<HashMap<ChapterCacheKey, ChapterCacheEntry>>> =
+    OnceLock::new();
 
 struct PageCacheEntry {
     modified: Option<SystemTime>,
     created_at: Instant,
     pages: Arc<Vec<PathBuf>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct ChapterCacheKey {
+    download_root: PathBuf,
+    comic_id: i64,
+    chapter_id: i64,
+}
+
+#[derive(Clone)]
+struct ChapterCacheEntry {
+    resolved: PathBuf,
+    created_at: Instant,
 }
 
 #[derive(Debug, Serialize)]
@@ -308,11 +326,12 @@ fn build_continue_items(
 }
 
 fn resolve_cover_sync(app: &AppHandle, comic_id: i64) -> Result<PathBuf, AppError> {
+    let root = download_root(app);
     let comic = load_comic_sync(app, comic_id)?;
     let path = comic
         .get_cover_path()
         .map_err(|_| AppError::not_found("封面不存在"))?;
-    check_file_under_download_dir(app, &path)
+    check_file_under_root(&root, &path)
 }
 
 fn resolve_chapter_dir_sync(
@@ -320,6 +339,11 @@ fn resolve_chapter_dir_sync(
     comic_id: i64,
     chapter_id: i64,
 ) -> Result<PathBuf, AppError> {
+    let root = download_root(app);
+    if let Some(path) = cached_chapter_dir(&root, comic_id, chapter_id) {
+        return Ok(path);
+    }
+
     let comic = load_comic_sync(app, comic_id)?;
     let chapter = comic
         .chapter_infos
@@ -333,7 +357,58 @@ fn resolve_chapter_dir_sync(
         .chapter_download_dir
         .as_ref()
         .ok_or_else(|| AppError::not_found("章节目录不存在"))?;
-    check_dir_under_download_dir(app, dir)
+    let resolved = check_dir_under_root(&root, dir)?;
+    insert_chapter_cache(root, comic_id, chapter_id, resolved.clone());
+    Ok(resolved)
+}
+
+fn cached_chapter_dir(root: &Path, comic_id: i64, chapter_id: i64) -> Option<PathBuf> {
+    let cache = CHAPTER_CACHE.get_or_init(|| RwLock::new(HashMap::new()));
+    let entry = cache
+        .read()
+        .ok()?
+        .get(&ChapterCacheKey {
+            download_root: root.to_path_buf(),
+            comic_id,
+            chapter_id,
+        })?
+        .clone();
+    if entry.created_at.elapsed() >= CHAPTER_CACHE_TTL {
+        return None;
+    }
+    // 缓存命中也要重新 canonicalize：章节目录可能在 TTL 内被替换成指向下载目录外的链接。
+    let resolved = entry.resolved.canonicalize().ok()?;
+    if !resolved.starts_with(root) || !resolved.is_dir() {
+        return None;
+    }
+    Some(resolved)
+}
+
+fn insert_chapter_cache(root: PathBuf, comic_id: i64, chapter_id: i64, resolved: PathBuf) {
+    let cache = CHAPTER_CACHE.get_or_init(|| RwLock::new(HashMap::new()));
+    let Ok(mut cache) = cache.write() else {
+        return;
+    };
+    if cache.len() >= CHAPTER_CACHE_MAX_ENTRIES {
+        if let Some(oldest) = cache
+            .iter()
+            .min_by_key(|(_, entry)| entry.created_at)
+            .map(|(key, _)| key.clone())
+        {
+            cache.remove(&oldest);
+        }
+    }
+    cache.insert(
+        ChapterCacheKey {
+            download_root: root,
+            comic_id,
+            chapter_id,
+        },
+        ChapterCacheEntry {
+            resolved,
+            created_at: Instant::now(),
+        },
+    );
 }
 
 fn load_comic_sync(app: &AppHandle, comic_id: i64) -> Result<Comic, AppError> {
@@ -351,21 +426,21 @@ fn download_root(app: &AppHandle) -> PathBuf {
     dir.canonicalize().unwrap_or(dir)
 }
 
-fn check_file_under_download_dir(app: &AppHandle, path: &Path) -> Result<PathBuf, AppError> {
+fn check_file_under_root(root: &Path, path: &Path) -> Result<PathBuf, AppError> {
     let canonical = path
         .canonicalize()
         .map_err(|_| AppError::not_found("文件不存在"))?;
-    if !canonical.starts_with(download_root(app)) || !canonical.is_file() {
+    if !canonical.starts_with(root) || !canonical.is_file() {
         return Err(AppError::not_found("文件不存在"));
     }
     Ok(canonical)
 }
 
-fn check_dir_under_download_dir(app: &AppHandle, path: &Path) -> Result<PathBuf, AppError> {
+fn check_dir_under_root(root: &Path, path: &Path) -> Result<PathBuf, AppError> {
     let canonical = path
         .canonicalize()
         .map_err(|_| AppError::not_found("章节目录不存在"))?;
-    if !canonical.starts_with(download_root(app)) || !canonical.is_dir() {
+    if !canonical.starts_with(root) || !canonical.is_dir() {
         return Err(AppError::not_found("章节目录不存在"));
     }
     Ok(canonical)
@@ -431,30 +506,22 @@ fn collect_page_files(chapter_dir: &Path) -> eyre::Result<Vec<PathBuf>> {
         }
     }
     // 下载器按 0001、0002 命名，按文件名排序即可保持阅读顺序。
-    files.sort_by(|left, right| {
-        left.file_name()
+    // 预先缓存小写排序键，避免比较器对每个文件名重复分配字符串。
+    files.sort_by_cached_key(|path| {
+        path.file_name()
+            .map(|name| name.to_string_lossy().to_lowercase())
             .unwrap_or_default()
-            .to_string_lossy()
-            .to_lowercase()
-            .cmp(
-                &right
-                    .file_name()
-                    .unwrap_or_default()
-                    .to_string_lossy()
-                    .to_lowercase(),
-            )
     });
     Ok(files)
 }
 
 fn is_supported_image(path: &Path) -> bool {
-    matches!(
-        path.extension()
-            .and_then(|ext| ext.to_str())
-            .map(|ext| ext.to_ascii_lowercase())
-            .as_deref(),
-        Some("jpg" | "jpeg" | "png" | "webp" | "gif" | "avif" | "bmp")
-    )
+    let Some(extension) = path.extension().and_then(|ext| ext.to_str()) else {
+        return false;
+    };
+    ["jpg", "jpeg", "png", "webp", "gif", "avif", "bmp"]
+        .iter()
+        .any(|supported| extension.eq_ignore_ascii_case(supported))
 }
 
 async fn serve_image(path: PathBuf, headers: HeaderMap) -> ApiResult<Response> {
@@ -604,7 +671,10 @@ fn range_not_satisfiable(file_len: u64) -> ApiResult<Response> {
 /// 读取章节内的图片时，章节元数据只用来定位目录；具体页码由目录内文件名顺序决定。
 #[cfg(test)]
 mod tests {
-    use super::{collect_page_files, is_supported_image, parse_range};
+    use super::{
+        cached_chapter_dir, collect_page_files, insert_chapter_cache, is_supported_image,
+        parse_range,
+    };
     use std::path::Path;
 
     #[test]
@@ -622,6 +692,40 @@ mod tests {
         assert!(is_supported_image(Path::new("0002.webp")));
         assert!(!is_supported_image(Path::new("章节元数据.json")));
         assert!(!is_supported_image(Path::new("0001.txt")));
+    }
+
+    #[test]
+    fn chapter_cache_revalidates_directory_after_replacement() {
+        let root = std::env::temp_dir().join(format!(
+            "jmcomic-reader-chapter-cache-{}-{}",
+            std::process::id(),
+            line!()
+        ));
+        let chapter = root.join("chapter");
+        std::fs::create_dir_all(&chapter).unwrap();
+        let root = root.canonicalize().unwrap();
+        let chapter = chapter.canonicalize().unwrap();
+        insert_chapter_cache(root.clone(), 1, 2, chapter.clone());
+        assert_eq!(cached_chapter_dir(&root, 1, 2), Some(chapter.clone()));
+
+        std::fs::remove_dir_all(&chapter).unwrap();
+        assert_eq!(cached_chapter_dir(&root, 1, 2), None);
+
+        #[cfg(unix)]
+        {
+            let outside = root.parent().unwrap().join(format!(
+                "jmcomic-reader-outside-{}-{}",
+                std::process::id(),
+                line!()
+            ));
+            std::fs::create_dir_all(&outside).unwrap();
+            std::os::unix::fs::symlink(&outside, &chapter).unwrap();
+            // 章节目录被替换成指向下载目录外的链接后，缓存不能继续放行。
+            assert_eq!(cached_chapter_dir(&root, 1, 2), None);
+            std::fs::remove_dir_all(&outside).unwrap();
+        }
+
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
