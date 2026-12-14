@@ -20,19 +20,28 @@ use crate::{
     state::{BackgroundJobs, ServerState},
 };
 
+/// 测试管理员用户名。
 pub const ADMIN_USER: &str = "admin";
+/// 测试管理员密码。
 pub const ADMIN_PASSWORD: &str = "test-password-123";
 
+/// 服务端集成测试夹具：临时数据目录、真实 SQLite 与真实路由。
 pub struct TestServer {
     _dir: TempDir,
     /// 仅在同步测试里自建运行时；异步测试复用 `#[tokio::test]` 的运行时，
     /// 否则运行时会在异步上下文里析构并直接 panic。
     _runtime: Option<tokio::runtime::Runtime>,
+    /// 临时应用路径。
     pub paths: AppPaths,
+    /// 测试数据库。
     pub db: Database,
+    /// 真实应用句柄。
     pub app: AppHandle,
+    /// 认证服务。
     pub auth: Arc<AuthService>,
+    /// 服务端共享状态。
     pub state: ServerState,
+    /// 组装好的测试路由。
     pub router: Router,
 }
 
@@ -202,9 +211,13 @@ impl TestServer {
     }
 }
 
+/// 测试响应，封装状态码、响应头与响应体。
 pub struct TestResponse {
+    /// HTTP 状态码。
     pub status: StatusCode,
+    /// 响应头。
     pub headers: axum::http::HeaderMap,
+    /// 响应体字节。
     pub body: Vec<u8>,
 }
 

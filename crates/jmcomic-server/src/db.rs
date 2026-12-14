@@ -21,6 +21,7 @@ use jmcomic_core::{
 };
 use rusqlite::{params, Connection, OptionalExtension};
 
+/// 当前数据库结构版本，用于启动时迁移。
 const CURRENT_SCHEMA_VERSION: i64 = 2;
 
 /// 下载任务快照里的漫画 JSON 通常包含整本章节列表，单个任务可能有几百 KB。
@@ -37,28 +38,41 @@ pub struct Database {
 /// 用户表行。
 #[derive(Debug, Clone)]
 pub struct UserRow {
+    /// 主键 ID。
     pub id: i64,
+    /// 用户名。
     pub username: String,
+    /// 密码哈希。
     pub password_hash: String,
 }
 
 /// 会话表行，包含会话哈希、用户信息和最后活跃时间。
 #[derive(Debug, Clone)]
 pub struct SessionRow {
+    /// 用户 ID。
     pub user_id: i64,
+    /// 用户名。
     pub username: String,
+    /// 过期时间。
     pub expires_at: i64,
+    /// 最后在线时间。
     pub last_seen_at: i64,
 }
 
 /// 阅读进度表行。
 #[derive(Debug, Clone)]
 pub struct ReadingProgressRow {
+    /// 漫画 ID。
     pub comic_id: i64,
+    /// 章节 ID。
     pub chapter_id: i64,
+    /// 页码。
     pub page: i64,
+    /// 总页数。
     pub page_count: i64,
+    /// 是否已完成。
     pub completed: bool,
+    /// 更新时间。
     pub updated_at: i64,
 }
 
@@ -657,6 +671,7 @@ impl TaskStore for Database {
 
     /// 加载全部下载任务快照。
     fn load_tasks(&self) -> eyre::Result<Vec<TaskRecord>> {
+        /// 下载任务表的原始行类型。
         type RawTask = (
             i64,
             i64,

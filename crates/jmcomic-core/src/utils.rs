@@ -21,6 +21,7 @@ use zhconv::{zhconv, Variant};
 
 use crate::{config::DirNameNormalization, extensions::AppHandleExt, types::Comic};
 
+/// 临时文件序号，保证同一进程内临时文件名不冲突。
 static TEMP_FILE_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 /// 先写同目录临时文件再原子改名，避免进程在写入途中退出时留下半截 JSON。
@@ -161,6 +162,7 @@ struct IdToDirMapCache {
     map: Arc<HashMap<i64, PathBuf>>,
 }
 
+/// 漫画 ID 到下载目录的映射缓存。
 static ID_TO_DIR_MAP_CACHE: OnceLock<RwLock<Option<IdToDirMapCache>>> = OnceLock::new();
 
 /// 新建漫画目录后主动让缓存失效，保证紧接着的同步能立即看到新目录
@@ -266,6 +268,7 @@ pub fn find_metadata_paths(root: &Path, file_name: &str) -> Vec<PathBuf> {
 
 /// 扫描下载目录，建立漫画 ID 到目录的映射。
 fn scan_id_to_dir_map(download_dir: &Path) -> eyre::Result<HashMap<i64, PathBuf>> {
+    /// 元数据文件探测结果，记录路径与修改时间。
     #[derive(Deserialize)]
     struct ComicMetadataProbe {
         id: i64,
@@ -304,11 +307,15 @@ fn scan_id_to_dir_map(download_dir: &Path) -> eyre::Result<HashMap<i64, PathBuf>
 /// 扫描到的章节目录信息。
 #[derive(Debug, Clone)]
 pub struct ScannedChapterInfo {
+    /// 章节下载目录。
     pub chapter_download_dir: PathBuf,
+    /// 是否已导出 PDF。
     pub is_pdf_exported: bool,
+    /// 是否已导出 CBZ。
     pub is_cbz_exported: bool,
 }
 
+/// 单本漫画的章节目录缓存项。
 struct ComicChapterCache {
     created_at: Instant,
     chapters: Arc<HashMap<i64, ScannedChapterInfo>>,
@@ -318,6 +325,7 @@ struct ComicChapterCache {
 /// 单条缓存被不同漫画反复覆盖，导致每本漫画都要重新扫描。
 const COMIC_CHAPTER_CACHE_MAX_ENTRIES: usize = 16;
 
+/// 漫画章节目录缓存，按元数据路径索引。
 static COMIC_CHAPTER_CACHE: OnceLock<RwLock<HashMap<PathBuf, ComicChapterCache>>> = OnceLock::new();
 
 /// 章节元数据写入后主动失效缓存，保证紧接着的同步能立即看到最新状态。
@@ -421,6 +429,7 @@ pub fn get_scanned_comic_chapters(
 fn scan_comic_chapters(
     comic_download_dir: &Path,
 ) -> eyre::Result<HashMap<i64, ScannedChapterInfo>> {
+    /// 章节元数据文件探测结果。
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
     struct ChapterMetadataProbe {

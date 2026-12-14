@@ -26,6 +26,7 @@ use crate::{
 
 /// 下载任务管理器：任务表、两级并发、速度统计和启动恢复。
 pub struct DownloadManager {
+    /// 应用句柄。
     pub app: AppHandle,
     /// 并发配置允许热更新：新任务使用新信号量，已经等待旧信号量的任务会在旧批次中完成。
     chapter_sem: RwLock<Arc<Semaphore>>,
@@ -36,7 +37,9 @@ pub struct DownloadManager {
     /// 同一本漫画的多个章节可能同时开始下载，用按漫画ID区分的锁避免重复请求同一张封面；
     /// 不同漫画之间不互相阻塞，避免批量下载收藏夹时封面请求被全局串行化。
     pub cover_locks: parking_lot::Mutex<HashMap<i64, Arc<Mutex<()>>>>,
+    /// 每秒字节数。
     pub byte_per_sec: Arc<AtomicU64>,
+    /// 下载任务列表。
     pub download_tasks: RwLock<HashMap<i64, Arc<DownloadTask>>>,
 }
 

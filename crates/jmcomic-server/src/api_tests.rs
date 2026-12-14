@@ -819,6 +819,7 @@ async fn 任务列表映射持久化快照() {
     assert_eq!(response.json().as_array().unwrap().len(), 2);
 }
 
+/// 测试用例：同步接口返回本地下载状态。
 #[tokio::test]
 async fn sync_endpoints_report_local_state() {
     use jmcomic_core::responses::{CategoryRespData, CategorySubRespData};

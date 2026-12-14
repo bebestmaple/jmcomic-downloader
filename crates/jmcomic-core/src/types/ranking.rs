@@ -5,8 +5,11 @@ use specta::Type;
 /// 排行榜周期：日、周、月。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub enum RankingPeriod {
+    /// 日榜。
     Day,
+    /// 周榜。
     Week,
+    /// 月榜。
     Month,
 }
 
@@ -26,15 +29,25 @@ impl RankingPeriod {
 #[derive(Default, Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub enum RankingCategory {
     #[default]
+    /// 全部。
     All,
+    /// 同人分类。
     Doujin,
+    /// 单篇分类。
     Single,
+    /// 短篇分类。
     Short,
+    /// 其他错误。
     Another,
+    /// 韩漫分类。
     Hanman,
+    /// 美漫分类。
     Meiman,
+    /// 同人 Cosplay 分类。
     DoujinCosplay,
+    /// 3D 分类。
     ThreeD,
+    /// 英文站。
     EnglishSite,
 }
 

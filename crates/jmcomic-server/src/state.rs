@@ -15,12 +15,19 @@ use crate::{auth::AuthService, config_service::ConfigService, db::Database};
 /// 服务端共享状态：数据库、核心句柄、认证、路径和后台任务。
 #[derive(Clone)]
 pub struct ServerState {
+    /// 应用句柄。
     pub app: AppHandle,
+    /// 数据库句柄。
     pub db: Database,
+    /// 应用配置。
     pub config: Arc<ConfigService>,
+    /// 认证服务。
     pub auth: Arc<AuthService>,
+    /// 应用路径集合。
     pub paths: AppPaths,
+    /// 启动时间。
     pub started_at: Instant,
+    /// 后台任务管理器。
     pub background: Arc<BackgroundJobs>,
     /// PDF/CBZ 导出会各自创建 rayon 线程池并占用大量内存，同一时间只允许一个导出。
     pub export_lock: Arc<tokio::sync::Mutex<()>>,
@@ -40,7 +47,9 @@ pub struct BackgroundJobs {
 /// 后台任务类型。
 #[derive(Clone, Copy)]
 pub enum JobKind {
+    /// 一键下载收藏夹任务。
     DownloadAllFavorites,
+    /// 更新库存任务。
     UpdateDownloadedComics,
 }
 

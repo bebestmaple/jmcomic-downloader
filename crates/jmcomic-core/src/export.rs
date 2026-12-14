@@ -64,7 +64,9 @@ impl Drop for ComicExportLockGuard {
 
 /// 导出格式
 pub enum ExportFormat {
+    /// PDF 格式。
     Pdf,
+    /// CBZ 格式。
     Cbz,
 }
 

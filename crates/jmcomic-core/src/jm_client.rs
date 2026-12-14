@@ -37,11 +37,16 @@ use crate::utils;
 /// JM 图片 CDN 的默认域名。
 pub const IMAGE_DOMAIN: &str = "cdn-msp2.jmapiproxy2.cc";
 
+/// JM App 接口的令牌签名密钥。
 const APP_TOKEN_SECRET: &str = "18comicAPP";
+/// JM App 内容接口的令牌签名密钥。
 const APP_TOKEN_SECRET_2: &str = "18comicAPPContent";
+/// JM App 数据解密密钥。
 const APP_DATA_SECRET: &str = "185Hcomic3PAPP7R";
+/// 模拟客户端版本号，参与接口令牌计算。
 const APP_VERSION: &str = "2.0.13";
 
+/// JM 上游接口路径枚举，统一维护各接口的相对地址。
 #[derive(Debug, Clone, PartialEq)]
 enum ApiPath {
     Login,

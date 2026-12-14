@@ -22,6 +22,7 @@ use crate::{
     types::{ChapterInfo, Comic, ComicInfo},
 };
 
+/// CBZ 导出错误事件守卫，在提前返回或 panic 时补发失败事件。
 struct CbzErrorEventGuard {
     uuid: String,
     app: AppHandle,

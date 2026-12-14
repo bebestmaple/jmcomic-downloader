@@ -8,13 +8,21 @@ use eyre::{eyre, WrapErr};
 /// 应用运行所需的全部目录和文件路径。
 #[derive(Debug, Clone)]
 pub struct AppPaths {
+    /// 数据根目录。
     pub data_dir: PathBuf,
+    /// 下载根目录。
     pub download_dir: PathBuf,
+    /// 导出根目录。
     pub export_dir: PathBuf,
+    /// 临时目录。
     pub temp_dir: PathBuf,
+    /// 日志目录。
     pub logs_dir: PathBuf,
+    /// 数据库文件路径。
     pub db_path: PathBuf,
+    /// 密钥目录。
     pub secrets_dir: PathBuf,
+    /// 前端静态资源目录。
     pub static_dir: PathBuf,
 }
 
@@ -97,8 +105,10 @@ mod tests {
     use std::sync::Mutex;
 
     // 环境变量是进程级的，串行化相关用例，避免互相覆盖。
+    /// 测试环境变量串行锁，避免并行用例互相覆盖环境变量。
     static ENV_LOCK: Mutex<()> = Mutex::new(());
 
+    /// 环境变量恢复守卫，离开作用域时还原原始值。
     struct EnvGuard(Vec<&'static str>);
 
     impl EnvGuard {
@@ -120,6 +130,7 @@ mod tests {
         }
     }
 
+    /// 测试涉及的环境变量名称列表。
     const NAMES: &[&str] = &[
         "DATA_DIR",
         "DOWNLOAD_DIR",

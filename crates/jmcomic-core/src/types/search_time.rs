@@ -6,9 +6,13 @@ use specta::Type;
 #[derive(Default, Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub enum SearchTime {
     #[default]
+    /// 全部。
     All,
+    /// 日榜。
     Day,
+    /// 周榜。
     Week,
+    /// 月榜。
     Month,
 }
 

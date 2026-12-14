@@ -4,6 +4,7 @@
 /** user-defined commands **/
 
 
+/** 服务端命令集合，所有方法通过统一的 fetch 适配层调用后端。 */
 export const commands = {
 /** 桌面版遗留的问候命令，Web 端仅保留占位。 */
 async greet(name: string) : Promise<string> {
@@ -336,6 +337,7 @@ async jmClearCredentials() : Promise<Config> {
 /** user-defined events **/
 
 
+/** 服务端 SSE 事件集合，事件名与后端事件总线保持一致。 */
 export const events = __makeEvents__<{
 downloadAllFavoritesEvent: DownloadAllFavoritesEvent,
 downloadEvent: DownloadEvent,
@@ -498,10 +500,15 @@ export type ContinueReadingItem = { comicId: number; comicName: string; coverUrl
 type HttpMethod = "GET" | "POST" | "PUT" | "DELETE"
 
 type RequestSpec = {
+  /** HTTP 请求方法。 */
   method: HttpMethod
+  /** API 相对路径。 */
   path: string
+  /** JSON 请求体。 */
   body?: unknown
+  /** URL 查询参数。 */
   query?: Record<string, string | number | undefined>
+  /** 响应数据转换函数。 */
   transform?: (value: any) => any
 }
 
@@ -599,8 +606,11 @@ export type Result<T, E> =
 type EventPayload<T> = { event: string; id: number; payload: T }
 type EventCallback<T> = (event: EventPayload<T>) => void
 type EventObj<T> = {
+  /** 持续监听事件，返回取消订阅函数。 */
   listen: (cb: EventCallback<T>) => Promise<() => void>
+  /** 只监听一次事件。 */
   once: (cb: EventCallback<T>) => Promise<() => void>
+  /** 触发一次本地事件。 */
   emit: (payload?: T) => Promise<void>
 }
 

@@ -13,12 +13,15 @@ use crate::responses::JmResp;
 /// 单次上游请求的响应，包含状态码、原始文本和已解析的 JSON。
 #[derive(Debug)]
 pub struct ApiResponse {
+    /// 状态。
     pub status: StatusCode,
+    /// 响应体内容。
     pub body: String,
     /// 已经解析好的API响应，调用方直接复用，避免对同一响应体重复做JSON解析
     pub jm_resp: Option<JmResp>,
 }
 
+/// 域名选择状态：候选域名、最近成功域名和代际号。
 #[derive(Default)]
 struct Selection {
     domains: Vec<String>,
@@ -167,6 +170,7 @@ fn is_protected_status(status: StatusCode) -> bool {
 
 /// 从响应体中提取上游业务错误码。
 fn api_code(body: &str) -> Option<i64> {
+    /// 仅用于读取响应体业务码与 data 字段的探测结构。
     #[derive(Deserialize)]
     struct ApiProbe {
         code: i64,
@@ -189,10 +193,14 @@ mod tests {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::task::JoinHandle;
 
+    /// 测试辅助：业务成功的响应样例。
     const OK: &str = r#"{"code":200,"data":"encrypted-data"}"#;
+    /// 测试辅助：未授权的响应样例。
     const UNAUTHORIZED: &str = r#"{"code":401,"data":[],"errorMsg":"Invalid credentials"}"#;
+    /// 测试辅助：返回落地页 HTML 的响应样例。
     const HTML: &str = "<!DOCTYPE html><script>location.href='/lander'</script>";
 
+    /// 测试辅助：本地 HTTP 服务，记录收到的请求并返回预设响应。
     struct Server {
         url: String,
         requests: Arc<Mutex<Vec<String>>>,

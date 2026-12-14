@@ -14,7 +14,9 @@ use crate::{
 /// 事件总线中的通用事件，包含事件名和 JSON 数据。
 #[derive(Debug, Clone)]
 pub struct CoreEvent {
+    /// 事件名称。
     pub event: String,
+    /// 业务数据。
     pub data: serde_json::Value,
 }
 
@@ -50,6 +52,7 @@ impl EventBus {
 
 /// 可广播事件类型，提供事件名和发送辅助方法。
 pub trait Event: Serialize {
+    /// 事件名称常量，供事件总线与前端订阅端匹配。
     const NAME: &'static str;
 
     /// 把事件发送给所有订阅者，返回实际送达数量。
@@ -65,35 +68,62 @@ pub trait Event: Serialize {
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
 #[serde(tag = "event", content = "data")]
 pub enum DownloadEvent {
+    /// 下载速度更新。
     #[serde(rename_all = "camelCase")]
-    Speed { speed: String },
+    Speed {
+        /// 格式化后的速度文本。
+        speed: String,
+    },
 
+    /// 任务进入等待状态。
     #[serde(rename_all = "camelCase")]
-    Sleeping { chapter_id: i64, remaining_sec: u64 },
+    Sleeping {
+        /// 章节 ID。
+        chapter_id: i64,
+        /// 剩余等待秒数。
+        remaining_sec: u64,
+    },
 
+    /// 新任务已创建。
     #[serde(rename_all = "camelCase")]
     TaskCreate {
+        /// 任务状态。
         state: DownloadTaskState,
+        /// 漫画 ID。
         comic_id: i64,
+        /// 漫画名称。
         comic_name: String,
+        /// 章节信息。
         chapter_info: Box<ChapterInfo>,
+        /// 已下载图片数。
         downloaded_img_count: u32,
+        /// 图片总数。
         total_img_count: u32,
     },
 
+    /// 任务已删除。
     #[serde(rename_all = "camelCase")]
-    TaskDelete { chapter_id: i64 },
+    TaskDelete {
+        /// 章节 ID。
+        chapter_id: i64,
+    },
 
+    /// 任务状态或进度更新。
     #[serde(rename_all = "camelCase")]
     TaskUpdate {
+        /// 章节 ID。
         chapter_id: i64,
+        /// 任务状态。
         state: DownloadTaskState,
+        /// 已下载图片数。
         downloaded_img_count: u32,
+        /// 图片总数。
         total_img_count: u32,
     },
 }
 
 impl Event for DownloadEvent {
+    /// 下载任务事件的名称。
     const NAME: &'static str = "download-event";
 }
 
@@ -101,31 +131,55 @@ impl Event for DownloadEvent {
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
 #[serde(tag = "event", content = "data")]
 pub enum DownloadAllFavoritesEvent {
+    /// 开始获取收藏夹。
     #[serde(rename_all = "camelCase")]
     GetFavoritesStart,
 
+    /// 获取收藏漫画列表的进度。
     #[serde(rename_all = "camelCase")]
-    GetComicsProgress { current: i64, total: i64 },
-
-    #[serde(rename_all = "camelCase")]
-    StartCreateDownloadTasks {
-        comic_id: i64,
-        comic_title: String,
+    GetComicsProgress {
+        /// 当前进度。
         current: i64,
+        /// 总数。
         total: i64,
     },
 
+    /// 开始为某本漫画创建下载任务。
     #[serde(rename_all = "camelCase")]
-    CreatingDownloadTask { comic_id: i64, current: i64 },
+    StartCreateDownloadTasks {
+        /// 漫画 ID。
+        comic_id: i64,
+        /// 漫画标题。
+        comic_title: String,
+        /// 当前进度。
+        current: i64,
+        /// 总数。
+        total: i64,
+    },
 
+    /// 正在创建单个下载任务。
     #[serde(rename_all = "camelCase")]
-    EndCreateDownloadTasks { comic_id: i64 },
+    CreatingDownloadTask {
+        /// 漫画 ID。
+        comic_id: i64,
+        /// 当前进度。
+        current: i64,
+    },
 
+    /// 结束为某本漫画创建下载任务。
+    #[serde(rename_all = "camelCase")]
+    EndCreateDownloadTasks {
+        /// 漫画 ID。
+        comic_id: i64,
+    },
+
+    /// 获取收藏漫画列表结束。
     #[serde(rename_all = "camelCase")]
     GetComicsEnd,
 }
 
 impl Event for DownloadAllFavoritesEvent {
+    /// 一键下载收藏夹事件的名称。
     const NAME: &'static str = "download-all-favorites-event";
 }
 
@@ -133,31 +187,58 @@ impl Event for DownloadAllFavoritesEvent {
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
 #[serde(tag = "event", content = "data")]
 pub enum UpdateDownloadedComicsEvent {
+    /// 开始获取库存漫画。
     #[serde(rename_all = "camelCase")]
-    GetComicStart { total: i64 },
-
-    #[serde(rename_all = "camelCase")]
-    GetComicProgress { current: i64, total: i64 },
-
-    #[serde(rename_all = "camelCase")]
-    CreateDownloadTasksStart {
-        comic_id: i64,
-        comic_title: String,
-        current: i64,
+    GetComicStart {
+        /// 总数。
         total: i64,
     },
 
+    /// 获取库存漫画的进度。
     #[serde(rename_all = "camelCase")]
-    CreateDownloadTaskProgress { comic_id: i64, current: i64 },
+    GetComicProgress {
+        /// 当前进度。
+        current: i64,
+        /// 总数。
+        total: i64,
+    },
 
+    /// 开始为某本漫画创建下载任务。
     #[serde(rename_all = "camelCase")]
-    CreateDownloadTasksEnd { comic_id: i64 },
+    CreateDownloadTasksStart {
+        /// 漫画 ID。
+        comic_id: i64,
+        /// 漫画标题。
+        comic_title: String,
+        /// 当前进度。
+        current: i64,
+        /// 总数。
+        total: i64,
+    },
 
+    /// 创建下载任务的进度。
+    #[serde(rename_all = "camelCase")]
+    CreateDownloadTaskProgress {
+        /// 漫画 ID。
+        comic_id: i64,
+        /// 当前进度。
+        current: i64,
+    },
+
+    /// 结束为某本漫画创建下载任务。
+    #[serde(rename_all = "camelCase")]
+    CreateDownloadTasksEnd {
+        /// 漫画 ID。
+        comic_id: i64,
+    },
+
+    /// 获取库存漫画结束。
     #[serde(rename_all = "camelCase")]
     GetComicEnd,
 }
 
 impl Event for UpdateDownloadedComicsEvent {
+    /// 更新本地库存事件的名称。
     const NAME: &'static str = "update-downloaded-comics-event";
 }
 
@@ -165,25 +246,44 @@ impl Event for UpdateDownloadedComicsEvent {
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
 #[serde(tag = "event", content = "data")]
 pub enum ExportCbzEvent {
+    /// 开始导出。
     #[serde(rename_all = "camelCase")]
     Start {
+        /// 任务唯一标识。
         uuid: String,
+        /// 漫画标题。
         comic_title: String,
+        /// 总数。
         total: u32,
     },
+    /// 导出处理中。
     #[serde(rename_all = "camelCase")]
-    Progress { uuid: String, current: u32 },
+    Progress {
+        /// 任务唯一标识。
+        uuid: String,
+        /// 当前进度。
+        current: u32,
+    },
+    /// 导出失败。
     #[serde(rename_all = "camelCase")]
-    Error { uuid: String },
+    Error {
+        /// 任务唯一标识。
+        uuid: String,
+    },
+    /// 导出结束。
     #[serde(rename_all = "camelCase")]
     End {
+        /// 任务唯一标识。
         uuid: String,
+        /// 漫画 ID。
         comic_id: i64,
+        /// 章节导出目录。
         chapter_export_dir: PathBuf,
     },
 }
 
 impl Event for ExportCbzEvent {
+    /// CBZ 导出事件的名称。
     const NAME: &'static str = "export-cbz-event";
 }
 
@@ -191,52 +291,92 @@ impl Event for ExportCbzEvent {
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
 #[serde(tag = "event", content = "data")]
 pub enum ExportPdfEvent {
+    /// 开始创建章节 PDF。
     #[serde(rename_all = "camelCase")]
     CreateStart {
+        /// 任务唯一标识。
         uuid: String,
+        /// 漫画标题。
         comic_title: String,
+        /// 总数。
         total: u32,
     },
+    /// 章节 PDF 创建进度。
     #[serde(rename_all = "camelCase")]
-    CreateProgress { uuid: String, current: u32 },
+    CreateProgress {
+        /// 任务唯一标识。
+        uuid: String,
+        /// 当前进度。
+        current: u32,
+    },
+    /// 章节 PDF 创建失败。
     #[serde(rename_all = "camelCase")]
-    CreateError { uuid: String },
+    CreateError {
+        /// 任务唯一标识。
+        uuid: String,
+    },
+    /// 章节 PDF 创建结束。
     #[serde(rename_all = "camelCase")]
     CreateEnd {
+        /// 任务唯一标识。
         uuid: String,
+        /// 漫画 ID。
         comic_id: i64,
+        /// 章节导出目录。
         chapter_export_dir: PathBuf,
     },
 
+    /// 开始合并 PDF。
     #[serde(rename_all = "camelCase")]
     MergeStart {
+        /// 任务唯一标识。
         uuid: String,
+        /// 漫画标题。
         comic_title: String,
+        /// 总数。
         total: u32,
     },
+    /// PDF 合并进度。
     #[serde(rename_all = "camelCase")]
-    MergeProgress { uuid: String, current: u32 },
+    MergeProgress {
+        /// 任务唯一标识。
+        uuid: String,
+        /// 当前进度。
+        current: u32,
+    },
+    /// PDF 合并失败。
     #[serde(rename_all = "camelCase")]
-    MergeError { uuid: String },
+    MergeError {
+        /// 任务唯一标识。
+        uuid: String,
+    },
+    /// PDF 合并结束。
     #[serde(rename_all = "camelCase")]
     MergeEnd {
+        /// 任务唯一标识。
         uuid: String,
+        /// 漫画 ID。
         comic_id: i64,
+        /// 章节导出目录。
         chapter_export_dir: PathBuf,
     },
 }
 
 impl Event for ExportPdfEvent {
+    /// PDF 导出事件的名称。
     const NAME: &'static str = "export-pdf-event";
 }
 
+/// 日志事件负载，携带一行结构化日志 JSON。
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct LogEvent {
+    /// 原始 JSON 日志行。
     pub json_raw: String,
 }
 
 impl Event for LogEvent {
+    /// 日志事件的名称。
     const NAME: &'static str = "log-event";
 }
 
@@ -285,6 +425,7 @@ mod tests {
     /// 测试用例：事件负载不可序列化时报错。
     #[test]
     fn 事件负载不可序列化时报错() {
+        /// 测试辅助：故意无法序列化的事件负载。
         struct Bad;
         impl Serialize for Bad {
             /// 测试辅助：serialize。

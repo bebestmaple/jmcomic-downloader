@@ -4,7 +4,9 @@ use specta::Type;
 /// 收藏夹排序方式：收藏时间或更新时间。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
 pub enum FavoriteSort {
+    /// 按收藏时间排序。
     FavoriteTime,
+    /// 按更新时间排序。
     UpdateTime,
 }
 

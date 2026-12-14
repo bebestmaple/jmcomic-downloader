@@ -14,16 +14,27 @@ use crate::{
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TaskRecord {
+    /// 章节 ID。
     pub chapter_id: i64,
+    /// 漫画 ID。
     pub comic_id: i64,
+    /// 漫画名称。
     pub comic_name: String,
+    /// 章节信息。
     pub chapter_info: ChapterInfo,
+    /// 漫画对象。
     pub comic: Comic,
+    /// 任务状态。
     pub state: DownloadTaskState,
+    /// 已下载图片数。
     pub downloaded_img_count: u32,
+    /// 图片总数。
     pub total_img_count: u32,
+    /// 错误信息。
     pub error: Option<String>,
+    /// 创建时间。
     pub created_at: i64,
+    /// 更新时间。
     pub updated_at: i64,
 }
 

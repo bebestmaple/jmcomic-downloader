@@ -9,42 +9,68 @@ use crate::{
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
+/// 内置 API 域名一，作为默认线路候选。
 const API_DOMAIN_1: &str = "www.cdnzack.cc";
+/// 内置 API 域名二，作为默认线路候选。
 const API_DOMAIN_2: &str = "www.cdnhth.cc";
+/// 内置 API 域名三，作为默认线路候选。
 const API_DOMAIN_3: &str = "www.cdnhth.net";
+/// 内置 API 域名四，作为默认线路候选。
 const API_DOMAIN_4: &str = "www.cdnbea.net";
+/// 内置 API 域名五，作为默认线路候选。
 const API_DOMAIN_5: &str = "www.cdn-mspjmapiproxy.xyz";
 
 /// 应用运行配置；所有字段都会持久化到 SQLite，并在服务端归一化。
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct Config {
+    /// 用户名。
     pub username: String,
+    /// 密码。
     pub password: String,
+    /// 下载根目录。
     pub download_dir: PathBuf,
+    /// 导出根目录。
     pub export_dir: PathBuf,
+    /// 下载图片格式。
     pub download_format: DownloadFormat,
+    /// 目录命名格式。
     pub dir_fmt: String,
+    /// 代理模式。
     pub proxy_mode: ProxyMode,
+    /// 代理主机。
     pub proxy_host: String,
+    /// 代理端口。
     pub proxy_port: u16,
+    /// 是否启用文件日志。
     pub enable_file_logger: bool,
     /// 日志级别，同时控制文件日志、控制台日志和前端实时日志
     pub log_level: LogLevel,
+    /// 章节下载并发数。
     pub chapter_concurrency: usize,
+    /// 章节下载间隔秒数。
     pub chapter_download_interval_sec: u64,
+    /// 图片下载并发数。
     pub img_concurrency: usize,
+    /// 图片下载间隔秒数。
     pub img_download_interval_sec: u64,
+    /// 一键下载收藏夹的间隔秒数。
     pub download_all_favorites_interval_sec: u64,
+    /// 更新库存任务的间隔秒数。
     pub update_downloaded_comics_interval_sec: u64,
     /// 下载目录扫描结果缓存有效期，单位秒；0 表示每次都重新扫描
     pub dir_scan_cache_ttl_sec: u64,
+    /// API 域名选择模式。
     pub api_domain_mode: ApiDomainMode,
+    /// 自定义 API 域名。
     pub custom_api_domain: String,
+    /// 是否下载封面。
     pub should_download_cover: bool,
     /// 目录名简繁转换
     pub dir_name_normalization: DirNameNormalization,
+    /// PDF 创建并发数。
     pub create_pdf_concurrency: usize,
+    /// 是否合并 PDF。
     pub enable_merge_pdf: bool,
     /// 导出跳过模式
     pub export_skip_mode: ExportSkipMode,
@@ -171,6 +197,7 @@ impl Config {
     /// 间隔过大则会让任务看起来毫无进展。这里在服务端统一兜底，
     /// 保证即使绕过页面直接调用接口也不会把实例调坏。
     pub fn normalize(&mut self) {
+        /// 章节与图片并发的统一上限，防止配置过大压垮低配设备。
         const MAX_CONCURRENCY: usize = 256;
 
         self.username = self.username.trim().to_string();
@@ -301,12 +328,18 @@ fn default_reader_image_max_pixels_megapixels() -> u64 {
 /// JM API 域名选择模式；内置五个域名并支持自定义。
 #[derive(Default, Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
 pub enum ApiDomainMode {
+    /// 内置域名一。
     Domain1,
     #[default]
+    /// 内置域名二。
     Domain2,
+    /// 内置域名三。
     Domain3,
+    /// 内置域名四。
     Domain4,
+    /// 内置域名五。
     Domain5,
+    /// 自定义域名。
     Custom,
 }
 
@@ -319,7 +352,9 @@ pub enum DirNameNormalization {
     /// 简体字 → 繁体字
     #[default]
     Disabled,
+    /// 简体中文。
     Simplified,
+    /// 繁体中文。
     Traditional,
 }
 
@@ -332,7 +367,9 @@ pub enum ExportSkipMode {
     /// 跳过曾导出过的章节（即使本地文件已删除）
     #[default]
     None,
+    /// 跳过已存在文件。
     SkipExisting,
+    /// 跳过已导出章节。
     SkipExported,
 }
 
@@ -346,8 +383,11 @@ pub enum ReaderImageTranscodeFormat {
     /// 无损 PNG，通常只用于需要保留原像素的场景。
     #[default]
     Auto,
+    /// JPEG 格式。
     Jpeg,
+    /// WebP 格式。
     Webp,
+    /// PNG 格式。
     Png,
 }
 

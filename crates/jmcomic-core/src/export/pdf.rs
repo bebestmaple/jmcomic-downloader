@@ -27,6 +27,7 @@ use crate::{
     types::{ChapterInfo, Comic},
 };
 
+/// PDF 创建错误事件守卫，在提前返回或 panic 时补发失败事件。
 struct PdfCreateErrorEventGuard {
     uuid: String,
     app: AppHandle,
@@ -45,6 +46,7 @@ impl Drop for PdfCreateErrorEventGuard {
     }
 }
 
+/// PDF 合并错误事件守卫，在提前返回或 panic 时补发失败事件。
 struct PdfMergeErrorEventGuard {
     uuid: String,
     app: AppHandle,

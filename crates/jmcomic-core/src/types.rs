@@ -31,14 +31,20 @@ pub use search_time::*;
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
+/// 漫画分类信息。
 #[derive(Default, Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
 pub struct Category {
+    /// 主键 ID。
     pub id: Option<String>,
+    /// 标题。
     pub title: Option<String>,
 }
 
+/// 漫画子分类信息。
 #[derive(Default, Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
 pub struct CategorySub {
+    /// 主键 ID。
     pub id: Option<String>,
+    /// 标题。
     pub title: Option<String>,
 }

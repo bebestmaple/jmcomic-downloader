@@ -24,7 +24,9 @@ use crate::{
     state::ServerState,
 };
 
+/// 会话 Cookie 名称。
 const SESSION_COOKIE: &str = "jm_session";
+/// 会话有效期，默认七天。
 const SESSION_TTL_SECONDS: i64 = 7 * 24 * 60 * 60;
 
 /// Web 管理员认证服务，负责密码哈希、会话创建与校验、登录限流。
@@ -40,7 +42,9 @@ pub struct AuthService {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CurrentUser {
+    /// 主键 ID。
     pub id: i64,
+    /// 用户名。
     pub username: String,
 }
 
@@ -48,7 +52,9 @@ pub struct CurrentUser {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LoginRequest {
+    /// 用户名。
     pub username: String,
+    /// 密码。
     pub password: String,
 }
 
@@ -56,14 +62,18 @@ pub struct LoginRequest {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ChangePasswordRequest {
+    /// 当前密码。
     pub current_password: String,
+    /// 新密码。
     pub new_password: String,
 }
 
 /// 登录结果，包含用户信息和待写入的会话 Cookie。
 #[derive(Debug)]
 pub struct LoginResult {
+    /// 用户信息。
     pub user: CurrentUser,
+    /// 会话 Cookie。
     pub cookie: String,
 }
 
@@ -428,6 +438,7 @@ mod coverage_tests {
 
     use super::*;
 
+    /// 测试环境变量串行锁，避免并行用例互相覆盖。
     static ENV_LOCK: Mutex<()> = Mutex::new(());
 
     /// 测试辅助：service。

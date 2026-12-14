@@ -4,9 +4,13 @@ use specta::Type;
 /// 搜索结果排序方式。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
 pub enum SearchSort {
+    /// 最新排序。
     Latest,
+    /// 浏览量分类。
     View,
+    /// 图片分类。
     Picture,
+    /// 点赞分类。
     Like,
 }
 

@@ -5,8 +5,11 @@ use specta::Type;
 #[derive(Debug, Default, Copy, Clone, PartialEq, Serialize, Deserialize, Type)]
 pub enum DownloadFormat {
     #[default]
+    /// JPEG 格式。
     Jpeg,
+    /// PNG 格式。
     Png,
+    /// WebP 格式。
     Webp,
 }
 

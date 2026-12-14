@@ -12,11 +12,14 @@ use tempfile::TempDir;
 
 use crate::{app::AppHandle, config::Config, paths::AppPaths};
 
+/// core 测试夹具，持有临时目录和真实应用句柄。
 pub struct TestApp {
     _dir: TempDir,
     // `AppHandle` 构造时会 `tokio::spawn` 后台任务，必须有一个存活的运行时。
     _runtime: tokio::runtime::Runtime,
+    /// 临时应用路径。
     pub paths: AppPaths,
+    /// 真实应用句柄。
     pub app: AppHandle,
 }
 

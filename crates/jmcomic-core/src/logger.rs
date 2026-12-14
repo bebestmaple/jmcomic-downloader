@@ -29,6 +29,7 @@ use crate::{
     types::LogLevel,
 };
 
+/// 把 tracing 日志行写入事件总线的写入器。
 struct LogEventWriter {
     app: AppHandle,
 }
@@ -47,11 +48,13 @@ impl Write for LogEventWriter {
     }
 }
 
+/// 日志事件写入器工厂，供 tracing subscriber 创建写入器。
 struct LogEventWriterFactory {
     app: AppHandle,
 }
 
 impl MakeWriter<'_> for LogEventWriterFactory {
+    /// 日志写入器类型别名，统一使用事件写入器。
     type Writer = LogEventWriter;
 
     /// 为指定日志级别创建文件写入器。
@@ -62,9 +65,12 @@ impl MakeWriter<'_> for LogEventWriterFactory {
     }
 }
 
+/// 文件日志热重载回调，初始化后由服务端注入。
 static RELOAD_FN: OnceLock<Box<dyn Fn() -> eyre::Result<()> + Send + Sync>> = OnceLock::new();
+/// 日志级别热更新回调，初始化后由服务端注入。
 static SET_LOG_LEVEL_FN: OnceLock<Box<dyn Fn(Level) -> eyre::Result<()> + Send + Sync>> =
     OnceLock::new();
+/// 日志工作线程守卫，保证退出前刷新并释放后台线程。
 static GUARD: OnceLock<parking_lot::Mutex<Option<WorkerGuard>>> = OnceLock::new();
 
 /// 把业务日志级别转换为 tracing 级别。

@@ -21,6 +21,7 @@ use crate::{
 #[derive(Clone)]
 pub struct AppHandle(Arc<AppInner>);
 
+/// 应用运行时内部状态，集中保存配置、JM 客户端、下载管理器等共享组件。
 struct AppInner {
     paths: AppPaths,
     config: RwLock<Config>,

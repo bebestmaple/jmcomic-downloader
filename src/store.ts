@@ -12,13 +12,19 @@ import {
 } from './bindings.ts'
 import { ref } from 'vue'
 
+/** 阅读会话：当前漫画、章节、页码以及返回时的标签页。 */
 export type ReaderSession = {
+  /** 当前阅读的漫画。 */
   comic: Comic
+  /** 当前章节 ID。 */
   chapterId: number
+  /** 当前页码。 */
   page: number
+  /** 退出阅读后返回的标签页。 */
   returnTab: CurrentTabName
 }
 
+/** 全局 Pinia 状态：配置、登录用户、列表选择、下载进度与阅读会话。 */
 export const useStore = defineStore('store', () => {
   const config = ref<Config>()
   // 当前登录 Web 的管理员账号，用于账号菜单展示与退出登录

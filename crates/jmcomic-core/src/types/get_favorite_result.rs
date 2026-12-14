@@ -18,9 +18,13 @@ use crate::{
 #[derive(Default, Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct GetFavoriteResult {
+    /// 列表数据。
     pub list: Vec<ComicInFavorite>,
+    /// 收藏夹列表。
     pub folder_list: Vec<FavoriteFolderRespData>,
+    /// 总数。
     pub total: i64,
+    /// 数量。
     pub count: i64,
 }
 
@@ -56,16 +60,27 @@ impl GetFavoriteResult {
 #[derive(Default, Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct ComicInFavorite {
+    /// 主键 ID。
     pub id: i64,
+    /// 作者列表。
     pub author: String,
+    /// 简介。
     pub description: Option<String>,
+    /// 名称。
     pub name: String,
+    /// 最新章节。
     pub latest_ep: Option<String>,
+    /// 最新章节 ID。
     pub latest_ep_aid: Option<String>,
+    /// 图片地址。
     pub image: String,
+    /// 分类信息。
     pub category: CategoryRespData,
+    /// 子分类信息。
     pub category_sub: CategorySubRespData,
+    /// 是否已下载。
     pub is_downloaded: bool,
+    /// 漫画下载目录。
     pub comic_download_dir: PathBuf,
 }
 

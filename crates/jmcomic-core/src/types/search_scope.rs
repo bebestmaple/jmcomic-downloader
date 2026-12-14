@@ -6,10 +6,15 @@ use specta::Type;
 #[derive(Default, Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub enum SearchScope {
     #[default]
+    /// 站内搜索。
     Site,
+    /// 作品分类。
     Work,
+    /// 作者分类。
     Author,
+    /// 标签分类。
     Tag,
+    /// 演员分类。
     Actor,
 }
 

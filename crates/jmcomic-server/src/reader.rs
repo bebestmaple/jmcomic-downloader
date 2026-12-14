@@ -49,9 +49,11 @@ use crate::{
 
 /// 页面清单缓存时间。下载完成后章节目录 mtime 会变化，能及时失效。
 const PAGE_CACHE_TTL: Duration = Duration::from_secs(30);
+/// 页面清单缓存的最大条目数。
 const PAGE_CACHE_MAX_ENTRIES: usize = 64;
 /// 章节定位缓存。阅读时每张图片都会请求一次，不能每次都重新解析整本漫画的元数据。
 const CHAPTER_CACHE_TTL: Duration = Duration::from_secs(30);
+/// 章节定位缓存的最大条目数。
 const CHAPTER_CACHE_MAX_ENTRIES: usize = 256;
 /// 单页图片流缓冲。漫画单页通常几十 KB 到几 MB，64KB 能减少系统调用。
 const IMAGE_STREAM_BUFFER: usize = 64 * 1024;
@@ -61,10 +63,13 @@ const MAX_ARCHIVE_ENTRY_BYTES: u64 = 256 * 1024 * 1024;
 const MAX_ARCHIVE_PAGES: usize = 10_000;
 /// 阅读图片缓存目录，放在 data 下，Docker 备份或迁移时会一起带走。
 pub const READER_CACHE_DIR: &str = "cache/reader-images";
+/// 归档缓存临时文件序号。
 static TEMP_FILE_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 /// 缓存键版本。转换策略变化时提升，避免读到旧算法的文件。
 const READER_CACHE_KEY_VERSION: &str = "v3";
+/// 短缓存策略，用于未带版本参数的图片请求。
 const CACHE_CONTROL_SHORT: &str = "private, max-age=600";
+/// 长期缓存策略，用于带正确版本参数的图片请求。
 const CACHE_CONTROL_IMMUTABLE: &str = "private, max-age=31536000, immutable";
 /// 转码是 CPU 和内存密集型操作；低配 NAS 上必须限制并发，不能跟随图片请求无限展开。
 /// 按可用核心数的一半限制在 1..=4：双核 NAS 只跑 1 个转码，避免解码和编码同时抢内存；
@@ -73,9 +78,12 @@ fn transcode_max_concurrency() -> usize {
     std::thread::available_parallelism().map_or(1, |cores| (cores.get() / 2).clamp(1, 4))
 }
 
+/// 页面清单缓存，按章节来源索引。
 static PAGE_CACHE: OnceLock<RwLock<HashMap<ChapterSource, PageCacheEntry>>> = OnceLock::new();
+/// 章节定位缓存，按下载根目录与章节 ID 索引。
 static CHAPTER_CACHE: OnceLock<RwLock<HashMap<ChapterCacheKey, ChapterCacheEntry>>> =
     OnceLock::new();
+/// 图片转码并发限制器，避免低配设备同时解码过多图片。
 static TRANSCODE_LIMITER: OnceLock<Semaphore> = OnceLock::new();
 /// 归档解压同样会读磁盘、解压和写缓存；Webtoon 预取会同时发起多页请求，低配 NAS 上必须限流。
 static ARCHIVE_LIMITER: OnceLock<Semaphore> = OnceLock::new();
@@ -84,12 +92,14 @@ static EXPORT_SCAN_CACHE: OnceLock<RwLock<HashMap<PathBuf, ExportScanEntry>>> = 
 /// 扫描导出目录的最大深度，覆盖 `cbz/<卷>/<章节>.cbz` 这类分层结构即可，不做全盘递归。
 const EXPORT_SCAN_MAX_DEPTH: usize = 4;
 
+/// 页面清单缓存项，记录来源修改时间与页面列表。
 struct PageCacheEntry {
     modified: Option<SystemTime>,
     created_at: Instant,
     pages: Arc<Vec<PageFile>>,
 }
 
+/// 导出目录扫描缓存项，记录扫描时间与归档列表。
 struct ExportScanEntry {
     created_at: Instant,
     /// 小写文件名（不含扩展名）到归档路径。
@@ -113,6 +123,7 @@ impl ChapterSource {
     }
 }
 
+/// 阅读页文件描述，目录页与归档页共用。
 #[derive(Clone, Debug)]
 struct PageFile {
     /// 目录页是真实文件路径；归档页是归档文件路径。
@@ -125,6 +136,7 @@ struct PageFile {
     version: String,
 }
 
+/// 章节定位缓存键。
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct ChapterCacheKey {
     download_root: PathBuf,
@@ -132,6 +144,7 @@ struct ChapterCacheKey {
     chapter_id: i64,
 }
 
+/// 章节定位缓存项。
 #[derive(Clone)]
 struct ChapterCacheEntry {
     source: ChapterSource,
@@ -142,7 +155,9 @@ struct ChapterCacheEntry {
 #[derive(Clone, Copy, Debug, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum PageSourceKind {
+    /// 目录来源。
     Directory,
+    /// 归档来源。
     Archive,
 }
 
@@ -152,6 +167,7 @@ pub enum PageSourceKind {
 pub struct PageInfo {
     /// 从 1 开始，和前端页码、进度表保持一致。
     pub page: i64,
+    /// 地址。
     pub url: String,
 }
 
@@ -159,7 +175,9 @@ pub struct PageInfo {
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PageList {
+    /// 页面列表。
     pub pages: Vec<PageInfo>,
+    /// 总页数。
     pub page_count: i64,
     /// `directory` 或 `archive`；前端据此提示当前是否在读 CBZ/ZIP。
     pub source: PageSourceKind,
@@ -169,11 +187,17 @@ pub struct PageList {
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ReadingProgressResponse {
+    /// 漫画 ID。
     pub comic_id: i64,
+    /// 章节 ID。
     pub chapter_id: i64,
+    /// 页码。
     pub page: i64,
+    /// 总页数。
     pub page_count: i64,
+    /// 是否已完成。
     pub completed: bool,
+    /// 更新时间。
     pub updated_at: i64,
 }
 
@@ -195,7 +219,9 @@ impl From<ReadingProgressRow> for ReadingProgressResponse {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProgressQuery {
+    /// 漫画 ID。
     pub comic_id: i64,
+    /// 章节 ID。
     pub chapter_id: i64,
 }
 
@@ -203,11 +229,16 @@ pub struct ProgressQuery {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SaveProgressRequest {
+    /// 漫画 ID。
     pub comic_id: i64,
+    /// 章节 ID。
     pub chapter_id: i64,
+    /// 页码。
     pub page: i64,
+    /// 总页数。
     pub page_count: i64,
     #[serde(default)]
+    /// 是否已完成。
     pub completed: Option<bool>,
 }
 
@@ -215,6 +246,7 @@ pub struct SaveProgressRequest {
 #[derive(Debug, Deserialize)]
 pub struct ContinueQuery {
     #[serde(default = "default_continue_limit")]
+    /// 数量限制。
     pub limit: i64,
 }
 
@@ -223,6 +255,7 @@ pub struct ContinueQuery {
 #[derive(Debug, Default, Deserialize)]
 pub struct PageImageQuery {
     #[serde(default)]
+    /// 版本参数。
     pub v: Option<String>,
     /// 转码配置指纹；转码开关、格式或质量变化后前端 URL 也会变化。
     #[serde(default)]
@@ -238,13 +271,21 @@ fn default_continue_limit() -> i64 {
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ContinueReadingItem {
+    /// 漫画 ID。
     pub comic_id: i64,
+    /// 漫画名称。
     pub comic_name: String,
+    /// 封面地址。
     pub cover_url: String,
+    /// 章节 ID。
     pub chapter_id: i64,
+    /// 章节标题。
     pub chapter_title: String,
+    /// 页码。
     pub page: i64,
+    /// 总页数。
     pub page_count: i64,
+    /// 更新时间。
     pub updated_at: i64,
 }
 
@@ -1144,6 +1185,7 @@ async fn serve_plain_image(path: PathBuf, headers: HeaderMap) -> ApiResult<Respo
     .await
 }
 
+/// 图片转码目标格式。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ImageTarget {
     Jpeg,
@@ -1716,14 +1758,20 @@ fn transcode_image(
     Some(bytes.len() as u64)
 }
 
+/// 阅读图片缓存清理统计结果。
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct ReaderCacheCleanupStats {
+    /// 是否已过期。
     pub expired: usize,
+    /// 超限淘汰数量。
     pub oversize: usize,
+    /// 残留临时文件数量。
     pub temporary: usize,
+    /// 释放的字节数。
     pub freed_bytes: u64,
 }
 
+/// 缓存文件元信息，用于按时间与大小淘汰。
 #[derive(Clone)]
 struct CacheFile {
     path: PathBuf,
@@ -2396,6 +2444,7 @@ mod handler_tests {
         zip.finish().unwrap();
     }
 
+    /// 测试用例：覆盖目录、归档、封面与条件请求。
     #[tokio::test]
     async fn 阅读接口覆盖目录归档封面与条件请求() {
         let server = TestServer::new();
@@ -2505,6 +2554,7 @@ mod handler_tests {
         );
     }
 
+    /// 测试用例：转码开启后返回缓存图片并复用缓存。
     #[tokio::test]
     async fn 阅读转码开启后返回缓存图片并复用缓存() {
         let server = TestServer::with_config(|config| {
@@ -2543,6 +2593,7 @@ mod handler_tests {
         assert!(std::fs::read_dir(cache_dir).unwrap().next().is_some());
     }
 
+    /// 测试用例：缺失资源返回明确错误。
     #[tokio::test]
     async fn 阅读接口对缺失资源返回明确错误() {
         let server = TestServer::new();
@@ -2586,6 +2637,7 @@ mod handler_tests {
         assert_eq!(response.json()["pageCount"], 0);
     }
 
+    /// 测试用例：章节源解析与可读性判断覆盖目录、归档和错误分支。
     #[test]
     fn 章节源解析与可读性判断覆盖目录归档和错误分支() {
         let server = TestServer::new();

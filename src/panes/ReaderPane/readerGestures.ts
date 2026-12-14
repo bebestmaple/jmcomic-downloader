@@ -1,3 +1,4 @@
+/** 阅读区手势动作：翻页、切换章节、唤出菜单或不处理。 */
 export type ReaderTapAction =
   | 'previousChapter'
   | 'previousPage'

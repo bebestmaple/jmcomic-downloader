@@ -18,9 +18,11 @@ use super::Comic;
 /// 搜索/推荐结果的两种形态：精选分组或普通列表。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
 pub enum SearchResultVariant {
+    /// 搜索结果。
     SearchResult(SearchResult),
     // 用Box包装Comic，因为Comic比SearchResult大得多
     // 如果不用Box包装，即使SearchResult的类型是SearchResult，也会占用与Comic一样大的内存
+    /// 漫画类型。
     Comic(Box<Comic>),
 }
 
@@ -47,8 +49,11 @@ impl SearchResultVariant {
 #[derive(Default, Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct SearchResult {
+    /// 搜索参数。
     pub search_query: String,
+    /// 总数。
     pub total: i64,
+    /// 内容。
     pub content: Vec<ComicInSearch>,
 }
 
@@ -81,16 +86,27 @@ impl SearchResult {
 #[derive(Default, Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct ComicInSearch {
+    /// 主键 ID。
     pub id: i64,
+    /// 作者列表。
     pub author: String,
+    /// 名称。
     pub name: String,
+    /// 图片地址。
     pub image: String,
+    /// 分类信息。
     pub category: CategoryRespData,
+    /// 子分类信息。
     pub category_sub: CategorySubRespData,
+    /// 是否已点赞。
     pub liked: bool,
+    /// 是否已收藏。
     pub is_favorite: bool,
+    /// 更新时间。
     pub update_at: i64,
+    /// 是否已下载。
     pub is_downloaded: bool,
+    /// 漫画下载目录。
     pub comic_download_dir: PathBuf,
 }
 

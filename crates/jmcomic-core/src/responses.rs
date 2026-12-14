@@ -25,9 +25,12 @@ use specta::Type;
 #[serde(rename_all = "camelCase")]
 /// JM 上游通用响应信封：code、data 和错误消息。
 pub struct JmResp {
+    /// 状态码。
     pub code: i64,
+    /// 业务数据。
     pub data: serde_json::Value,
     #[serde(default)]
+    /// 上游错误信息。
     pub error_msg: String,
 }
 
@@ -35,8 +38,11 @@ pub struct JmResp {
 #[serde(rename_all = "camelCase")]
 /// 漫画系列信息。
 pub struct SeriesRespData {
+    /// 主键 ID。
     pub id: String,
+    /// 名称。
     pub name: String,
+    /// 排序方式。
     pub sort: String,
 }
 
@@ -44,7 +50,9 @@ pub struct SeriesRespData {
 #[serde(rename_all = "camelCase")]
 /// 漫画分类。
 pub struct CategoryRespData {
+    /// 主键 ID。
     pub id: Option<String>,
+    /// 标题。
     pub title: Option<String>,
 }
 
@@ -52,7 +60,9 @@ pub struct CategoryRespData {
 #[serde(rename_all = "camelCase")]
 /// 漫画子分类。
 pub struct CategorySubRespData {
+    /// 主键 ID。
     pub id: Option<String>,
+    /// 标题。
     pub title: Option<String>,
 }
 

@@ -9,6 +9,7 @@ import IconButton from '../../../components/IconButton.vue'
 
 type ProgressState = 'Processing' | 'Error' | 'End'
 
+/** 导出任务进度数据。 */
 export interface ProgressData {
   uuid: string
   exportType: 'cbz' | 'pdf'

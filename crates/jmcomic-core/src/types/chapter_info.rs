@@ -17,16 +17,21 @@ use super::Comic;
 #[serde(rename_all = "camelCase")]
 #[serde(default)]
 pub struct ChapterInfo {
+    /// 章节 ID。
     pub chapter_id: i64,
+    /// 章节标题。
     pub chapter_title: String,
+    /// 排序值。
     pub order: i64,
     /// 是否曾导出过 PDF
     pub is_pdf_exported: bool,
     /// 是否曾导出过 CBZ
     pub is_cbz_exported: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// 是否已下载。
     pub is_downloaded: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// 章节下载目录。
     pub chapter_download_dir: Option<PathBuf>,
 }
 
@@ -228,11 +233,17 @@ impl ChapterInfo {
 /// 下载目录格式渲染所需的漫画与章节字段。
 #[derive(Default, Debug, PartialEq, Clone, Serialize, Deserialize, Type)]
 pub struct DirFmtParams {
+    /// 漫画 ID。
     pub comic_id: i64,
+    /// 漫画标题。
     pub comic_title: String,
+    /// 作者列表。
     pub author: String,
+    /// 章节 ID。
     pub chapter_id: i64,
+    /// 章节标题。
     pub chapter_title: String,
+    /// 排序值。
     pub order: i64,
 }
 

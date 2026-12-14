@@ -5,7 +5,10 @@ use specta::Type;
 #[derive(Default, Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
 pub enum ProxyMode {
     #[default]
+    /// 系统级别。
     System,
+    /// 不使用代理。
     NoProxy,
+    /// 自定义域名。
     Custom,
 }

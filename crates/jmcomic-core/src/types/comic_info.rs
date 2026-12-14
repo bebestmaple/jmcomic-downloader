@@ -9,9 +9,11 @@ use super::{ChapterInfo, Comic};
 #[derive(
     Default, Debug, Clone, PartialEq, Serialize, Deserialize, Type, YaSerialize, YaDeserialize,
 )]
+/// ComicInfo.xml 的漫画元数据文件结构。
 #[serde(rename_all = "camelCase")]
 pub struct ComicInfo {
     #[yaserde(rename = "Manga")]
+    /// 漫画数量。
     pub manga: String,
     /// 漫画名
     #[yaserde(rename = "Series")]
@@ -29,6 +31,7 @@ pub struct ComicInfo {
     // #[yaserde(rename = "Genre")]
     // pub genre: String,
     #[yaserde(rename = "Summary")]
+    /// 摘要。
     pub summary: String,
     /// 章节名
     #[yaserde(rename = "Title")]

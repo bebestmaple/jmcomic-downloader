@@ -33,12 +33,19 @@ use crate::{
 
 /// 单章节下载任务，负责拉取图片清单、调度图片任务并持久化状态。
 pub struct DownloadTask {
+    /// 应用句柄。
     pub app: AppHandle,
+    /// 漫画对象。
     pub comic: Arc<Comic>,
+    /// 章节信息。
     pub chapter_info: Arc<ChapterInfo>,
+    /// 状态事件发送端。
     pub state_sender: watch::Sender<DownloadTaskState>,
+    /// 删除事件发送端。
     pub delete_sender: watch::Sender<()>,
+    /// 已下载图片数。
     pub downloaded_img_count: Arc<AtomicU32>,
+    /// 图片总数。
     pub total_img_count: Arc<AtomicU32>,
     /// 上一次发送进度事件时距离任务创建的时间（毫秒），用于合并高频的图片进度事件
     last_progress_emit_ms: AtomicU64,

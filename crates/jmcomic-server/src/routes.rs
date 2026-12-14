@@ -46,111 +46,158 @@ use crate::{
     state::ServerState,
 };
 
+/// JM 账号登录请求。
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LoginRequest {
+    /// 用户名。
     pub username: String,
+    /// 密码。
     pub password: String,
     #[serde(default)]
+    /// 是否记住 JM 凭据。
     pub remember_credentials: bool,
 }
 
+/// 漫画搜索查询参数。
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SearchParams {
     #[serde(default)]
+    /// 搜索关键词。
     pub keyword: String,
     #[serde(default = "default_page")]
+    /// 页码。
     pub page: i64,
+    /// 排序方式。
     pub sort: Option<SearchSort>,
+    /// 搜索范围。
     pub scope: Option<SearchScope>,
+    /// 时间范围。
     pub time: Option<SearchTime>,
 }
 
+/// 排行榜查询参数。
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RankingParams {
     #[serde(default = "default_page")]
+    /// 页码。
     pub page: i64,
+    /// 榜单周期。
     pub period: RankingPeriod,
+    /// 分类信息。
     pub category: Option<RankingCategory>,
 }
 
+/// 收藏夹分页查询参数。
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FavoriteParams {
     #[serde(default = "default_page")]
+    /// 页码。
     pub page: i64,
+    /// 排序方式。
     pub sort: Option<FavoriteSort>,
 }
 
+/// 每周必看查询参数。
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WeeklyParams {
+    /// 分类 ID。
     pub category_id: String,
+    /// 类型 ID。
     pub type_id: String,
 }
 
+/// 单章节下载任务请求。
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CreateDownloadTaskRequest {
+    /// 漫画对象。
     pub comic: Comic,
+    /// 章节 ID。
     pub chapter_id: i64,
 }
 
+/// 批量章节下载任务请求。
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CreateDownloadTasksRequest {
+    /// 漫画对象。
     pub comic: Comic,
+    /// 章节 ID 列表。
     pub chapter_ids: Vec<i64>,
 }
 
+/// 整本漫画操作请求。
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ComicRequest {
+    /// 漫画对象。
     pub comic: Comic,
 }
 
+/// 收藏夹漫画同步请求。
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ComicInFavoriteRequest {
+    /// 漫画对象。
     pub comic: ComicInFavorite,
 }
 
+/// 搜索结果漫画同步请求。
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ComicInSearchRequest {
+    /// 漫画对象。
     pub comic: ComicInSearch,
 }
 
+/// 每周必看漫画同步请求。
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ComicInWeeklyRequest {
+    /// 漫画对象。
     pub comic: ComicInWeekly,
 }
 
+/// 日志文件读取或下载参数。
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LogParams {
+    /// 文件路径。
     pub path: String,
 }
 
+/// 健康检查响应。
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HealthResponse {
+    /// 状态。
     pub status: &'static str,
+    /// 版本号。
     pub version: &'static str,
+    /// 运行秒数。
     pub uptime_seconds: u64,
 }
 
+/// 下载任务快照，供前端任务列表展示。
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TaskSnapshot {
+    /// 任务状态。
     pub state: DownloadTaskState,
+    /// 漫画 ID。
     pub comic_id: i64,
+    /// 漫画名称。
     pub comic_name: String,
+    /// 章节信息。
     pub chapter_info: jmcomic_core::types::ChapterInfo,
+    /// 已下载图片数。
     pub downloaded_img_count: u32,
+    /// 图片总数。
     pub total_img_count: u32,
 }
 
@@ -163,12 +210,17 @@ pub fn health_response(state: &ServerState) -> HealthResponse {
     }
 }
 
+/// 日志文件元信息。
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LogFileInfo {
+    /// 名称。
     pub name: String,
+    /// 文件路径。
     pub path: String,
+    /// 文件大小。
     pub size: u64,
+    /// 修改时间。
     pub modified_at: i64,
 }
 
@@ -885,6 +937,7 @@ pub async fn export_pdf_chapters(
     run_export(state, user, payload.comic, Some(payload.chapter_ids), "pdf").await
 }
 
+/// 导出产物下载参数，路径必须位于导出目录内。
 #[derive(Debug, Deserialize)]
 pub struct ExportDownloadParams {
     /// 导出目录或文件在服务器上的绝对路径，仅允许 EXPORT_DIR 之下的路径。
@@ -1501,6 +1554,7 @@ mod coverage_tests {
             .await
     }
 
+    /// 测试用例：JM 代理接口在离线时返回统一错误。
     #[tokio::test]
     async fn jm_代理接口在离线时返回统一错误() {
         let server = offline_server();
@@ -1548,6 +1602,7 @@ mod coverage_tests {
         assert_eq!(response.status, StatusCode::BAD_REQUEST);
     }
 
+    /// 测试用例：下载任务接口对空任务与离线请求保持幂等。
     #[tokio::test]
     async fn 下载任务接口对空任务与离线请求保持幂等() {
         let server = offline_server();
@@ -1596,6 +1651,7 @@ mod coverage_tests {
         assert!(response.status.is_client_error() || response.status.is_server_error());
     }
 
+    /// 测试用例：库存扫描与导出辅助函数覆盖异常文件。
     #[tokio::test]
     async fn 库存扫描与导出辅助函数覆盖异常文件() {
         let server = TestServer::new();
@@ -1626,6 +1682,7 @@ mod coverage_tests {
         assert_eq!(response.json().as_array().unwrap().len(), 1);
     }
 
+    /// 测试用例：日志与导出下载接口校验路径。
     #[tokio::test]
     async fn 日志与导出下载接口校验路径() {
         let server = TestServer::new();
@@ -1646,6 +1703,7 @@ mod coverage_tests {
         }
     }
 
+    /// 测试用例：目录打包与已下载扫描可直接调用。
     #[test]
     fn 目录打包与已下载扫描可直接调用() {
         let server = TestServer::new();

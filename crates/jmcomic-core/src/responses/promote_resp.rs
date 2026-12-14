@@ -13,6 +13,7 @@ use super::{CategoryRespData, CategorySubRespData, ComicInSearchRespData};
 #[serde(rename_all = "camelCase")]
 pub struct PromoteSectionRespData {
     #[serde(default)]
+    /// 内容。
     pub content: Vec<PromoteComicRespData>,
 }
 
@@ -20,20 +21,29 @@ pub struct PromoteSectionRespData {
 #[derive(Default, Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct PromoteComicRespData {
+    /// 主键 ID。
     pub id: String,
+    /// 作者列表。
     pub author: String,
+    /// 名称。
     pub name: String,
     #[serde(default)]
+    /// 图片地址。
     pub image: Option<String>,
     #[serde(default)]
+    /// 分类信息。
     pub category: Option<CategoryRespData>,
     #[serde(default)]
+    /// 子分类信息。
     pub category_sub: Option<CategorySubRespData>,
     #[serde(default)]
+    /// 是否已点赞。
     pub liked: Option<bool>,
     #[serde(default)]
+    /// 是否已收藏。
     pub is_favorite: Option<bool>,
     #[serde(default)]
+    /// 更新时间。
     pub update_at: Option<i64>,
 }
 

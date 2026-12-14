@@ -7,6 +7,7 @@ import ChapterExportPanel from './components/ChapterExportPanel.vue'
 import { NButton, NEmpty, NIcon, useMessage } from 'naive-ui'
 import { PhArrowLeft } from '@phosphor-icons/vue'
 
+/** 章节面板模式：下载或导出。 */
 export type ChapterPaneMode = 'download' | 'export'
 
 const store = useStore()

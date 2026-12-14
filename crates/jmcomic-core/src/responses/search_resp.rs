@@ -8,17 +8,23 @@ use super::{string_to_i64, CategoryRespData, CategorySubRespData, GetComicRespDa
 #[serde(rename_all = "camelCase")]
 pub struct RedirectRespData {
     #[serde(rename = "search_query")]
+    /// 搜索参数。
     pub search_query: String,
+    /// 总数。
     pub total: i64,
     #[serde(rename = "redirect_aid")]
+    /// 跳转目标漫画 ID。
     pub redirect_aid: i64,
 }
 
+/// 搜索接口的原始响应，可能是正常结果或需要跳转的提示。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
 pub enum SearchResp {
+    /// 搜索响应。
     SearchRespData(SearchRespData),
     // 用Box包装GetComicRespData，因为GetComicRespData比SearchRespData大得多
     // 如果不用Box包装，即使SearchResp的类型是SearchRespData，也会占用与GetComicRespData一样大的内存
+    /// 漫画详情响应。
     ComicRespData(Box<GetComicRespData>),
 }
 
@@ -27,9 +33,12 @@ pub enum SearchResp {
 #[serde(rename_all = "camelCase")]
 pub struct SearchRespData {
     #[serde(rename = "search_query")]
+    /// 搜索参数。
     pub search_query: String,
     #[serde(default, deserialize_with = "string_to_i64")]
+    /// 总数。
     pub total: i64,
+    /// 内容。
     pub content: Vec<ComicInSearchRespData>,
 }
 
@@ -37,21 +46,30 @@ pub struct SearchRespData {
 #[derive(Default, Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct ComicInSearchRespData {
+    /// 主键 ID。
     pub id: String,
     #[serde(default)]
+    /// 作者列表。
     pub author: String,
+    /// 名称。
     pub name: String,
     #[serde(default)]
+    /// 图片地址。
     pub image: String,
     #[serde(default)]
+    /// 分类信息。
     pub category: CategoryRespData,
     #[serde(default, rename = "category_sub")]
+    /// 子分类信息。
     pub category_sub: CategorySubRespData,
     #[serde(default)]
+    /// 是否已点赞。
     pub liked: bool,
     #[serde(default, rename = "is_favorite")]
+    /// 是否已收藏。
     pub is_favorite: bool,
     #[serde(default, rename = "update_at")]
+    /// 更新时间。
     pub update_at: i64,
 }
 

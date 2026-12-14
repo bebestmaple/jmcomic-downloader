@@ -10,8 +10,11 @@ use serde_json::json;
 /// 统一的 HTTP 业务错误，包含状态码、机器可读 code 和中文消息。
 #[derive(Debug)]
 pub struct AppError {
+    /// 状态。
     pub status: StatusCode,
+    /// 状态码。
     pub code: &'static str,
+    /// 消息内容。
     pub message: String,
 }
 

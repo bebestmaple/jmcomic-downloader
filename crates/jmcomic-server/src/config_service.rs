@@ -12,6 +12,7 @@ use jmcomic_core::{config::Config, paths::AppPaths};
 
 use crate::db::Database;
 
+/// 加密配置值的存储前缀。
 const ENC_PREFIX: &str = "enc:v1:";
 
 /// 配置服务负责数据库 JSON 和内存 Config 之间的转换，并对 JM 密码做静态加密。

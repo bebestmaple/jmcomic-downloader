@@ -29,6 +29,7 @@ import { useStore } from '../store.ts'
 import { VList } from 'virtua/vue'
 import { PhArrowDown, PhArrowUp } from '@phosphor-icons/vue'
 
+/** 日志结构化字段，用于详情面板展示键值对。 */
 export type LogField = {
   key: string
   value: string

@@ -141,6 +141,7 @@ impl DownloadImgTask {
 
         // 网络抖动、JM 临时限流都可能导致单张图片失败。整章因为一张图直接失败代价太大，
         // 这里做两次短退避重试；暂停时该 future 不会被轮询，退避也会随任务一起暂停。
+        /// 单张图片下载失败后的最大重试次数。
         const MAX_RETRIES: u32 = 2;
         let mut attempt = 0_u32;
         let (img_data, format) = loop {
