@@ -1,3 +1,5 @@
+//! 单章节下载任务与状态机。
+
 use std::{
     path::{Path, PathBuf},
     sync::{
@@ -29,6 +31,7 @@ use crate::{
     types::{ChapterInfo, Comic},
 };
 
+/// 单章节下载任务，负责拉取图片清单、调度图片任务并持久化状态。
 pub struct DownloadTask {
     pub app: AppHandle,
     pub comic: Arc<Comic>,
@@ -60,6 +63,7 @@ impl DownloadTask {
             chapter_id = chapter_id
         )
     )]
+    /// 创建章节任务并初始化进度、状态和删除信号。
     pub fn new(
         app: AppHandle,
         comic: Arc<Comic>,
@@ -126,6 +130,7 @@ impl DownloadTask {
             order = self.chapter_info.order
         )
     )]
+    /// 执行章节下载的完整流程。
     async fn process(self: Arc<Self>) {
         self.emit_download_task_create_event();
 
@@ -171,6 +176,7 @@ impl DownloadTask {
     }
 
     #[instrument(level = "error", skip_all)]
+    /// 下载章节内全部图片并原子替换目录。
     async fn download_chapter(self: &Arc<Self>) {
         let chapter_id = self.chapter_info.chapter_id;
 
@@ -273,6 +279,7 @@ impl DownloadTask {
     }
 
     #[instrument(level = "error", skip_all)]
+    /// 下载并保存漫画封面。
     async fn download_cover(&self) -> eyre::Result<()> {
         let cover_path = self.comic.get_cover_path().wrap_err("获取封面路径失败")?;
 
@@ -306,6 +313,7 @@ impl DownloadTask {
     }
 
     #[instrument(level = "error", skip_all)]
+    /// 创建章节临时下载目录。
     async fn create_temp_download_dir(&self) -> Option<PathBuf> {
         let temp_download_dir = match self.chapter_info.get_temp_download_dir() {
             Ok(temp_download_dir) => temp_download_dir,
@@ -341,6 +349,7 @@ impl DownloadTask {
     }
 
     #[instrument(level = "error", skip_all, fields(temp_download_dir = %temp_download_dir.display()))]
+    /// 把临时目录原子重命名为正式章节目录。
     async fn rename_temp_download_dir(&self, temp_download_dir: &Path) -> eyre::Result<()> {
         let chapter_download_dir = self
             .chapter_info
@@ -402,6 +411,7 @@ impl DownloadTask {
     }
 
     #[instrument(level = "error", skip_all)]
+    /// 获取章节图片地址及分块编号。
     async fn get_urls_with_block_num(&self, chapter_id: i64) -> Option<Vec<(String, u32)>> {
         let jm_client = self.app.get_jm_client();
 
@@ -449,6 +459,7 @@ impl DownloadTask {
     }
 
     #[instrument(level = "error", skip_all, fields(temp_download_dir = %temp_download_dir.display()))]
+    /// 清理失败或取消后的临时目录。
     async fn clean_temp_download_dir(&self, temp_download_dir: &Path) {
         let mut entries = match tokio::fs::read_dir(temp_download_dir)
             .await
@@ -499,6 +510,7 @@ impl DownloadTask {
     }
 
     #[instrument(level = "error", skip_all)]
+    /// 获取章节下载并发许可。
     async fn acquire_chapter_permit(&self, permit: &mut Option<OwnedSemaphorePermit>) {
         tracing::debug!("章节开始排队");
 
@@ -544,6 +556,7 @@ impl DownloadTask {
     }
 
     #[instrument(level = "error", skip_all)]
+    /// 响应任务状态变化并控制下载流程。
     async fn handle_state_change(
         &self,
         permit: &mut Option<OwnedSemaphorePermit>,
@@ -567,6 +580,7 @@ impl DownloadTask {
     }
 
     #[instrument(level = "error", skip_all)]
+    /// 响应删除信号并释放章节许可。
     async fn handle_delete_receiver_change(&self, permit: &mut Option<OwnedSemaphorePermit>) {
         let chapter_id = self.chapter_info.chapter_id;
 
@@ -580,6 +594,7 @@ impl DownloadTask {
     }
 
     #[instrument(level = "error", skip_all)]
+    /// 按配置在章节之间休眠，降低上游压力。
     async fn sleep_between_chapter(&self) {
         let mut remaining_sec = self.app.get_config().read().chapter_download_interval_sec;
         while remaining_sec > 0 {
@@ -604,6 +619,7 @@ impl DownloadTask {
             order = self.chapter_info.order
         )
     )]
+    /// 更新任务状态并通知等待者。
     pub fn set_state(&self, state: DownloadTaskState) {
         if let Err(err) = self.state_sender.send(state).map_err(eyre::Report::from) {
             let err_title = format!("发送状态`{state:?}`失败");
@@ -621,6 +637,7 @@ impl DownloadTask {
         }
     }
 
+    /// 发送任务状态更新事件。
     pub fn emit_download_task_update_event(&self) {
         let _ = DownloadEvent::TaskUpdate {
             chapter_id: self.chapter_info.chapter_id,
@@ -655,6 +672,7 @@ impl DownloadTask {
         self.emit_download_task_update_event();
     }
 
+    /// 推送下载任务创建事件。
     fn emit_download_task_create_event(&self) {
         let _ = DownloadEvent::TaskCreate {
             state: *self.state_sender.borrow(),

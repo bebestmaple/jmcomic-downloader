@@ -1,3 +1,5 @@
+//! 下载任务管理、并发控制与恢复。
+
 use std::{
     collections::HashMap,
     sync::{
@@ -22,6 +24,7 @@ use crate::{
     types::Comic,
 };
 
+/// 下载任务管理器：任务表、两级并发、速度统计和启动恢复。
 pub struct DownloadManager {
     pub app: AppHandle,
     /// 并发配置允许热更新：新任务使用新信号量，已经等待旧信号量的任务会在旧批次中完成。
@@ -38,6 +41,7 @@ pub struct DownloadManager {
 }
 
 impl DownloadManager {
+    /// 创建下载管理器并启动速度统计循环。
     pub fn new(app: &AppHandle) -> Self {
         let (chapter_concurrency, img_concurrency) = {
             let config = app.get_config();
@@ -68,10 +72,12 @@ impl DownloadManager {
         manager
     }
 
+    /// 返回章节下载信号量。
     pub fn chapter_sem(&self) -> Arc<Semaphore> {
         Arc::clone(&self.chapter_sem.read())
     }
 
+    /// 返回图片下载信号量。
     pub fn img_sem(&self) -> Arc<Semaphore> {
         Arc::clone(&self.img_sem.read())
     }
@@ -106,11 +112,13 @@ impl DownloadManager {
             .clone()
     }
 
+    /// 为指定章节批量创建下载任务。
     #[instrument(
         level = "error",
         skip_all,
         fields(comic_id = comic.id, comic_title = comic.name)
     )]
+    /// 为指定章节批量创建下载任务并启动调度。
     pub fn create_download_tasks(&self, mut comic: Comic, chapter_ids: &[i64]) -> eyre::Result<()> {
         use DownloadTaskState::{Downloading, Paused, Pending};
 
@@ -218,6 +226,7 @@ impl DownloadManager {
         Ok(restored)
     }
 
+    /// 周期性统计并推送全局下载速度。
     async fn emit_download_speed_loop(app: AppHandle, byte_per_sec: Arc<AtomicU64>) {
         let mut interval = tokio::time::interval(Duration::from_secs(1));
 
@@ -240,6 +249,7 @@ impl DownloadManager {
             chapter_id = chapter_id
         )
     )]
+    /// 为单个章节创建下载任务。
     pub fn create_download_task(&self, mut comic: Comic, chapter_id: i64) -> eyre::Result<()> {
         use DownloadTaskState::{Downloading, Paused, Pending};
 
@@ -287,6 +297,7 @@ impl DownloadManager {
         Ok(())
     }
 
+    /// 暂停指定章节任务。
     #[instrument(level = "error", skip_all, fields(chapter_id = chapter_id))]
     pub fn pause_download_task(&self, chapter_id: i64) -> eyre::Result<()> {
         let tasks = self.download_tasks.read();
@@ -297,6 +308,7 @@ impl DownloadManager {
         Ok(())
     }
 
+    /// 继续指定章节任务。
     #[instrument(level = "error", skip_all, fields(chapter_id = chapter_id))]
     pub fn resume_download_task(&self, chapter_id: i64) -> eyre::Result<()> {
         let tasks = self.download_tasks.read();
@@ -307,6 +319,7 @@ impl DownloadManager {
         Ok(())
     }
 
+    /// 删除指定章节任务并清理持久化快照。
     #[instrument(level = "error", skip_all, fields(chapter_id = chapter_id))]
     pub fn delete_download_task(&self, chapter_id: i64) -> eyre::Result<()> {
         let mut tasks = self.download_tasks.write();

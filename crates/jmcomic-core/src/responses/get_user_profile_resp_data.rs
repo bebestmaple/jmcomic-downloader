@@ -3,6 +3,7 @@ use specta::Type;
 
 use super::string_to_i64;
 
+/// JM 用户资料响应。
 #[derive(Default, Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct GetUserProfileRespData {

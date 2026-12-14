@@ -23,6 +23,7 @@ use specta::Type;
 
 #[derive(Default, Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+/// JM 上游通用响应信封：code、data 和错误消息。
 pub struct JmResp {
     pub code: i64,
     pub data: serde_json::Value,
@@ -32,6 +33,7 @@ pub struct JmResp {
 
 #[derive(Default, Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
+/// 漫画系列信息。
 pub struct SeriesRespData {
     pub id: String,
     pub name: String,
@@ -40,6 +42,7 @@ pub struct SeriesRespData {
 
 #[derive(Default, Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
+/// 漫画分类。
 pub struct CategoryRespData {
     pub id: Option<String>,
     pub title: Option<String>,
@@ -47,11 +50,13 @@ pub struct CategoryRespData {
 
 #[derive(Default, Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
+/// 漫画子分类。
 pub struct CategorySubRespData {
     pub id: Option<String>,
     pub title: Option<String>,
 }
 
+/// 把字符串或数字形式的 ID 反序列化为 i64。
 pub fn string_to_i64<'de, D>(d: D) -> Result<i64, D::Error>
 where
     D: serde::Deserializer<'de>,

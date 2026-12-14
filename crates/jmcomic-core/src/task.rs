@@ -1,3 +1,5 @@
+//! 可恢复下载任务快照与持久化接口。
+
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -25,8 +27,11 @@ pub struct TaskRecord {
     pub updated_at: i64,
 }
 
+/// 下载任务持久化接口；由服务端数据库实现，core 只依赖该 trait。
 pub trait TaskStore: Send + Sync {
+    /// 插入或更新一条任务快照。
     fn upsert_task(&self, record: &TaskRecord) -> eyre::Result<()>;
+    /// 只更新任务的进度和状态。
     fn update_task_progress(
         &self,
         chapter_id: i64,
@@ -34,6 +39,8 @@ pub trait TaskStore: Send + Sync {
         downloaded_img_count: u32,
         total_img_count: u32,
     ) -> eyre::Result<()>;
+    /// 删除指定章节的任务快照。
     fn delete_task(&self, chapter_id: i64) -> eyre::Result<()>;
+    /// 加载全部未完成任务快照，供启动恢复。
     fn load_tasks(&self) -> eyre::Result<Vec<TaskRecord>>;
 }

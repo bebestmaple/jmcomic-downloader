@@ -2,6 +2,7 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 
 /// 热门排行时间范围。
+/// 排行榜周期：日、周、月。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub enum RankingPeriod {
     Day,
@@ -21,6 +22,7 @@ impl RankingPeriod {
 }
 
 /// 排行分类，取值与移动端 `/categories/filter` 的 `c` 参数一致。
+/// 排行榜分类。
 #[derive(Default, Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub enum RankingCategory {
     #[default]
@@ -37,6 +39,7 @@ pub enum RankingCategory {
 }
 
 impl RankingCategory {
+    /// 返回排行榜分类对应的上游参数。
     pub fn as_str(&self) -> &'static str {
         match self {
             RankingCategory::All => "0",
@@ -57,6 +60,7 @@ impl RankingCategory {
 mod tests {
     use super::*;
 
+    /// 测试辅助：maps period to order value。
     #[test]
     fn maps_period_to_order_value() {
         assert_eq!(RankingPeriod::Day.order(), "mv_t");
@@ -64,6 +68,7 @@ mod tests {
         assert_eq!(RankingPeriod::Month.order(), "mv_m");
     }
 
+    /// 测试辅助：maps category to query value。
     #[test]
     fn maps_category_to_query_value() {
         assert_eq!(RankingCategory::All.as_str(), "0");
@@ -78,11 +83,13 @@ mod tests {
         assert_eq!(RankingCategory::EnglishSite.as_str(), "english_site");
     }
 
+    /// 测试辅助：all category is default。
     #[test]
     fn all_category_is_default() {
         assert_eq!(RankingCategory::default(), RankingCategory::All);
     }
 
+    /// 测试辅助：serde uses variant names。
     #[test]
     fn serde_uses_variant_names() {
         assert_eq!(

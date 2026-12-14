@@ -1,3 +1,5 @@
+//! 配置持久化与 JM 凭据加密。
+
 use std::path::{Path, PathBuf};
 
 use aes_gcm::{
@@ -20,10 +22,12 @@ pub struct ConfigService {
 }
 
 impl ConfigService {
+    /// 创建配置服务。
     pub fn new(db: Database, paths: AppPaths, cipher: ConfigCipher) -> Self {
         Self { db, paths, cipher }
     }
 
+    /// 从数据库加载配置；缺失或损坏时回退到默认值。
     pub fn load(&self) -> eyre::Result<Config> {
         let raw = self.db.load_config_json()?;
         let mut config = Config::from_json(&raw, &self.paths);
@@ -84,6 +88,7 @@ impl ConfigService {
         Ok(config)
     }
 
+    /// 校验、归一化并持久化配置，返回脱敏后的结果。
     pub fn save(&self, mut config: Config) -> eyre::Result<Config> {
         config.apply_paths(&self.paths);
         config.normalize();
@@ -102,11 +107,13 @@ impl ConfigService {
     }
 }
 
+/// 配置敏感字段的 AES-256-GCM 加解密器。
 pub struct ConfigCipher {
     cipher: Aes256Gcm,
 }
 
 impl ConfigCipher {
+    /// 从环境变量或密钥文件加载密钥；不存在时生成新密钥。
     pub fn load_or_create(secrets_dir: &Path) -> eyre::Result<Self> {
         if let Ok(value) = std::env::var("JM_SECRET_KEY") {
             let key = STANDARD
@@ -143,6 +150,7 @@ impl ConfigCipher {
         })
     }
 
+    /// 加密明文并返回带版本前缀的密文。
     pub fn encrypt(&self, plaintext: &str) -> eyre::Result<String> {
         let nonce = Aes256Gcm::generate_nonce(&mut OsRng);
         let ciphertext = self
@@ -154,6 +162,7 @@ impl ConfigCipher {
         Ok(format!("{ENC_PREFIX}{}", STANDARD.encode(payload)))
     }
 
+    /// 解密带版本前缀的密文；无前缀时按旧明文兼容处理。
     pub fn decrypt(&self, encoded: &str) -> eyre::Result<String> {
         let payload = STANDARD
             .decode(
@@ -175,6 +184,7 @@ impl ConfigCipher {
 }
 
 #[cfg(unix)]
+/// 把配置文件权限收紧为仅当前用户可读写。
 fn set_private_permissions(path: &PathBuf) -> eyre::Result<()> {
     use std::os::unix::fs::PermissionsExt;
     let mut permissions = std::fs::metadata(path)?.permissions();
@@ -184,6 +194,7 @@ fn set_private_permissions(path: &PathBuf) -> eyre::Result<()> {
 }
 
 #[cfg(not(unix))]
+/// 把配置文件权限收紧为仅当前用户可读写。
 fn set_private_permissions(_path: &PathBuf) -> eyre::Result<()> {
     Ok(())
 }
@@ -194,6 +205,7 @@ mod tests {
     use crate::db::Database;
     use jmcomic_core::paths::AppPaths;
 
+    /// 测试辅助：temporary paths。
     fn temporary_paths() -> AppPaths {
         let root =
             std::env::temp_dir().join(format!("jmcomic-config-test-{}", uuid::Uuid::new_v4()));
@@ -211,6 +223,7 @@ mod tests {
         paths
     }
 
+    /// 测试辅助：credentials only change through explicit methods。
     #[test]
     fn credentials_only_change_through_explicit_methods() {
         let paths = temporary_paths();

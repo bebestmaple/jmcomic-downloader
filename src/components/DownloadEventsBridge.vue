@@ -108,6 +108,7 @@ onUnmounted(() => {
   window.removeEventListener('jm:resync', loadTaskSnapshot)
 })
 
+/** 下载进度变化时同步当前打开的漫画详情。 */
 async function syncPickedComic(progressData: ProgressData) {
   if (store.pickedComic === undefined || store.pickedComic.id !== progressData.comicId) {
     return
@@ -120,6 +121,7 @@ async function syncPickedComic(progressData: ProgressData) {
   Object.assign(store.pickedComic, result.data)
 }
 
+/** 同步搜索结果中的漫画下载状态。 */
 async function syncComicInSearch(progressData: ProgressData) {
   if (store.searchResult === undefined) {
     return
@@ -136,6 +138,7 @@ async function syncComicInSearch(progressData: ProgressData) {
   Object.assign(comic, result.data)
 }
 
+/** 同步收藏夹中的漫画下载状态。 */
 async function syncComicInFavorite(progressData: ProgressData) {
   if (store.getFavoriteResult === undefined) {
     return
@@ -152,6 +155,7 @@ async function syncComicInFavorite(progressData: ProgressData) {
   Object.assign(comic, result.data)
 }
 
+/** 同步每周必看中的漫画下载状态。 */
 async function syncComicInWeekly(progressData: ProgressData) {
   if (store.getWeeklyResult === undefined) {
     return

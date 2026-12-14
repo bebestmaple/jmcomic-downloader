@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
+/// 搜索结果排序方式。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
 pub enum SearchSort {
     Latest,
@@ -10,6 +11,7 @@ pub enum SearchSort {
 }
 
 impl SearchSort {
+    /// 返回上游接口使用的排序参数。
     pub fn as_str(&self) -> &'static str {
         match self {
             SearchSort::Latest => "mr",
@@ -24,6 +26,7 @@ impl SearchSort {
 mod tests {
     use super::*;
 
+    /// 测试用例：搜索排序参数映射到站点参数。
     #[test]
     fn 搜索排序参数映射到站点参数() {
         assert_eq!(SearchSort::Latest.as_str(), "mr");

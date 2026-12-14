@@ -6,12 +6,14 @@ use crate::{
     types::{Category, CategorySub},
 };
 
+/// 每周必看接口响应。
 #[derive(Default, Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
 pub struct GetWeeklyRespData {
     pub total: i64,
     pub list: Vec<ComicInWeeklyRespData>,
 }
 
+/// 每周必看中的漫画 JSON 结构。
 #[derive(Default, Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
 pub struct ComicInWeeklyRespData {
     #[serde(deserialize_with = "string_to_i64")]

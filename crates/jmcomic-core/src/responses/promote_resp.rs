@@ -8,6 +8,7 @@ use super::{CategoryRespData, CategorySubRespData, ComicInSearchRespData};
 /// 接口返回的是一个数组，每个元素是一个推荐分区。分区里的 id 有时是数字有时是字符串，
 /// 这里只解析真正用得到的 content；分区内“禁漫書庫”“禁漫小說”等条目会缺少 category、
 /// category_sub 字段，liked、is_favorite 也可能是 null，所以用宽松的结构接收
+/// 推荐位分组，包含标题和内容列表。
 #[derive(Default, Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct PromoteSectionRespData {
@@ -15,6 +16,7 @@ pub struct PromoteSectionRespData {
     pub content: Vec<PromoteComicRespData>,
 }
 
+/// 推荐位中的漫画条目。
 #[derive(Default, Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct PromoteComicRespData {
@@ -36,6 +38,7 @@ pub struct PromoteComicRespData {
 }
 
 impl From<PromoteComicRespData> for ComicInSearchRespData {
+    /// 把推广位响应转换为统一漫画条目。
     fn from(comic: PromoteComicRespData) -> Self {
         ComicInSearchRespData {
             id: comic.id,
@@ -57,6 +60,7 @@ mod tests {
 
     use super::*;
 
+    /// 测试辅助：converts all optional promote fields。
     #[test]
     fn converts_all_optional_promote_fields() {
         let comic = PromoteComicRespData {
@@ -90,6 +94,7 @@ mod tests {
         assert_eq!(converted.update_at, 123);
     }
 
+    /// 测试辅助：defaults missing promote fields。
     #[test]
     fn defaults_missing_promote_fields() {
         let comic = PromoteComicRespData {
@@ -109,6 +114,7 @@ mod tests {
         assert_eq!(converted.update_at, 0);
     }
 
+    /// 测试辅助：parses section with missing content。
     #[test]
     fn parses_section_with_missing_content() {
         let section: PromoteSectionRespData = serde_json::from_value(json!({})).unwrap();

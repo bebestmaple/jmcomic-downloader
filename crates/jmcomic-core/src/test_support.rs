@@ -21,12 +21,14 @@ pub struct TestApp {
 }
 
 impl Default for TestApp {
+    /// 创建默认测试运行环境。
     fn default() -> Self {
         Self::new()
     }
 }
 
 impl TestApp {
+    /// 创建带独立临时目录的测试环境。
     pub fn new() -> Self {
         Self::with_config(|_| {})
     }
@@ -56,14 +58,17 @@ impl TestApp {
         }
     }
 
+    /// 返回测试数据根目录。
     pub fn root(&self) -> &Path {
         &self.paths.data_dir
     }
 
+    /// 返回测试下载目录。
     pub fn download_dir(&self) -> &Path {
         &self.paths.download_dir
     }
 
+    /// 返回测试导出目录。
     pub fn export_dir(&self) -> &Path {
         &self.paths.export_dir
     }
@@ -78,6 +83,7 @@ impl TestApp {
         path
     }
 
+    /// 在测试根目录下创建子目录并返回路径。
     pub fn mkdir(&self, relative: &str) -> PathBuf {
         let path = self.paths.data_dir.join(relative);
         fs::create_dir_all(&path).expect("创建目录");
@@ -85,6 +91,7 @@ impl TestApp {
     }
 }
 
+/// 基于指定根目录构造测试路径集合。
 pub fn paths_for(root: &Path) -> AppPaths {
     AppPaths {
         data_dir: root.to_path_buf(),

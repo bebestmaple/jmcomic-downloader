@@ -11,6 +11,7 @@ use crate::{
     utils,
 };
 
+/// 每周必看结果，包含漫画列表和档期信息。
 #[derive(Default, Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
 pub struct GetWeeklyResult {
     pub total: i64,
@@ -18,6 +19,7 @@ pub struct GetWeeklyResult {
 }
 
 impl GetWeeklyResult {
+    /// 把每周必看响应转换为领域结果。
     #[instrument(level = "error", skip_all)]
     pub fn from_resp_data(app: &AppHandle, resp_data: GetWeeklyRespData) -> eyre::Result<Self> {
         let id_to_dir_map = utils::create_id_to_dir_map(app)?;
@@ -37,6 +39,7 @@ impl GetWeeklyResult {
     }
 }
 
+/// 每周必看中的漫画条目。
 #[derive(Default, Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
 #[serde(default)]
 pub struct ComicInWeekly {
@@ -56,6 +59,7 @@ pub struct ComicInWeekly {
 }
 
 impl ComicInWeekly {
+    /// 把每周必看响应转换为领域结果。
     pub fn from_resp_data(
         resp_data: ComicInWeeklyRespData,
         id_to_dir_map: &HashMap<i64, PathBuf>,
@@ -80,6 +84,7 @@ impl ComicInWeekly {
         comic
     }
 
+    /// 根据本地目录映射标记已下载漫画。
     pub fn update_fields(&mut self, id_to_dir_map: &HashMap<i64, PathBuf>) {
         if let Some(comic_download_dir) = id_to_dir_map.get(&self.id) {
             self.comic_download_dir = comic_download_dir.clone();
@@ -97,6 +102,7 @@ mod tests {
         types::{Category, CategorySub},
     };
 
+    /// 测试辅助：weekly resp。
     fn weekly_resp(id: i64) -> GetWeeklyRespData {
         GetWeeklyRespData {
             total: 1,
@@ -118,6 +124,7 @@ mod tests {
         }
     }
 
+    /// 测试用例：每周必看解析并标记已下载。
     #[test]
     fn 每周必看解析并标记已下载() {
         let app = TestApp::new();
@@ -135,6 +142,7 @@ mod tests {
         assert_eq!(result.list[0].comic_download_dir, comic_dir);
     }
 
+    /// 测试用例：未下载的每周必看保持空目录。
     #[test]
     fn 未下载的每周必看保持空目录() {
         let app = TestApp::new();
@@ -143,6 +151,7 @@ mod tests {
         assert!(result.list[0].comic_download_dir.as_os_str().is_empty());
     }
 
+    /// 测试用例：字符串 id 反序列化为整数。
     #[test]
     fn 字符串_id_反序列化为整数() {
         let resp: GetWeeklyRespData = serde_json::from_str(

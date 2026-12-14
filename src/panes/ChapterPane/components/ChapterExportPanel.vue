@@ -42,6 +42,7 @@ const selectedIds = ref<Set<number>>(new Set())
 const exportingChapterIds = ref<Set<number>>(new Set())
 const selectionAreaRef = useTemplateRef('selectionAreaRef')
 
+/** 清空复选框和拖拽选区。 */
 function clearCheckedAndSelected() {
   checkedIds.value.clear()
   selectedIds.value.clear()
@@ -78,6 +79,7 @@ watchEffect(() => {
   }
 })
 
+/** 从选区元素中提取章节 ID。 */
 function extractIds(elements: Element[]): number[] {
   return elements
     .map((element) => element.getAttribute('data-key'))
@@ -86,6 +88,7 @@ function extractIds(elements: Element[]): number[] {
     .filter((id) => chapterInfos.value.find((chapter) => chapter.chapterId === id) !== undefined)
 }
 
+/** 清空拖拽选区。 */
 function unselectAll({ event, selection }: SelectionEvent) {
   if (!event?.ctrlKey && !event?.metaKey) {
     selection.clearSelection()
@@ -93,6 +96,7 @@ function unselectAll({ event, selection }: SelectionEvent) {
   }
 }
 
+/** 根据拖拽结果增量更新章节选择。 */
 function updateSelectedIds({
   store: {
     changed: { added, removed },
@@ -150,6 +154,7 @@ const dropdownOptions: DropdownOption[] = [
   },
 ]
 
+/** 打开章节导出操作菜单。 */
 async function showDropdown(e: MouseEvent) {
   e.preventDefault()
   dropdownShowing.value = false
@@ -159,6 +164,7 @@ async function showDropdown(e: MouseEvent) {
   dropdownY.value = e.clientY
 }
 
+/** 把选中章节导出为 PDF。 */
 async function exportPdf() {
   if (store.pickedComic === undefined) {
     return
@@ -187,6 +193,7 @@ async function exportPdf() {
   exportingChapterIds.value.clear()
 }
 
+/** 把选中章节导出为 CBZ。 */
 async function exportCbz() {
   if (store.pickedComic === undefined) {
     return
@@ -215,23 +222,28 @@ async function exportCbz() {
   exportingChapterIds.value.clear()
 }
 
+/** 返回章节当前的导出/下载状态。 */
 function getChapterState(chapter: ChapterInfo): State {
   return store.progresses.get(chapter.chapterId)?.state ?? 'Idle'
 }
 
+/** 判断章节是否正在下载。 */
 function isDownloadingChapter(chapter: ChapterInfo) {
   const state = getChapterState(chapter)
   return state === 'Pending' || state === 'Downloading' || state === 'Paused'
 }
 
+/** 判断章节是否已下载。 */
 function isDownloadedChapter(chapter: ChapterInfo) {
   return chapter.isDownloaded === true
 }
 
+/** 判断章节是否正在导出。 */
 function isExportingChapter(chapter: ChapterInfo) {
   return exportingChapterIds.value.has(chapter.chapterId)
 }
 
+/** 判断章节是否允许选择导出。 */
 function isChapterSelectable(chapter: ChapterInfo) {
   return !isDownloadingChapter(chapter) && isDownloadedChapter(chapter) && !isExportingChapter(chapter)
 }

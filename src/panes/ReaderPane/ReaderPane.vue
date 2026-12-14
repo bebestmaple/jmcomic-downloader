@@ -79,6 +79,7 @@ const DEFAULT_SETTINGS: ReaderSettings = {
   preloadAhead: recommendedPreloadAhead(),
 }
 
+/** 从 localStorage 读取阅读器设置，并做范围校正。 */
 function loadSettings(): ReaderSettings {
   try {
     const raw = window.localStorage.getItem(SETTINGS_KEY)
@@ -298,10 +299,12 @@ watch(
   },
 )
 
+/** 把页码限制在 1 到总页数之间。 */
 function clampPage(value: number): number {
   return Math.min(Math.max(1, Math.trunc(value || 1)), Math.max(1, pageCount.value))
 }
 
+/** 按单双页模式把页码对齐到双页起始页。 */
 function normalizePage(value: number): number {
   const clamped = clampPage(value)
   if (settings.mode !== 'paged' || !settings.doublePage || clamped <= 1) {
@@ -314,15 +317,18 @@ function normalizePage(value: number): number {
   return clamped % 2 === 1 ? clamped - 1 : clamped
 }
 
+/** 返回页面当前使用的图片地址，失败重试时带缓存破坏参数。 */
 function pageImageUrl(item: PageInfo): string {
   return pageSources.value[item.page] ?? item.url
 }
 
+/** 给图片 URL 追加重试计数参数，绕过浏览器缓存。 */
 function withRetryParameter(url: string, attempt: number): string {
   const separator = url.includes('?') ? '&' : '?'
   return `${url}${separator}_retry=${attempt}`
 }
 
+/** 单页加载失败后重试并清理错误状态。 */
 function retryPage(item: PageInfo): void {
   const attempt = (retryCounts.get(item.page) ?? 0) + 1
   retryCounts.set(item.page, attempt)
@@ -333,12 +339,14 @@ function retryPage(item: PageInfo): void {
   error.value = ''
 }
 
+/** 清空页面重试计数和失败状态。 */
 function resetPageRetries(): void {
   failedPage.value = undefined
   pageSources.value = {}
   retryCounts = new Map()
 }
 
+/** 切换页码，可选滚动定位和保存进度。 */
 function setPage(value: number, options: { scroll?: boolean; save?: boolean } = {}) {
   if (pageCount.value === 0) {
     return
@@ -366,6 +374,7 @@ function setPage(value: number, options: { scroll?: boolean; save?: boolean } = 
   }
 }
 
+/** 防抖安排一次阅读进度保存。 */
 function scheduleSave() {
   if (saveTimer !== undefined) {
     window.clearTimeout(saveTimer)
@@ -376,6 +385,7 @@ function scheduleSave() {
   }, 900)
 }
 
+/** 把当前阅读进度写入服务端。 */
 async function persistProgress(completed?: boolean) {
   const activeSession = store.readerSession
   if (activeSession === undefined || pages.value.length === 0) {
@@ -397,6 +407,7 @@ async function persistProgress(completed?: boolean) {
   }
 }
 
+/** 立即保存进度，用于关闭阅读器或页面隐藏。 */
 async function flushProgress(completed?: boolean) {
   if (saveTimer !== undefined) {
     window.clearTimeout(saveTimer)
@@ -405,10 +416,12 @@ async function flushProgress(completed?: boolean) {
   await persistProgress(completed)
 }
 
+/** 刷新 Webtoon 模式下页面元素的引用。 */
 function refreshWebtoonPageElements() {
   webtoonPageElements = Array.from(webtoonScrollRef.value?.querySelectorAll<HTMLElement>('[data-page]') ?? [])
 }
 
+/** 把指定页滚动到视口顶部。 */
 function scrollToPage(target: number) {
   if (settings.mode === 'webtoon' && webtoonScrollRef.value !== undefined) {
     programmaticScroll = true
@@ -425,6 +438,7 @@ function scrollToPage(target: number) {
   }
 }
 
+/** 清理下一章预取图片，释放内存。 */
 function clearNextChapterPrefetchImage(): void {
   if (nextChapterPrefetchTimer !== undefined) {
     window.clearTimeout(nextChapterPrefetchTimer)
@@ -436,6 +450,7 @@ function clearNextChapterPrefetchImage(): void {
   }
 }
 
+/** 清理当前章节的预加载状态。 */
 function clearPreloads() {
   for (const image of preloadImages.values()) {
     image.src = 'data:,'
@@ -446,6 +461,7 @@ function clearPreloads() {
   clearNextChapterPrefetchImage()
 }
 
+/** 预取下一章图片，减少切换章节等待。 */
 function prefetchNextChapterImage(list: PageInfo[]): void {
   const firstPage = list[0]
   if (firstPage === undefined || nextChapterFirstImage !== undefined) {
@@ -458,6 +474,7 @@ function prefetchNextChapterImage(list: PageInfo[]): void {
   nextChapterFirstImage = image
 }
 
+/** 预取下一章页面清单和首屏图片。 */
 function prefetchNextChapter(): void {
   const activeSession = store.readerSession
   const next = nextChapterInfo.value
@@ -507,6 +524,7 @@ function prefetchNextChapter(): void {
     })
 }
 
+/** 在接近章节末尾时安排下一章预取。 */
 function scheduleNextChapterPrefetch(): void {
   if (nextChapterPrefetchTimer !== undefined || nextChapterFirstImage !== undefined) {
     return
@@ -518,6 +536,7 @@ function scheduleNextChapterPrefetch(): void {
   }, 300)
 }
 
+/** 预取当前页前后的图片，避免翻页空白。 */
 function preloadAroundPage(force = false) {
   if (pages.value.length === 0) {
     return
@@ -562,6 +581,7 @@ function preloadAroundPage(force = false) {
   }
 }
 
+/** 监听 Webtoon 滚动，更新当前页并触发预取。 */
 function onWebtoonScroll() {
   if (programmaticScroll || scrollFrame !== undefined || webtoonScrollRef.value === undefined) {
     return
@@ -600,6 +620,7 @@ function onWebtoonScroll() {
   })
 }
 
+/** 加载指定章节的页面清单、进度和图片。 */
 async function loadChapter(chapterId: number, targetPage?: number) {
   const activeSession = store.readerSession
   if (activeSession === undefined) {
@@ -665,6 +686,7 @@ async function loadChapter(chapterId: number, targetPage?: number) {
   }
 }
 
+/** 跳转到指定页并保存进度。 */
 function goToPage(target: number) {
   if (target < 1) {
     void previousChapter()
@@ -677,6 +699,7 @@ function goToPage(target: number) {
   setPage(target)
 }
 
+/** 翻到下一页；接近末尾时预取下一章。 */
 function nextPage() {
   if (settings.mode === 'paged' && settings.doublePage) {
     const step = page.value === 1 ? 1 : 2
@@ -686,6 +709,7 @@ function nextPage() {
   goToPage(page.value + 1)
 }
 
+/** 翻到上一页。 */
 function previousPage() {
   if (settings.mode === 'paged' && settings.doublePage) {
     goToPage(page.value <= 2 ? 1 : page.value - 2)
@@ -694,6 +718,7 @@ function previousPage() {
   goToPage(page.value - 1)
 }
 
+/** 切换到上一章。 */
 async function previousChapter() {
   if (!hasPreviousChapter.value) {
     return
@@ -703,6 +728,7 @@ async function previousChapter() {
   await loadChapter(target.chapterId, 1)
 }
 
+/** 切换到下一章。 */
 async function nextChapter() {
   if (!hasNextChapter.value) {
     return
@@ -712,6 +738,7 @@ async function nextChapter() {
   await loadChapter(target.chapterId, 1)
 }
 
+/** 把当前章节标记为已读。 */
 async function markRead() {
   const activeSession = store.readerSession
   if (activeSession === undefined || pages.value.length === 0) {
@@ -733,6 +760,7 @@ async function markRead() {
   }
 }
 
+/** 把当前章节标记为未读。 */
 async function markUnread() {
   const activeSession = store.readerSession
   if (activeSession === undefined || pages.value.length === 0) {
@@ -748,6 +776,7 @@ async function markUnread() {
   }
 }
 
+/** 处理页码滑块变化。 */
 function onSliderChange(value: number | number[]) {
   if (Array.isArray(value)) {
     return
@@ -755,19 +784,23 @@ function onSliderChange(value: number | number[]) {
   setPage(value)
 }
 
+/** 切换阅读器工具栏/控制条的显示。 */
 function toggleChrome() {
   settingsShowing.value = false
   chromeVisible.value = !chromeVisible.value
 }
 
+/** 在浅色、深色和跟随系统主题之间切换。 */
 function toggleDayNight() {
   settings.theme = isDark.value ? 'light' : 'dark'
 }
 
+/** 系统主题变化时更新阅读器主题。 */
 function onSystemThemeChange(event: MediaQueryListEvent) {
   systemDark.value = event.matches
 }
 
+/** 根据点击位置和阅读方向执行翻页或显示菜单。 */
 function handleReaderTap(event: MouseEvent) {
   if (loading.value || performance.now() < suppressTapUntil || settingsShowing.value || isInteractiveTarget(event.target)) {
     return
@@ -810,6 +843,7 @@ function handleReaderTap(event: MouseEvent) {
   }
 }
 
+/** 判断点击目标是否是可交互控件，避免误触翻页。 */
 function isInteractiveTarget(target: EventTarget | null): boolean {
   return (
     target instanceof HTMLElement &&
@@ -817,6 +851,7 @@ function isInteractiveTarget(target: EventTarget | null): boolean {
   )
 }
 
+/** 记录触摸起点并判断是否为纵向滑动。 */
 function onTouchStart(event: TouchEvent) {
   if (event.touches.length !== 1 || isInteractiveTarget(event.target)) {
     touchActive = false
@@ -827,6 +862,7 @@ function onTouchStart(event: TouchEvent) {
   touchStartY = event.touches[0]?.clientY ?? 0
 }
 
+/** 根据触摸位移执行翻页或退出全屏。 */
 function onTouchEnd(event: TouchEvent) {
   if (!touchActive || event.changedTouches.length !== 1) {
     touchActive = false
@@ -858,10 +894,12 @@ function onTouchEnd(event: TouchEvent) {
   }
 }
 
+/** 清理触摸手势状态。 */
 function onTouchCancel() {
   touchActive = false
 }
 
+/** 图片加载失败时切换到错误占位。 */
 function onImageError(item: PageInfo): void {
   if (error.value !== '') {
     return
@@ -872,6 +910,7 @@ function onImageError(item: PageInfo): void {
   }
 }
 
+/** 记录 Webtoon 页面高度，供滚动定位使用。 */
 function updateWebtoonPageHeight(item: PageInfo, image: HTMLImageElement): void {
   if (settings.mode !== 'webtoon' || image.naturalWidth <= 0 || image.clientWidth <= 0) {
     return
@@ -879,6 +918,7 @@ function updateWebtoonPageHeight(item: PageInfo, image: HTMLImageElement): void 
   webtoonPageHeights.value[item.page] = Math.round((image.naturalHeight / image.naturalWidth) * image.clientWidth)
 }
 
+/** 重新计算 Webtoon 页面高度。 */
 function refreshWebtoonHeights(): void {
   if (settings.mode !== 'webtoon' || webtoonScrollRef.value === undefined) {
     return
@@ -893,11 +933,13 @@ function refreshWebtoonHeights(): void {
   }
 }
 
+/** 返回 Webtoon 页面的占位尺寸样式。 */
 function webtoonPageStyle(pageNumber: number): { containIntrinsicSize?: string } {
   const height = webtoonPageHeights.value[pageNumber]
   return height === undefined ? {} : { containIntrinsicSize: `auto ${height}px` }
 }
 
+/** 图片加载完成后更新页面高度和布局。 */
 function onImageLoad(item: PageInfo, event: Event): void {
   if (failedPage.value?.page === item.page) {
     failedPage.value = undefined
@@ -908,6 +950,7 @@ function onImageLoad(item: PageInfo, event: Event): void {
   }
 }
 
+/** 窗口尺寸变化时刷新阅读器布局。 */
 function onWindowResize(): void {
   if (resizeFrame !== undefined) {
     return
@@ -919,6 +962,7 @@ function onWindowResize(): void {
   })
 }
 
+/** 进入或退出浏览器全屏。 */
 async function toggleFullscreen() {
   try {
     if (document.fullscreenElement !== null) {
@@ -932,10 +976,12 @@ async function toggleFullscreen() {
   }
 }
 
+/** 同步全屏状态到界面。 */
 function onFullscreenChange() {
   isFullscreen.value = document.fullscreenElement !== null
 }
 
+/** 判断焦点是否在输入框等可编辑元素中。 */
 function isEditableTarget(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) {
     return false
@@ -943,6 +989,7 @@ function isEditableTarget(target: EventTarget | null): boolean {
   return ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName) || target.isContentEditable
 }
 
+/** 处理阅读器键盘快捷键。 */
 function onKeydown(event: KeyboardEvent) {
   if (event.key === 'Escape') {
     if (settingsShowing.value) {
@@ -996,12 +1043,14 @@ function onKeydown(event: KeyboardEvent) {
   }
 }
 
+/** 关闭阅读器并保存进度。 */
 async function closeReader() {
   await flushProgress()
   window.dispatchEvent(new CustomEvent('jm:reading-progress'))
   store.closeReader()
 }
 
+/** 重新加载当前章节。 */
 function retry() {
   if (failedPage.value !== undefined) {
     retryPage(failedPage.value)
@@ -1032,6 +1081,7 @@ onMounted(async () => {
   await loadChapter(activeSession.chapterId, activeSession.page > 0 ? activeSession.page : undefined)
 })
 
+/** 页面隐藏时立即保存进度。 */
 function onPageHide() {
   void flushProgress()
 }

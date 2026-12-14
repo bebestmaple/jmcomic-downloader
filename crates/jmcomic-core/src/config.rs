@@ -1,3 +1,5 @@
+//! 运行配置、默认值、归一化与 API 域名选择。
+
 use std::path::{Path, PathBuf};
 
 use crate::{
@@ -13,6 +15,7 @@ const API_DOMAIN_3: &str = "www.cdnhth.net";
 const API_DOMAIN_4: &str = "www.cdnbea.net";
 const API_DOMAIN_5: &str = "www.cdn-mspjmapiproxy.xyz";
 
+/// 应用运行配置；所有字段都会持久化到 SQLite，并在服务端归一化。
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct Config {
@@ -81,6 +84,7 @@ pub struct Config {
 }
 
 impl Config {
+    /// 按 CPU 核心数和目录路径生成默认配置。
     pub fn default_for(paths: &AppPaths) -> Self {
         let cpu_core_num = std::thread::available_parallelism()
             .map(std::num::NonZero::get)
@@ -149,6 +153,7 @@ impl Config {
         serde_json::from_value(json_value).unwrap_or(default_config)
     }
 
+    /// 把配置序列化为 JSON。
     pub fn to_json(&self) -> eyre::Result<String> {
         Ok(serde_json::to_string(self)?)
     }
@@ -212,6 +217,7 @@ impl Config {
         }
     }
 
+    /// 返回当前选中的 API 主域名。
     pub fn get_api_domain(&self) -> String {
         match self.api_domain_mode {
             ApiDomainMode::Domain1 => API_DOMAIN_1.to_string(),
@@ -223,6 +229,7 @@ impl Config {
         }
     }
 
+    /// 返回主域名加内置备用域名，供故障转移使用。
     pub fn get_api_domains(&self) -> Vec<String> {
         let mut domains = vec![self.get_api_domain()];
         if self.api_domain_mode != ApiDomainMode::Custom {
@@ -241,6 +248,7 @@ impl Config {
         domains
     }
 
+    /// 为指定数据目录构造默认配置，主要供测试和工具使用。
     #[allow(dead_code)]
     pub fn default_for_dir(dir: &Path) -> Self {
         let paths = AppPaths {
@@ -257,31 +265,40 @@ impl Config {
     }
 }
 
+/// 默认维护任务间隔（小时）。
 fn default_maintenance_interval_hours() -> u64 {
     24
 }
+/// 默认孤儿临时目录保留时长（小时）。
 fn default_orphan_temp_retention_hours() -> u64 {
     24
 }
+/// 默认日志保留天数。
 fn default_log_retention_days() -> u64 {
     30
 }
+/// 默认下载临时 ZIP 保留分钟数。
 fn default_download_temp_zip_ttl_minutes() -> u64 {
     60
 }
+/// 默认阅读图片转码质量。
 fn default_reader_image_quality() -> u8 {
     82
 }
+/// 默认阅读图片缓存有效期（小时）。
 fn default_reader_image_cache_ttl_hours() -> u64 {
     24
 }
+/// 默认阅读图片缓存上限（MB）。
 fn default_reader_image_cache_max_mb() -> u64 {
     512
 }
+/// 默认阅读图片最大像素数（百万像素）。
 fn default_reader_image_max_pixels_megapixels() -> u64 {
     48
 }
 
+/// JM API 域名选择模式；内置五个域名并支持自定义。
 #[derive(Default, Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
 pub enum ApiDomainMode {
     Domain1,
@@ -294,44 +311,48 @@ pub enum ApiDomainMode {
 }
 
 /// 目录名简繁转换
+/// 下载目录名的简繁转换策略。
 #[derive(Default, Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Type)]
 pub enum DirNameNormalization {
     /// 不转换
+    /// 繁体字 → 简体字
+    /// 简体字 → 繁体字
     #[default]
     Disabled,
-    /// 繁体字 → 简体字
     Simplified,
-    /// 简体字 → 繁体字
     Traditional,
 }
 
 /// 导出跳过模式
+/// 整本导出时的跳过策略。
 #[derive(Default, Debug, Copy, Clone, PartialEq, Serialize, Deserialize, Type)]
 pub enum ExportSkipMode {
     /// 每次重新导出所有章节
+    /// 跳过本地已存在的导出文件
+    /// 跳过曾导出过的章节（即使本地文件已删除）
     #[default]
     None,
-    /// 跳过本地已存在的导出文件
     SkipExisting,
-    /// 跳过曾导出过的章节（即使本地文件已删除）
     SkipExported,
 }
 
 /// 阅读图片转码目标。
+/// 阅读图片转码目标格式。
 #[derive(Default, Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub enum ReaderImageTranscodeFormat {
     /// 按浏览器 Accept 和源格式自动选择；不保证一定比原图小。
+    /// 有损 JPEG，编码最快，适合照片型页面。
+    /// 无损 WebP，适合带透明或线条型页面，编码比 JPEG 慢。
+    /// 无损 PNG，通常只用于需要保留原像素的场景。
     #[default]
     Auto,
-    /// 有损 JPEG，编码最快，适合照片型页面。
     Jpeg,
-    /// 无损 WebP，适合带透明或线条型页面，编码比 JPEG 慢。
     Webp,
-    /// 无损 PNG，通常只用于需要保留原像素的场景。
     Png,
 }
 
 impl ReaderImageTranscodeFormat {
+    /// 返回用于缓存目录/文件名的稳定短标识。
     pub fn cache_key(self) -> &'static str {
         match self {
             Self::Auto => "auto",
@@ -346,6 +367,7 @@ impl ReaderImageTranscodeFormat {
 mod tests {
     use super::*;
 
+    /// 测试辅助：built in domains start with manual selection and appear once。
     #[test]
     fn built_in_domains_start_with_manual_selection_and_appear_once() {
         for (mode, selected) in [
@@ -378,6 +400,7 @@ mod tests {
         }
     }
 
+    /// 测试辅助：custom domain does not add built in fallbacks。
     #[test]
     fn custom_domain_does_not_add_built_in_fallbacks() {
         let mut config = Config::default_for_dir(Path::new("."));
@@ -386,6 +409,7 @@ mod tests {
         assert_eq!(config.get_api_domains(), vec!["api.example.test"]);
     }
 
+    /// 测试辅助：performance config defaults and serialized names。
     #[test]
     fn performance_config_defaults_and_serialized_names() {
         let config = Config::default_for_dir(Path::new("."));
@@ -401,6 +425,7 @@ mod tests {
         assert_eq!(value["readerImageCacheTtlHours"], 24);
     }
 
+    /// 测试辅助：normalize clamps invalid values。
     #[test]
     fn normalize_clamps_invalid_values() {
         let mut config = Config::default_for_dir(Path::new("."));
@@ -429,6 +454,7 @@ mod tests {
         assert_eq!(config.reader_image_max_pixels_megapixels, 1);
     }
 
+    /// 测试辅助：normalize keeps host only for custom domain。
     #[test]
     fn normalize_keeps_host_only_for_custom_domain() {
         let mut config = Config::default_for_dir(Path::new("."));
@@ -441,6 +467,7 @@ mod tests {
         assert_eq!(config.get_api_domains(), vec!["api.example.test"]);
     }
 
+    /// 测试辅助：normalize falls back when custom domain is empty。
     #[test]
     fn normalize_falls_back_when_custom_domain_is_empty() {
         let mut config = Config::default_for_dir(Path::new("."));

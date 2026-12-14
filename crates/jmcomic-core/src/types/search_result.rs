@@ -15,6 +15,7 @@ use crate::{
 
 use super::Comic;
 
+/// 搜索/推荐结果的两种形态：精选分组或普通列表。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
 pub enum SearchResultVariant {
     SearchResult(SearchResult),
@@ -24,6 +25,7 @@ pub enum SearchResultVariant {
 }
 
 impl SearchResultVariant {
+    /// 把上游搜索响应转换为结果变体。
     pub fn from_search_resp(
         app: &AppHandle,
         search_resp: SearchResp,
@@ -41,6 +43,7 @@ impl SearchResultVariant {
     }
 }
 
+/// 搜索结果分页模型。
 #[derive(Default, Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct SearchResult {
@@ -50,6 +53,7 @@ pub struct SearchResult {
 }
 
 impl SearchResult {
+    /// 把上游搜索数据转换为分页结果。
     #[instrument(level = "error", skip_all)]
     pub fn from_resp_data(
         app: &AppHandle,
@@ -73,6 +77,7 @@ impl SearchResult {
     }
 }
 
+/// 搜索/推荐列表中的漫画条目。
 #[derive(Default, Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct ComicInSearch {
@@ -90,6 +95,7 @@ pub struct ComicInSearch {
 }
 
 impl ComicInSearch {
+    /// 把搜索响应转换为领域结果。
     pub fn from_resp_data(
         resp_data: ComicInSearchRespData,
         id_to_dir_map: &HashMap<i64, PathBuf>,
@@ -115,6 +121,7 @@ impl ComicInSearch {
         Ok(comic)
     }
 
+    /// 根据本地目录映射标记已下载漫画。
     pub fn update_fields(&mut self, id_to_dir_map: &HashMap<i64, PathBuf>) {
         if let Some(comic_download_dir) = id_to_dir_map.get(&self.id) {
             self.comic_download_dir = comic_download_dir.clone();
@@ -129,6 +136,7 @@ mod tests {
 
     use super::*;
 
+    /// 测试辅助：resp data。
     fn resp_data() -> ComicInSearchRespData {
         ComicInSearchRespData {
             id: "7".to_string(),
@@ -149,6 +157,7 @@ mod tests {
         }
     }
 
+    /// 测试辅助：converts search comic and marks it downloaded。
     #[test]
     fn converts_search_comic_and_marks_it_downloaded() {
         let mut id_to_dir_map = HashMap::new();
@@ -169,6 +178,7 @@ mod tests {
         assert_eq!(comic.comic_download_dir, PathBuf::from("/downloads/作品"));
     }
 
+    /// 测试辅助：leaves unmatched comic as not downloaded。
     #[test]
     fn leaves_unmatched_comic_as_not_downloaded() {
         let id_to_dir_map = HashMap::new();
@@ -179,6 +189,7 @@ mod tests {
         assert!(comic.comic_download_dir.as_os_str().is_empty());
     }
 
+    /// 测试辅助：rejects non numeric comic id。
     #[test]
     fn rejects_non_numeric_comic_id() {
         let mut data = resp_data();
@@ -190,6 +201,7 @@ mod tests {
         assert!(result.unwrap_err().to_string().contains("id"));
     }
 
+    /// 测试辅助：builds search result and marks downloaded items。
     #[tokio::test]
     async fn builds_search_result_and_marks_downloaded_items() {
         use crate::{app::AppHandle, config::Config, paths::AppPaths, responses::SearchRespData};
@@ -245,6 +257,7 @@ mod tests {
         assert!(!result.content[1].is_downloaded);
     }
 
+    /// 测试辅助：serializes search result with frontend field names。
     #[test]
     fn serializes_search_result_with_frontend_field_names() {
         let result = SearchResult {
@@ -267,6 +280,7 @@ mod tests {
         assert!(comic.get("comic_download_dir").is_none());
     }
 
+    /// 测试辅助：serializes search result variant for frontend discriminator。
     #[test]
     fn serializes_search_result_variant_for_frontend_discriminator() {
         let variant = SearchResultVariant::SearchResult(SearchResult {
@@ -281,6 +295,7 @@ mod tests {
         assert!(value.get("Comic").is_none());
     }
 
+    /// 测试辅助：update fields marks comic after directory appears。
     #[test]
     fn update_fields_marks_comic_after_directory_appears() {
         let mut comic = ComicInSearch::from_resp_data(resp_data(), &HashMap::new()).unwrap();

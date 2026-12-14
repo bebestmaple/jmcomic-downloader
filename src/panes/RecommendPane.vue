@@ -66,6 +66,7 @@ const currentSummary = computed(() => {
   return `共 ${result.total} 部`
 })
 
+/** 加载编辑精选，可选强制刷新。 */
 async function loadFeatured(force = false) {
   if (featuredLoading.value || (!force && featuredLoaded.value)) {
     return
@@ -85,6 +86,7 @@ async function loadFeatured(force = false) {
   }
 }
 
+/** 加载指定页的排行榜。 */
 async function loadRanking(page: number) {
   if (rankingLoading.value) {
     return
@@ -111,6 +113,7 @@ async function loadRanking(page: number) {
   }
 }
 
+/** 切换精选/日榜/周榜/月榜。 */
 function selectMode(value: RecommendMode) {
   mode.value = value
   if (value === 'Featured') {
@@ -121,12 +124,14 @@ function selectMode(value: RecommendMode) {
   }
 }
 
+/** 切换排行榜分类并重新加载。 */
 function selectCategory(value: RankingCategory) {
   category.value = value
   ranking.value = undefined
   void loadRanking(1)
 }
 
+/** 重试当前推荐/排行榜请求。 */
 function retryCurrent() {
   if (mode.value === 'Featured') {
     void loadFeatured(true)

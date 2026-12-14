@@ -60,6 +60,7 @@ const resultSummary = computed(() => {
   return `共 ${store.searchResult.total} 部`
 })
 
+/** 执行搜索请求并维护加载/错误状态。 */
 async function search(keyword: string, page: number, sort: SearchSort, scope: SearchScope, time: SearchTime) {
   const trimmedKeyword = keyword.trim()
   if (trimmedKeyword === '') {
@@ -98,10 +99,12 @@ async function search(keyword: string, page: number, sort: SearchSort, scope: Se
   }
 }
 
+/** 从第一页开始执行搜索。 */
 function runSearch(page = 1) {
   void search(searchInput.value, page, sortSelected.value, scopeSelected.value, timeSelected.value)
 }
 
+/** 回车时触发搜索。 */
 function handleEnter(event: KeyboardEvent) {
   // 使用中文输入法时，按 Enter 确认候选词也会触发 keydown，此时不应发起搜索
   if (event.isComposing || event.keyCode === 229) {
@@ -110,6 +113,7 @@ function handleEnter(event: KeyboardEvent) {
   runSearch(1)
 }
 
+/** 切换排序并重新搜索。 */
 function handleSortChange(value: SearchSort) {
   sortSelected.value = value
   if (hasSearched.value || searchInput.value.trim() !== '') {
@@ -117,6 +121,7 @@ function handleSortChange(value: SearchSort) {
   }
 }
 
+/** 切换搜索范围并重新搜索。 */
 function handleScopeChange(value: SearchScope) {
   scopeSelected.value = value
   if (hasSearched.value || searchInput.value.trim() !== '') {
@@ -124,6 +129,7 @@ function handleScopeChange(value: SearchScope) {
   }
 }
 
+/** 切换时间范围并重新搜索。 */
 function handleTimeChange(value: SearchTime) {
   timeSelected.value = value
   if (hasSearched.value || searchInput.value.trim() !== '') {
@@ -131,10 +137,12 @@ function handleTimeChange(value: SearchTime) {
   }
 }
 
+/** 返回推荐页。 */
 function goRecommend() {
   store.currentTabName = 'recommend'
 }
 
+/** 清空关键词和搜索结果。 */
 function clearSearch() {
   searchInput.value = ''
   store.searchResult = undefined

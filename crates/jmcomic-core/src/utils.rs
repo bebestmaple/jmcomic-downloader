@@ -1,3 +1,5 @@
+//! 文件、文件名、自然排序、目录扫描等通用工具。
+
 use std::{
     collections::HashMap,
     fs,
@@ -40,6 +42,7 @@ pub fn write_file_atomically(path: &Path, contents: impl AsRef<[u8]>) -> eyre::R
     result.wrap_err(format!("原子写入`{}`失败", path.display()))
 }
 
+/// 过滤文件名中的非法字符并限制长度。
 pub fn filename_filter(s: &str) -> String {
     s.chars()
         .map(|c| match c {
@@ -70,11 +73,13 @@ pub fn normalize_dir_name_with_mode(mode: DirNameNormalization, name: &str) -> S
 }
 
 // 计算MD5哈希并返回十六进制字符串
+/// 计算字符串的 MD5 十六进制摘要。
 pub fn md5_hex(data: &str) -> String {
     format!("{:x}", md5::compute(data))
 }
 
 /// 自然排序片段：数字按数值比较，其余按小写文本比较。
+/// 自然排序片段：数字或文本。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum NaturalSegment {
     /// 数字片段，已去掉前导零，直接用长度加字典序比较即可避免解析溢出。
@@ -84,6 +89,7 @@ pub enum NaturalSegment {
 }
 
 impl Ord for NaturalSegment {
+    /// 按自然排序规则比较两个文件名。
     fn cmp(&self, other: &Self) -> std::cmp::Ordering {
         use std::cmp::Ordering;
         match (self, other) {
@@ -99,6 +105,7 @@ impl Ord for NaturalSegment {
 }
 
 impl PartialOrd for NaturalSegment {
+    /// 实现 `PartialOrd`，委托自然排序比较。
     fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
         Some(self.cmp(other))
     }
@@ -128,6 +135,7 @@ pub fn natural_sort_key(name: &str) -> Vec<NaturalSegment> {
     segments
 }
 
+/// 把文本切分为数字段或非数字段。
 fn natural_segment(text: &str, is_digit: bool) -> NaturalSegment {
     if !is_digit {
         return NaturalSegment::Text(text.to_string());
@@ -162,6 +170,7 @@ pub fn invalidate_id_to_dir_map_cache() {
     }
 }
 
+/// 扫描下载目录并建立漫画 ID 到目录的映射。
 #[instrument(level = "error", skip_all)]
 pub fn create_id_to_dir_map(app: &AppHandle) -> eyre::Result<Arc<HashMap<i64, PathBuf>>> {
     let (download_dir, cache_ttl_sec) = {
@@ -202,6 +211,7 @@ pub fn create_id_to_dir_map(app: &AppHandle) -> eyre::Result<Arc<HashMap<i64, Pa
 /// 找到元数据的目录已经是漫画/章节目录，不需要再进入其中枚举图片文件。
 /// 根目录例外，仍会继续扫描子目录，避免下载目录自身带有元数据时漏掉嵌套漫画。
 pub fn find_metadata_paths(root: &Path, file_name: &str) -> Vec<PathBuf> {
+    /// 递归收集目录中的文件路径。
     fn collect(dir: &Path, file_name: &str, is_root: bool, paths: &mut Vec<PathBuf>) {
         // 先直接检查当前目录，命中后无需读取该目录里的任何子项。
         // 常规目录格式（下载目录/漫画/章节）下，这能避免读取章节目录中的全部图片文件名。
@@ -254,6 +264,7 @@ pub fn find_metadata_paths(root: &Path, file_name: &str) -> Vec<PathBuf> {
     paths
 }
 
+/// 扫描下载目录，建立漫画 ID 到目录的映射。
 fn scan_id_to_dir_map(download_dir: &Path) -> eyre::Result<HashMap<i64, PathBuf>> {
     #[derive(Deserialize)]
     struct ComicMetadataProbe {
@@ -290,6 +301,7 @@ fn scan_id_to_dir_map(download_dir: &Path) -> eyre::Result<HashMap<i64, PathBuf>
 /// 批量下载时，每完成一章前端会连续触发多个同步命令；如果每次都遍历并解析
 /// 整本漫画的所有`章节元数据.json`，章节数越多重复开销越大。这里按漫画目录
 /// 缓存扫描结果，并在章节元数据写入时主动失效，既保证界面及时刷新，又避免重复IO。
+/// 扫描到的章节目录信息。
 #[derive(Debug, Clone)]
 pub struct ScannedChapterInfo {
     pub chapter_download_dir: PathBuf,
@@ -405,6 +417,7 @@ pub fn get_scanned_comic_chapters(
     Ok(chapters)
 }
 
+/// 扫描漫画目录并还原章节元数据。
 fn scan_comic_chapters(
     comic_download_dir: &Path,
 ) -> eyre::Result<HashMap<i64, ScannedChapterInfo>> {
@@ -450,6 +463,7 @@ fn scan_comic_chapters(
     Ok(chapters)
 }
 
+/// 获取漫画详情并补齐本地下载状态。
 #[instrument(level = "error", skip_all, fields(aid = aid))]
 pub async fn get_comic(app: AppHandle, aid: i64) -> eyre::Result<Comic> {
     let jm_client = app.get_jm_client();
@@ -465,6 +479,7 @@ pub async fn get_comic(app: AppHandle, aid: i64) -> eyre::Result<Comic> {
 mod tests {
     use super::{natural_sort_key, write_file_atomically};
 
+    /// 测试辅助：natural sort orders numbers by value。
     #[test]
     fn natural_sort_orders_numbers_by_value() {
         let mut names = vec!["10.jpg", "2.jpg", "1.jpg", "100.jpg", "20.jpg"];
@@ -472,6 +487,7 @@ mod tests {
         assert_eq!(names, vec!["1.jpg", "2.jpg", "10.jpg", "20.jpg", "100.jpg"]);
     }
 
+    /// 测试辅助：natural sort handles zero padding prefixes and volumes。
     #[test]
     fn natural_sort_handles_zero_padding_prefixes_and_volumes() {
         let mut names = vec![
@@ -497,6 +513,7 @@ mod tests {
         );
     }
 
+    /// 测试辅助：natural sort is case insensitive for text。
     #[test]
     fn natural_sort_is_case_insensitive_for_text() {
         let mut names = vec!["B.jpg", "a.jpg", "c.JPG"];
@@ -504,6 +521,7 @@ mod tests {
         assert_eq!(names, vec!["a.jpg", "B.jpg", "c.JPG"]);
     }
 
+    /// 测试辅助：atomic write replaces existing file without leftovers。
     #[test]
     fn atomic_write_replaces_existing_file_without_leftovers() {
         let dir = std::env::temp_dir().join(format!(

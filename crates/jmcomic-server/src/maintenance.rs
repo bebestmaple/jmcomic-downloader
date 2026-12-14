@@ -1,3 +1,5 @@
+//! 启动清理与周期性数据保留任务。
+
 use std::{
     collections::HashSet,
     path::{Path, PathBuf},
@@ -33,6 +35,7 @@ pub fn spawn_maintenance(state: ServerState) {
     });
 }
 
+/// 执行启动清理：恢复章节目录、删除临时文件和中断的导出任务。
 pub async fn run_startup_cleanup(state: ServerState) -> eyre::Result<()> {
     let paths = state.paths.clone();
     let active = active_temp_dirs(&state)?;
@@ -58,6 +61,7 @@ pub async fn run_startup_cleanup(state: ServerState) -> eyre::Result<()> {
     Ok(())
 }
 
+/// 执行每日维护任务。
 async fn run_daily_maintenance(state: ServerState) -> eyre::Result<()> {
     // 审计和导出记录属于元数据，量很小，直接在异步线程里清理即可。
     let pruned_audit = state.db.prune_audit_events(30).unwrap_or(0);
@@ -114,6 +118,7 @@ async fn run_daily_maintenance(state: ServerState) -> eyre::Result<()> {
     Ok(())
 }
 
+/// 收集仍被下载任务占用的临时目录。
 fn active_temp_dirs(state: &ServerState) -> eyre::Result<HashSet<PathBuf>> {
     let Some(store) = state.app.task_store() else {
         return Ok(HashSet::new());
@@ -203,6 +208,7 @@ fn recover_chapter_backups(root: &Path) -> eyre::Result<(usize, usize)> {
     Ok((recovered, discarded))
 }
 
+/// 清理未完成的 `.part` 临时文件。
 fn cleanup_part_files(download_dir: &Path, temp_dir: &Path) -> eyre::Result<usize> {
     let mut removed = 0;
     for root in [download_dir, temp_dir] {
@@ -230,6 +236,7 @@ fn cleanup_part_files(download_dir: &Path, temp_dir: &Path) -> eyre::Result<usiz
     Ok(removed)
 }
 
+/// 清理零字节损坏图片。
 fn cleanup_zero_byte_images(download_dir: &Path) -> eyre::Result<usize> {
     if !download_dir.exists() {
         return Ok(0);
@@ -243,6 +250,7 @@ fn cleanup_zero_byte_images(download_dir: &Path) -> eyre::Result<usize> {
     })
 }
 
+/// 清理无任务引用的孤儿临时目录。
 fn cleanup_orphan_temp_dirs(
     download_dir: &Path,
     active: &HashSet<PathBuf>,
@@ -270,6 +278,7 @@ fn cleanup_orphan_temp_dirs(
     Ok(removed)
 }
 
+/// 递归查找临时目录。
 fn find_temp_dirs(root: &Path) -> eyre::Result<Vec<PathBuf>> {
     let mut dirs = Vec::new();
     let mut stack = vec![root.to_path_buf()];
@@ -328,6 +337,7 @@ fn cleanup_old_backups(root: &Path, retention: Duration) -> eyre::Result<usize> 
     })
 }
 
+/// 按保留策略清理过期文件。
 fn cleanup_old_files(
     root: &Path,
     retention: Duration,
@@ -362,6 +372,7 @@ fn cleanup_old_files(
     })
 }
 
+/// 递归遍历文件并对每个路径执行回调。
 fn walk_files(root: &Path, action: &mut impl FnMut(&Path) -> bool) -> eyre::Result<usize> {
     let mut removed = 0;
     let mut stack = vec![root.to_path_buf()];
@@ -396,12 +407,14 @@ fn walk_files(root: &Path, action: &mut impl FnMut(&Path) -> bool) -> eyre::Resu
 mod tests {
     use super::*;
 
+    /// 测试辅助：temp root。
     fn temp_root() -> PathBuf {
         let root = std::env::temp_dir().join(format!("jm-maintenance-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&root).unwrap();
         root
     }
 
+    /// 测试辅助：restores chapter backup when original is missing。
     #[test]
     fn restores_chapter_backup_when_original_is_missing() {
         let root = temp_root();
@@ -418,6 +431,7 @@ mod tests {
         std::fs::remove_dir_all(&root).unwrap();
     }
 
+    /// 测试辅助：removes atomic temp files at startup。
     #[test]
     fn removes_atomic_temp_files_at_startup() {
         let root = temp_root();
@@ -437,6 +451,7 @@ mod tests {
         std::fs::remove_dir_all(&root).unwrap();
     }
 
+    /// 测试辅助：discards backup when replacement already succeeded。
     #[test]
     fn discards_backup_when_replacement_already_succeeded() {
         let root = temp_root();
@@ -453,5 +468,232 @@ mod tests {
         assert!(!backup.exists());
         assert_eq!(std::fs::read(original.join("0001.webp")).unwrap(), b"new");
         std::fs::remove_dir_all(&root).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod coverage_tests {
+    use std::fs::{FileTimes, OpenOptions};
+
+    use super::*;
+    use crate::test_support::TestServer;
+
+    /// 测试辅助：temp root。
+    fn temp_root() -> PathBuf {
+        let root = std::env::temp_dir().join(format!("jm-mt-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        root
+    }
+
+    /// 测试辅助：backdate。
+    fn backdate(path: &Path) {
+        let file = if path.is_dir() {
+            std::fs::File::open(path).unwrap()
+        } else {
+            OpenOptions::new().write(true).open(path).unwrap()
+        };
+        file.set_times(
+            FileTimes::new()
+                .set_modified(SystemTime::UNIX_EPOCH)
+                .set_accessed(SystemTime::UNIX_EPOCH),
+        )
+        .unwrap();
+    }
+
+    /// 测试用例：恢复中断的章节目录替换。
+    #[test]
+    fn 恢复中断的章节目录替换() {
+        let root = temp_root();
+        let restore = root.join(".第1话.replacing-abc");
+        std::fs::create_dir_all(&restore).unwrap();
+        let both = root.join(".第2话.replacing-def");
+        std::fs::create_dir_all(&both).unwrap();
+        std::fs::create_dir_all(root.join("第2话")).unwrap();
+        std::fs::create_dir_all(root.join(".下载中-临时")).unwrap();
+        std::fs::create_dir_all(root.join("普通目录")).unwrap();
+
+        let (recovered, discarded) = recover_chapter_backups(&root).unwrap();
+        assert_eq!(recovered, 1);
+        assert_eq!(discarded, 1);
+        assert!(root.join("第1话").is_dir());
+        assert!(!restore.exists());
+        assert!(!both.exists());
+
+        assert_eq!(
+            recover_chapter_backups(&root.join("不存在")).unwrap(),
+            (0, 0)
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// 测试用例：清理残留分片与原子写临时文件。
+    #[test]
+    fn 清理残留分片与原子写临时文件() {
+        let root = temp_root();
+        let download = root.join("downloads");
+        let temp = root.join("tmp");
+        std::fs::create_dir_all(&download).unwrap();
+        std::fs::create_dir_all(&temp).unwrap();
+        std::fs::write(download.join("a.jpg.part"), b"x").unwrap();
+        std::fs::write(download.join(".a.jpg.tmp-1-2"), b"x").unwrap();
+        std::fs::write(download.join("keep.jpg"), b"x").unwrap();
+        std::fs::write(temp.join("b.PART"), b"x").unwrap();
+
+        assert_eq!(cleanup_part_files(&download, &temp).unwrap(), 3);
+        assert!(download.join("keep.jpg").exists());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// 测试用例：清理零字节图片。
+    #[test]
+    fn 清理零字节图片() {
+        let root = temp_root();
+        std::fs::write(root.join("empty.jpg"), b"").unwrap();
+        std::fs::write(root.join("full.jpg"), b"data").unwrap();
+        std::fs::write(root.join("empty.txt"), b"").unwrap();
+        assert_eq!(cleanup_zero_byte_images(&root).unwrap(), 1);
+        assert!(!root.join("empty.jpg").exists());
+        assert!(root.join("full.jpg").exists());
+        assert!(root.join("empty.txt").exists());
+        assert_eq!(cleanup_zero_byte_images(&root.join("missing")).unwrap(), 0);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// 测试用例：清理孤儿临时目录时跳过活跃目录与符号链接。
+    #[cfg(unix)]
+    #[test]
+    fn 清理孤儿临时目录时跳过活跃目录与符号链接() {
+        let root = temp_root();
+        let orphan = root.join("漫画/.下载中-孤儿");
+        std::fs::create_dir_all(&orphan).unwrap();
+        let active = root.join("漫画/.下载中-活跃");
+        std::fs::create_dir_all(&active).unwrap();
+        std::fs::write(orphan.join("1.jpg"), b"x").unwrap();
+        std::os::unix::fs::symlink(&root, root.join("链接")).unwrap();
+
+        let mut active_set = HashSet::new();
+        active_set.insert(active.clone());
+        let removed = cleanup_orphan_temp_dirs(&root, &active_set, Duration::from_secs(0)).unwrap();
+        assert_eq!(removed, 1);
+        assert!(!orphan.exists());
+        assert!(active.exists());
+        assert_eq!(
+            find_temp_dirs(&root).unwrap(),
+            vec![active.clone()],
+            "只应识别下载中临时目录"
+        );
+        assert_eq!(
+            cleanup_orphan_temp_dirs(&root.join("missing"), &active_set, Duration::ZERO).unwrap(),
+            0
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// 测试用例：清理过期的数据库备份与临时压缩包。
+    #[test]
+    fn 清理过期的数据库备份与临时压缩包() {
+        let root = temp_root();
+        let backup = root.join("jmcomic-backup-1.db");
+        std::fs::write(&backup, b"x").unwrap();
+        backdate(&backup);
+        std::fs::write(root.join("jmcomic-backup-new.db"), b"x").unwrap();
+        std::fs::write(root.join("other.db"), b"x").unwrap();
+
+        assert_eq!(
+            cleanup_old_backups(&root, Duration::from_secs(0)).unwrap(),
+            2
+        );
+        assert!(!backup.exists());
+        assert_eq!(
+            cleanup_old_backups(&root.join("missing"), Duration::ZERO).unwrap(),
+            0
+        );
+
+        let zip = root.join("export.zip");
+        std::fs::write(&zip, b"x").unwrap();
+        backdate(&zip);
+        let old = root.join("old.pdf");
+        std::fs::write(&old, b"x").unwrap();
+        backdate(&old);
+
+        assert_eq!(
+            cleanup_old_files(&root, Duration::from_secs(0), Some("zip")).unwrap(),
+            1
+        );
+        assert!(!zip.exists());
+        assert!(old.exists());
+        assert!(cleanup_old_files(&root, Duration::ZERO, None).unwrap() >= 1);
+        assert!(!old.exists());
+        assert_eq!(
+            cleanup_old_files(&root.join("missing"), Duration::ZERO, None).unwrap(),
+            0
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// 测试用例：遍历文件不跟随符号链接。
+    #[test]
+    fn 遍历文件不跟随符号链接() {
+        let root = temp_root();
+        std::fs::create_dir_all(root.join("sub")).unwrap();
+        std::fs::write(root.join("sub/a.txt"), b"x").unwrap();
+        let mut seen = Vec::new();
+        let count = walk_files(&root, &mut |path| {
+            seen.push(path.to_path_buf());
+            false
+        })
+        .unwrap();
+        assert_eq!(count, 0);
+        assert_eq!(seen.len(), 1);
+        assert_eq!(walk_files(&root.join("missing"), &mut |_| true).unwrap(), 0);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// 测试用例：启动清理会删除残留文件并统计。
+    #[tokio::test]
+    async fn 启动清理会删除残留文件并统计() {
+        let server = TestServer::new();
+        std::fs::write(server.download_dir().join("坏图.jpg"), b"").unwrap();
+        std::fs::write(server.download_dir().join("a.jpg.part"), b"x").unwrap();
+        let orphan = server.download_dir().join("漫画/.下载中-旧");
+        std::fs::create_dir_all(&orphan).unwrap();
+        backdate(&orphan);
+        let backup = server.download_dir().join(".第1话.replacing-x");
+        std::fs::create_dir_all(&backup).unwrap();
+
+        run_startup_cleanup(server.state()).await.unwrap();
+
+        assert!(!server.download_dir().join("坏图.jpg").exists());
+        assert!(!server.download_dir().join("a.jpg.part").exists());
+        assert!(!orphan.exists());
+        assert!(!backup.exists());
+    }
+
+    /// 测试用例：日常维护按保留期清理导出与缓存。
+    #[tokio::test]
+    async fn 日常维护按保留期清理导出与缓存() {
+        let server = TestServer::new();
+        {
+            let mut config = server.app.config_ref().write();
+            config.export_retention_days = 1;
+            config.log_retention_days = 1;
+            config.reader_image_cache_ttl_hours = 1;
+        }
+        let export = server.export_dir().join("旧导出.cbz");
+        std::fs::write(&export, b"x").unwrap();
+        backdate(&export);
+        let fresh = server.export_dir().join("新导出.cbz");
+        std::fs::write(&fresh, b"x").unwrap();
+
+        let cache_dir = server.paths.data_dir.join(crate::reader::READER_CACHE_DIR);
+        std::fs::create_dir_all(&cache_dir).unwrap();
+        let cached = cache_dir.join("old.bin");
+        std::fs::write(&cached, b"x").unwrap();
+        backdate(&cached);
+
+        run_daily_maintenance(server.state()).await.unwrap();
+
+        assert!(!export.exists());
+        assert!(fresh.exists());
     }
 }

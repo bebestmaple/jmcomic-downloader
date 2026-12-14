@@ -14,6 +14,7 @@ const newPassword = ref('')
 const confirmPassword = ref('')
 const changingPassword = ref(false)
 
+/** 校验并提交管理员密码修改。 */
 async function changePassword() {
   if (currentPassword.value === '') {
     message.error('请输入当前密码')
@@ -46,6 +47,7 @@ function downloadDatabaseBackup() {
   window.open('/api/v1/admin/backup', '_blank')
 }
 
+/** 退出当前 Web 管理员会话。 */
 async function logoutSession() {
   store.settingsDialogShowing = false
   await logout()

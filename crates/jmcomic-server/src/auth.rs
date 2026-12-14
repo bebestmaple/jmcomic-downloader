@@ -1,3 +1,5 @@
+//! 管理员认证、会话 Cookie、登录限流与鉴权中间件。
+
 use argon2::{
     password_hash::{rand_core::OsRng, PasswordHash, PasswordHasher, PasswordVerifier, SaltString},
     Argon2,
@@ -25,6 +27,7 @@ use crate::{
 const SESSION_COOKIE: &str = "jm_session";
 const SESSION_TTL_SECONDS: i64 = 7 * 24 * 60 * 60;
 
+/// Web 管理员认证服务，负责密码哈希、会话创建与校验、登录限流。
 #[derive(Clone)]
 pub struct AuthService {
     db: Database,
@@ -33,6 +36,7 @@ pub struct AuthService {
     login_gate: std::sync::Arc<Semaphore>,
 }
 
+/// 已认证的当前用户信息，挂到请求扩展中供后续处理器使用。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CurrentUser {
@@ -40,6 +44,7 @@ pub struct CurrentUser {
     pub username: String,
 }
 
+/// 登录请求体。
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LoginRequest {
@@ -47,6 +52,7 @@ pub struct LoginRequest {
     pub password: String,
 }
 
+/// 修改密码请求体。
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ChangePasswordRequest {
@@ -54,12 +60,15 @@ pub struct ChangePasswordRequest {
     pub new_password: String,
 }
 
+/// 登录结果，包含用户信息和待写入的会话 Cookie。
+#[derive(Debug)]
 pub struct LoginResult {
     pub user: CurrentUser,
     pub cookie: String,
 }
 
 impl AuthService {
+    /// 创建认证服务实例。
     pub fn new(db: Database) -> Self {
         let cookie_secure = std::env::var("COOKIE_SECURE")
             .map(|value| matches!(value.as_str(), "1" | "true" | "TRUE" | "yes"))
@@ -110,6 +119,7 @@ impl AuthService {
         Ok(())
     }
 
+    /// 重置指定管理员密码，并使该用户的全部旧会话失效。
     pub fn reset_admin_password(&self, username: Option<&str>, password: &str) -> eyre::Result<()> {
         if password.len() < 8 {
             return Err(eyre!("新密码至少需要 8 个字符"));
@@ -130,6 +140,7 @@ impl AuthService {
         Ok(())
     }
 
+    /// 尝试获取登录并发许可，限制同时进行的 Argon2 校验数量。
     pub fn try_acquire_login(&self) -> Result<OwnedSemaphorePermit, AppError> {
         self.login_gate.clone().try_acquire_owned().map_err(|_| {
             AppError::new(
@@ -140,6 +151,7 @@ impl AuthService {
         })
     }
 
+    /// 校验用户名和密码，创建会话并返回登录结果。
     pub fn login(&self, username: &str, password: &str) -> Result<LoginResult, AppError> {
         let user = self
             .db
@@ -167,6 +179,7 @@ impl AuthService {
         })
     }
 
+    /// 删除当前请求携带的会话。
     pub fn logout(&self, headers: &HeaderMap) -> Result<(), AppError> {
         if let Some(token) = cookie_value(headers, SESSION_COOKIE) {
             self.db
@@ -176,6 +189,7 @@ impl AuthService {
         Ok(())
     }
 
+    /// 从 Cookie 中解析并校验会话，返回当前用户；无会话时返回 `None`。
     pub fn authenticate(&self, headers: &HeaderMap) -> Result<Option<CurrentUser>, AppError> {
         let Some(token) = cookie_value(headers, SESSION_COOKIE) else {
             return Ok(None);
@@ -237,11 +251,13 @@ impl AuthService {
         Ok(())
     }
 
+    /// 生成用于清除会话 Cookie 的 `Set-Cookie` 值。
     pub fn clear_cookie(&self) -> String {
         session_cookie("", self.cookie_secure, 0)
     }
 }
 
+/// 鉴权中间件：校验会话并把当前用户写入请求扩展，未登录返回 401。
 pub async fn require_auth(
     State(state): State<ServerState>,
     mut request: Request,
@@ -255,6 +271,7 @@ pub async fn require_auth(
     Ok(next.run(request).await)
 }
 
+/// 从 `Cookie` 请求头中读取指定名称的值。
 pub fn cookie_value(headers: &HeaderMap, name: &str) -> Option<String> {
     let cookies = headers.get(header::COOKIE)?.to_str().ok()?;
     cookies.split(';').find_map(|cookie| {
@@ -263,6 +280,7 @@ pub fn cookie_value(headers: &HeaderMap, name: &str) -> Option<String> {
     })
 }
 
+/// 构造管理员会话 Cookie。
 fn session_cookie(token: &str, secure: bool, max_age: i64) -> String {
     let secure_flag = if secure { "; Secure" } else { "" };
     format!(
@@ -270,17 +288,20 @@ fn session_cookie(token: &str, secure: bool, max_age: i64) -> String {
     )
 }
 
+/// 生成随机会话令牌。
 fn random_token() -> String {
     let mut bytes = [0_u8; 32];
     rand::thread_rng().fill_bytes(&mut bytes);
     base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
 }
 
+/// 计算会话令牌的哈希。
 fn token_hash(token: &str) -> String {
     let digest = Sha256::digest(token.as_bytes());
     hex(&digest)
 }
 
+/// 把字节数组编码为十六进制字符串。
 fn hex(bytes: &[u8]) -> String {
     let mut output = String::with_capacity(bytes.len() * 2);
     for byte in bytes {
@@ -290,6 +311,7 @@ fn hex(bytes: &[u8]) -> String {
     output
 }
 
+/// 使用 Argon2id 为明文密码生成带随机盐的哈希。
 pub fn hash_password(password: &str) -> eyre::Result<String> {
     let salt = SaltString::generate(&mut OsRng);
     Argon2::default()
@@ -298,6 +320,7 @@ pub fn hash_password(password: &str) -> eyre::Result<String> {
         .map_err(|err| eyre!("生成 Argon2id 哈希失败: {err}"))
 }
 
+/// 校验明文密码是否与 Argon2 哈希匹配。
 pub fn verify_password(hash: &str, password: &str) -> bool {
     let Ok(parsed) = PasswordHash::new(hash) else {
         return false;
@@ -307,6 +330,7 @@ pub fn verify_password(hash: &str, password: &str) -> bool {
         .is_ok()
 }
 
+/// 处理 `POST /api/v1/auth/login`，成功时写入会话 Cookie。
 pub async fn login_handler(
     State(state): State<ServerState>,
     Json(payload): Json<LoginRequest>,
@@ -350,6 +374,7 @@ pub async fn login_handler(
     }
 }
 
+/// 处理 `POST /api/v1/auth/logout`，删除会话并清除 Cookie。
 pub async fn logout_handler(
     State(state): State<ServerState>,
     headers: HeaderMap,
@@ -367,6 +392,7 @@ pub async fn logout_handler(
     Ok(response)
 }
 
+/// 处理 `GET /api/v1/auth/me`，返回当前登录用户或 `null`。
 pub async fn me_handler(
     State(state): State<ServerState>,
     headers: HeaderMap,
@@ -374,6 +400,7 @@ pub async fn me_handler(
     Ok(Json(state.auth.authenticate(&headers)?))
 }
 
+/// 处理 `POST /api/v1/auth/password`，修改当前管理员密码。
 pub async fn change_password_handler(
     State(state): State<ServerState>,
     Extension(user): Extension<CurrentUser>,
@@ -391,4 +418,229 @@ pub async fn change_password_handler(
     .await
     .map_err(|err| AppError::internal(eyre!("修改密码任务失败: {err}")))??;
     Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+#[cfg(test)]
+mod coverage_tests {
+    use std::sync::Mutex;
+
+    use tempfile::TempDir;
+
+    use super::*;
+
+    static ENV_LOCK: Mutex<()> = Mutex::new(());
+
+    /// 测试辅助：service。
+    fn service() -> (TempDir, AuthService) {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = crate::test_support::test_paths(dir.path());
+        paths.create_dirs().unwrap();
+        let db = Database::open(&paths.db_path, &paths).unwrap();
+        (dir, AuthService::new(db))
+    }
+
+    /// 测试辅助：cookie header。
+    fn cookie_header(service: &AuthService, password: &str) -> (String, CurrentUser) {
+        service.create_admin("admin", password).unwrap();
+        let result = service.login("admin", password).unwrap();
+        let token = result
+            .cookie
+            .split_once('=')
+            .unwrap()
+            .1
+            .split(';')
+            .next()
+            .unwrap()
+            .to_string();
+        (token, result.user)
+    }
+
+    /// 测试用例：创建管理员校验用户名与密码。
+    #[test]
+    fn 创建管理员校验用户名与密码() {
+        let (_dir, auth) = service();
+        assert!(auth.create_admin("", "password-1").is_err());
+        assert!(auth.create_admin("admin", "").is_err());
+        assert!(auth.create_admin("admin", "short").is_err());
+        auth.create_admin(" admin ", "password-1").unwrap();
+        assert_eq!(auth.db.count_users().unwrap(), 1);
+        assert!(auth.create_admin("admin", "password-2").is_err());
+    }
+
+    /// 测试用例：首次引导依赖环境变量且已有管理员后忽略。
+    #[test]
+    fn 首次引导依赖环境变量且已有管理员后忽略() {
+        let _lock = ENV_LOCK.lock().unwrap();
+        std::env::remove_var("ADMIN_USERNAME");
+        std::env::remove_var("ADMIN_PASSWORD");
+        let (_dir, auth) = service();
+        assert!(auth.bootstrap_admin().is_err());
+
+        auth.create_admin("admin", "password-1").unwrap();
+        // 已有管理员时不再要求环境变量。
+        assert!(auth.bootstrap_admin().is_ok());
+    }
+
+    /// 测试用例：登录成功失败与锁定。
+    #[test]
+    fn 登录成功失败与锁定() {
+        let (_dir, auth) = service();
+        auth.create_admin("admin", "password-1").unwrap();
+
+        assert_eq!(
+            auth.login("missing", "password-1").unwrap_err().status,
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            auth.login("admin", "wrong").unwrap_err().status,
+            StatusCode::UNAUTHORIZED
+        );
+
+        let result = auth.login("admin", "password-1").unwrap();
+        assert_eq!(result.user.username, "admin");
+        assert!(result.cookie.contains("HttpOnly"));
+        assert!(result.cookie.contains("SameSite=Lax"));
+        assert!(result.cookie.contains("Max-Age="));
+        assert!(!result.cookie.contains("Secure"));
+
+        let permit1 = auth.try_acquire_login().unwrap();
+        let permit2 = auth.try_acquire_login().unwrap();
+        let error = auth.try_acquire_login().unwrap_err();
+        assert_eq!(error.status, StatusCode::TOO_MANY_REQUESTS);
+        drop(permit1);
+        drop(permit2);
+        assert!(auth.try_acquire_login().is_ok());
+    }
+
+    /// 测试用例：会话认证覆盖缺失过期与刷新。
+    #[test]
+    fn 会话认证覆盖缺失过期与刷新() {
+        let (_dir, auth) = service();
+        let (token, user) = cookie_header(&auth, "password-1");
+
+        assert!(auth.authenticate(&HeaderMap::new()).unwrap().is_none());
+
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            header::COOKIE,
+            format!("other=1; jm_session={token}").parse().unwrap(),
+        );
+        let current = auth.authenticate(&headers).unwrap().unwrap();
+        assert_eq!(current.id, user.id);
+
+        let hash = token_hash(&token);
+        auth.db.touch_session(&hash, 0).unwrap();
+        auth.authenticate(&headers).unwrap().unwrap();
+        assert!(auth.db.find_session(&hash).unwrap().unwrap().last_seen_at > 0);
+
+        let expired_hash = token_hash("expired-token");
+        auth.db
+            .create_session(&expired_hash, user.id, now_unix() - 1)
+            .unwrap();
+        let mut expired_headers = HeaderMap::new();
+        expired_headers.insert(header::COOKIE, "jm_session=expired-token".parse().unwrap());
+        assert!(auth.authenticate(&expired_headers).unwrap().is_none());
+        assert!(auth.db.find_session(&expired_hash).unwrap().is_none());
+    }
+
+    /// 测试用例：退出登录删除会话。
+    #[test]
+    fn 退出登录删除会话() {
+        let (_dir, auth) = service();
+        let (token, _user) = cookie_header(&auth, "password-1");
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            header::COOKIE,
+            format!("jm_session={token}").parse().unwrap(),
+        );
+        auth.logout(&headers).unwrap();
+        assert!(auth.authenticate(&headers).unwrap().is_none());
+        // 没有 Cookie 时退出也应成功。
+        auth.logout(&HeaderMap::new()).unwrap();
+        assert!(auth.clear_cookie().contains("Max-Age=0"));
+    }
+
+    /// 测试用例：修改密码的边界与保留当前会话。
+    #[test]
+    fn 修改密码的边界与保留当前会话() {
+        let (_dir, auth) = service();
+        let (token, user) = cookie_header(&auth, "password-1");
+        let long = "x".repeat(1025);
+
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            header::COOKIE,
+            format!("jm_session={token}").parse().unwrap(),
+        );
+
+        assert_eq!(
+            auth.change_password(&user, &long, "password-2", &headers)
+                .unwrap_err()
+                .status,
+            StatusCode::BAD_REQUEST
+        );
+        assert!(auth
+            .change_password(&user, "wrong", "password-2", &headers)
+            .is_err());
+        assert!(auth
+            .change_password(&user, "password-1", "short", &headers)
+            .is_err());
+        assert!(auth
+            .change_password(&user, "password-1", "password-1", &headers)
+            .is_err());
+
+        auth.db
+            .create_session("other", user.id, now_unix() + 3600)
+            .unwrap();
+        auth.change_password(&user, "password-1", "password-2", &headers)
+            .unwrap();
+        assert!(auth.authenticate(&headers).unwrap().is_some());
+        assert!(auth.db.find_session("other").unwrap().is_none());
+        assert!(auth.login("admin", "password-1").is_err());
+        assert!(auth.login("admin", "password-2").is_ok());
+    }
+
+    /// 测试用例：重置密码要求长度并清理会话。
+    #[test]
+    fn 重置密码要求长度并清理会话() {
+        let (_dir, auth) = service();
+        let (token, _user) = cookie_header(&auth, "password-1");
+        assert!(auth.reset_admin_password(None, "short").is_err());
+        assert!(auth
+            .reset_admin_password(Some("missing"), "password-2")
+            .is_err());
+
+        auth.reset_admin_password(Some("admin"), "password-2")
+            .unwrap();
+        let hash = token_hash(&token);
+        assert!(auth.db.find_session(&hash).unwrap().is_none());
+        assert!(auth.login("admin", "password-2").is_ok());
+
+        assert!(auth.reset_admin_password(None, "password-3").is_ok());
+    }
+
+    /// 测试用例：is cookie 辅助函数。
+    #[test]
+    fn is_cookie_辅助函数() {
+        let hash = token_hash("abc");
+        assert_eq!(hash, token_hash("abc"));
+        assert_eq!(hash.len(), 64);
+        assert_ne!(random_token(), random_token());
+
+        let mut headers = HeaderMap::new();
+        assert!(cookie_value(&headers, "jm_session").is_none());
+        headers.insert(header::COOKIE, "a=1; b=2".parse().unwrap());
+        assert_eq!(cookie_value(&headers, "b").as_deref(), Some("2"));
+        assert!(cookie_value(&headers, "c").is_none());
+
+        let cookie = session_cookie("t", true, 10);
+        assert!(cookie.contains("Secure"));
+        assert!(cookie.contains("Max-Age=10"));
+        assert!(!session_cookie("t", false, 10).contains("Secure"));
+
+        let hash = hash_password("password-1").unwrap();
+        assert!(verify_password(&hash, "password-1"));
+        assert!(!verify_password(&hash, "other"));
+        assert!(!verify_password("not-a-hash", "password-1"));
+    }
 }

@@ -45,6 +45,7 @@ const rankClass = computed(() => {
   return 'bg-white/90 text-[#475569] shadow-sm'
 })
 
+/** 打开漫画详情；同时把漫画写入全局缓存。 */
 async function pickComic() {
   if (picking.value) return
   picking.value = true
@@ -62,6 +63,7 @@ async function pickComic() {
   }
 }
 
+/** 直接为整本漫画创建下载任务。 */
 async function downloadComic() {
   if (downloading.value) return
   downloading.value = true

@@ -51,6 +51,7 @@ watch(
   { immediate: true },
 )
 
+/** 按文件夹、页码和排序加载收藏夹。 */
 async function getFavourite(folderId: number, page: number, sort: FavoriteSort) {
   const requestId = ++requestSequence
   folderIdSelected.value = folderId
@@ -74,6 +75,7 @@ async function getFavourite(folderId: number, page: number, sort: FavoriteSort) 
   }
 }
 
+/** 同步收藏夹并刷新当前列表。 */
 async function syncFavoriteFolder() {
   if (syncing.value) return
   syncing.value = true
@@ -90,6 +92,7 @@ async function syncFavoriteFolder() {
   }
 }
 
+/** 提示并打开 JM 登录弹窗。 */
 function requestLogin() {
   window.dispatchEvent(new CustomEvent('jm:open-login'))
 }

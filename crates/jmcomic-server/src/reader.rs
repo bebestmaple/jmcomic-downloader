@@ -1,3 +1,5 @@
+//! 阅读器：章节页解析、图片流、转码缓存和阅读进度接口。
+
 use std::{
     collections::HashMap,
     io::{Cursor, Read, Write},
@@ -102,6 +104,7 @@ enum ChapterSource {
 }
 
 impl ChapterSource {
+    /// 返回页面来源类型。
     fn kind(&self) -> PageSourceKind {
         match self {
             Self::Directory(_) => PageSourceKind::Directory,
@@ -135,6 +138,7 @@ struct ChapterCacheEntry {
     created_at: Instant,
 }
 
+/// 阅读页来源：章节目录或已导出的归档。
 #[derive(Clone, Copy, Debug, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum PageSourceKind {
@@ -142,6 +146,7 @@ pub enum PageSourceKind {
     Archive,
 }
 
+/// 阅读器单页信息，包含页码、图片地址和尺寸。
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PageInfo {
@@ -150,6 +155,7 @@ pub struct PageInfo {
     pub url: String,
 }
 
+/// 章节阅读页清单及来源。
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PageList {
@@ -159,6 +165,7 @@ pub struct PageList {
     pub source: PageSourceKind,
 }
 
+/// 阅读进度响应。
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ReadingProgressResponse {
@@ -171,6 +178,7 @@ pub struct ReadingProgressResponse {
 }
 
 impl From<ReadingProgressRow> for ReadingProgressResponse {
+    /// 把阅读进度数据库行转换为领域对象。
     fn from(row: ReadingProgressRow) -> Self {
         Self {
             comic_id: row.comic_id,
@@ -183,6 +191,7 @@ impl From<ReadingProgressRow> for ReadingProgressResponse {
     }
 }
 
+/// 读取阅读进度的查询参数。
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProgressQuery {
@@ -190,6 +199,7 @@ pub struct ProgressQuery {
     pub chapter_id: i64,
 }
 
+/// 保存阅读进度的请求体。
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SaveProgressRequest {
@@ -201,6 +211,7 @@ pub struct SaveProgressRequest {
     pub completed: Option<bool>,
 }
 
+/// 继续阅读列表的查询参数。
 #[derive(Debug, Deserialize)]
 pub struct ContinueQuery {
     #[serde(default = "default_continue_limit")]
@@ -208,6 +219,7 @@ pub struct ContinueQuery {
 }
 
 /// 前端页面清单里的版本号。命中时允许浏览器长期缓存；参数不匹配则只短暂缓存。
+/// 阅读图片接口的查询参数。
 #[derive(Debug, Default, Deserialize)]
 pub struct PageImageQuery {
     #[serde(default)]
@@ -217,10 +229,12 @@ pub struct PageImageQuery {
     pub m: Option<String>,
 }
 
+/// 默认继续阅读列表条数。
 fn default_continue_limit() -> i64 {
     12
 }
 
+/// 继续阅读条目。
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ContinueReadingItem {
@@ -343,6 +357,7 @@ pub async fn page_image(
     .await
 }
 
+/// 读取指定漫画章节的阅读进度。
 pub async fn get_progress(
     State(state): State<ServerState>,
     axum::extract::Extension(user): axum::extract::Extension<CurrentUser>,
@@ -394,6 +409,7 @@ pub async fn save_progress(
     Ok(Json(progress.into()))
 }
 
+/// 返回最近阅读的漫画和章节，供首页继续阅读。
 pub async fn continue_reading(
     State(state): State<ServerState>,
     axum::extract::Extension(user): axum::extract::Extension<CurrentUser>,
@@ -416,6 +432,7 @@ pub async fn continue_reading(
     Ok(Json(items))
 }
 
+/// 把阅读进度行转换为继续阅读条目。
 fn build_continue_items(
     app: &AppHandle,
     rows: Vec<ReadingProgressRow>,
@@ -488,6 +505,7 @@ fn chapter_is_readable(
         || resolve_chapter_archive_path(app, comic, chapter, download_root, export_root).is_some()
 }
 
+/// 同步解析漫画封面路径。
 fn resolve_cover_sync(app: &AppHandle, comic_id: i64) -> Result<PathBuf, AppError> {
     let root = download_root(app);
     let comic = load_comic_sync(app, comic_id)?;
@@ -546,6 +564,7 @@ fn resolve_chapter_source_sync(
     Err(AppError::not_found("章节目录或 CBZ/ZIP 归档不存在"))
 }
 
+/// 解析章节对应的 CBZ 归档路径。
 fn resolve_chapter_archive_path(
     app: &AppHandle,
     comic: &Comic,
@@ -621,6 +640,7 @@ fn resolve_chapter_archive_path(
     find_archive_by_stem(&comic_export_dir, &stems, &allowed_roots)
 }
 
+/// 从候选路径中选出位于允许目录下的归档。
 fn find_archive_candidate(candidates: Vec<PathBuf>, allowed_roots: &[&Path]) -> Option<PathBuf> {
     candidates.into_iter().find_map(|candidate| {
         let canonical = candidate.canonicalize().ok()?;
@@ -673,6 +693,7 @@ fn archive_stem_candidates(
     stems
 }
 
+/// 把归档文件名及其去后缀形式加入候选列表。
 fn push_stem(stems: &mut Vec<String>, name: &str) {
     let name = name.trim();
     if name.is_empty() {
@@ -684,6 +705,7 @@ fn push_stem(stems: &mut Vec<String>, name: &str) {
     }
 }
 
+/// 按文件名主干查找章节归档。
 fn find_archive_by_stem(
     export_dir: &Path,
     stems: &[String],
@@ -803,6 +825,7 @@ fn chapter_relative_dir_for_export(
         .map(Path::to_path_buf)
 }
 
+/// 读取并校验章节源缓存。
 fn cached_chapter_source(
     root: &Path,
     export_root: &Path,
@@ -837,6 +860,7 @@ fn cached_chapter_source(
     }
 }
 
+/// 写入章节源缓存。
 fn insert_chapter_cache(root: PathBuf, comic_id: i64, chapter_id: i64, source: ChapterSource) {
     let cache = CHAPTER_CACHE.get_or_init(|| RwLock::new(HashMap::new()));
     let Ok(mut cache) = cache.write() else {
@@ -864,6 +888,7 @@ fn insert_chapter_cache(root: PathBuf, comic_id: i64, chapter_id: i64, source: C
     );
 }
 
+/// 判断目录中是否存在可读图片页。
 fn directory_has_pages(dir: &Path) -> bool {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return false;
@@ -873,6 +898,7 @@ fn directory_has_pages(dir: &Path) -> bool {
     })
 }
 
+/// 同步读取漫画元数据。
 fn load_comic_sync(app: &AppHandle, comic_id: i64) -> Result<Comic, AppError> {
     let id_to_dir_map = utils::create_id_to_dir_map(app).map_err(AppError::internal)?;
     let comic_dir = id_to_dir_map
@@ -883,16 +909,19 @@ fn load_comic_sync(app: &AppHandle, comic_id: i64) -> Result<Comic, AppError> {
         .map_err(|err| AppError::from_eyre("读取漫画元数据失败", err))
 }
 
+/// 返回下载根目录。
 fn download_root(app: &AppHandle) -> PathBuf {
     let dir = app.config_ref().read().download_dir.clone();
     dir.canonicalize().unwrap_or(dir)
 }
 
+/// 返回导出根目录。
 fn export_root(app: &AppHandle) -> PathBuf {
     let dir = app.config_ref().read().export_dir.clone();
     dir.canonicalize().unwrap_or(dir)
 }
 
+/// 校验文件路径位于指定根目录下。
 fn check_file_under_root(root: &Path, path: &Path) -> Result<PathBuf, AppError> {
     let canonical = path
         .canonicalize()
@@ -903,6 +932,7 @@ fn check_file_under_root(root: &Path, path: &Path) -> Result<PathBuf, AppError> 
     Ok(canonical)
 }
 
+/// 校验目录路径位于指定根目录下。
 fn check_dir_under_root(root: &Path, path: &Path) -> Result<PathBuf, AppError> {
     let canonical = path
         .canonicalize()
@@ -913,6 +943,7 @@ fn check_dir_under_root(root: &Path, path: &Path) -> Result<PathBuf, AppError> {
     Ok(canonical)
 }
 
+/// 构造阅读页图片 URL。
 fn page_url(comic_id: i64, chapter_id: i64, page: i64, version: &str, media_token: &str) -> String {
     format!(
         "/api/v1/library/comics/{comic_id}/chapters/{chapter_id}/pages/{page}?v={version}&m={media_token}"
@@ -933,6 +964,7 @@ fn reader_media_token(config: &Config) -> String {
     )
 }
 
+/// 读取并缓存章节页面清单。
 fn get_pages(source: &ChapterSource) -> eyre::Result<Arc<Vec<PageFile>>> {
     let modified = match source {
         ChapterSource::Directory(path) | ChapterSource::Archive(path) => path
@@ -1067,6 +1099,7 @@ fn collect_archive_pages(archive_path: &Path) -> eyre::Result<Vec<PageFile>> {
     Ok(pages)
 }
 
+/// 根据文件元数据生成缓存版本号。
 fn source_version(metadata: &std::fs::Metadata) -> String {
     let modified = metadata
         .modified()
@@ -1077,6 +1110,7 @@ fn source_version(metadata: &std::fs::Metadata) -> String {
     format!("{modified:x}-{:x}", metadata.len())
 }
 
+/// 判断文件是否为支持的图片格式。
 fn is_supported_image(path: &Path) -> bool {
     let Some(extension) = path.extension().and_then(|ext| ext.to_str()) else {
         return false;
@@ -1086,6 +1120,7 @@ fn is_supported_image(path: &Path) -> bool {
         .any(|supported| extension.eq_ignore_ascii_case(supported))
 }
 
+/// 直接返回原图响应。
 async fn serve_plain_image(path: PathBuf, headers: HeaderMap) -> ApiResult<Response> {
     let metadata = tokio::fs::metadata(&path)
         .await
@@ -1117,6 +1152,7 @@ enum ImageTarget {
 }
 
 impl ImageTarget {
+    /// 返回转码目标格式的扩展名。
     fn extension(self) -> &'static str {
         match self {
             Self::Jpeg => "jpg",
@@ -1125,6 +1161,7 @@ impl ImageTarget {
         }
     }
 
+    /// 返回转码目标格式的 MIME。
     fn mime(self) -> &'static str {
         match self {
             Self::Jpeg => "image/jpeg",
@@ -1133,6 +1170,7 @@ impl ImageTarget {
         }
     }
 
+    /// 返回用于 ETag 的格式后缀。
     fn etag_suffix(self) -> &'static str {
         match self {
             Self::Jpeg => "j",
@@ -1142,6 +1180,7 @@ impl ImageTarget {
     }
 }
 
+/// 根据配置和 Accept 头选择图片输出格式。
 fn choose_target(config: &Config, headers: &HeaderMap, source: &Path) -> Option<ImageTarget> {
     if !config.reader_image_transcode_enabled {
         return None;
@@ -1167,6 +1206,7 @@ fn choose_target(config: &Config, headers: &HeaderMap, source: &Path) -> Option<
     Some(target)
 }
 
+/// 根据源图透明通道和客户端支持自动选择格式。
 fn auto_target(source: &Path, accept: &str) -> ImageTarget {
     let extension = source_extension(source);
     let accepts_webp = accepts_image(accept, "image/webp");
@@ -1188,6 +1228,7 @@ fn auto_target(source: &Path, accept: &str) -> ImageTarget {
     ImageTarget::Png
 }
 
+/// 判断 Accept 头是否接受指定 MIME。
 fn accepts_image(accept: &str, mime: &str) -> bool {
     accept.split(',').any(|part| {
         let mut pieces = part.split(';');
@@ -1208,6 +1249,7 @@ fn accepts_image(accept: &str, mime: &str) -> bool {
     })
 }
 
+/// 返回源文件的小写扩展名。
 fn source_extension(path: &Path) -> String {
     path.extension()
         .and_then(|extension| extension.to_str())
@@ -1215,6 +1257,7 @@ fn source_extension(path: &Path) -> String {
         .to_ascii_lowercase()
 }
 
+/// 按需转码并返回阅读图片。
 async fn serve_image(
     source_path: &Path,
     source_name: &str,
@@ -1327,6 +1370,7 @@ async fn materialize_archive_page(
     Ok(cache_path)
 }
 
+/// 生成归档内页面的缓存路径。
 fn archive_entry_cache_path(cache_dir: &Path, page: &PageFile, extension: &str) -> PathBuf {
     let mut hasher = Sha256::new();
     hasher.update(b"archive-entry");
@@ -1347,6 +1391,7 @@ fn archive_entry_cache_path(cache_dir: &Path, page: &PageFile, extension: &str) 
     cache_dir.join(format!("{key}.{extension}"))
 }
 
+/// 把归档中的单页解压到缓存路径。
 fn extract_archive_entry(page: &PageFile, cache_path: &Path) -> eyre::Result<()> {
     let index = page
         .archive_index
@@ -1416,6 +1461,7 @@ fn extract_archive_entry(page: &PageFile, cache_path: &Path) -> eyre::Result<()>
     Ok(())
 }
 
+/// 返回支持 Range 的文件响应。
 async fn serve_file(
     path: &Path,
     headers: &HeaderMap,
@@ -1518,6 +1564,7 @@ async fn serve_file(
     Ok(response)
 }
 
+/// 生成图片转码缓存路径。
 fn transcode_cache_path(
     cache_dir: &Path,
     source: &Path,
@@ -1542,6 +1589,7 @@ fn transcode_cache_path(
     cache_dir.join(format!("{key}.{}", target.extension()))
 }
 
+/// 判断缓存文件是否仍在有效期内。
 async fn cache_is_fresh(path: &Path, ttl_hours: u64) -> bool {
     let Ok(metadata) = tokio::fs::metadata(path).await else {
         return false;
@@ -1558,6 +1606,7 @@ async fn cache_is_fresh(path: &Path, ttl_hours: u64) -> bool {
     age < Duration::from_secs(ttl_hours.max(1) * 3600)
 }
 
+/// 更新缓存文件的访问时间。
 fn touch_cache(path: &Path) {
     // 更新时间只用于缓存淘汰排序，不参与 ETag；ETag 来自源文件版本，命中后保持稳定。
     if let Ok(file) = std::fs::OpenOptions::new().write(true).open(path) {
@@ -1565,6 +1614,7 @@ fn touch_cache(path: &Path) {
     }
 }
 
+/// 把转码结果写入缓存。
 async fn transcode_to_cache(
     source: &Path,
     cache_path: &Path,
@@ -1588,6 +1638,7 @@ async fn transcode_to_cache(
     result
 }
 
+/// 按目标格式转码图片。
 fn transcode_image(
     source: &Path,
     cache_path: &Path,
@@ -1753,6 +1804,7 @@ pub fn cleanup_reader_image_cache(
     Ok(stats)
 }
 
+/// 判断缓存文件是否为图片。
 fn is_cache_image(path: &Path) -> bool {
     path.extension()
         .and_then(|extension| extension.to_str())
@@ -1795,6 +1847,7 @@ fn parse_range(value: &str, file_len: u64) -> Option<(u64, u64)> {
     Some((start, end))
 }
 
+/// 构造 416 Range 不满足响应。
 fn range_not_satisfiable(file_len: u64) -> ApiResult<Response> {
     let mut response = StatusCode::RANGE_NOT_SATISFIABLE.into_response();
     response.headers_mut().insert(
@@ -1821,6 +1874,7 @@ mod tests {
         time::{Duration, SystemTime},
     };
 
+    /// 测试辅助：range parser handles normal open and suffix ranges。
     #[test]
     fn range_parser_handles_normal_open_and_suffix_ranges() {
         assert_eq!(parse_range("bytes=0-99", 100), Some((0, 99)));
@@ -1830,6 +1884,7 @@ mod tests {
         assert_eq!(parse_range("bytes=0-1,3-4", 100), None);
     }
 
+    /// 测试辅助：image filter is case insensitive and rejects metadata。
     #[test]
     fn image_filter_is_case_insensitive_and_rejects_metadata() {
         assert!(is_supported_image(Path::new("0001.JPG")));
@@ -1838,6 +1893,7 @@ mod tests {
         assert!(!is_supported_image(Path::new("0001.txt")));
     }
 
+    /// 测试辅助：accept header negotiation honors wildcards and zero quality。
     #[test]
     fn accept_header_negotiation_honors_wildcards_and_zero_quality() {
         assert!(accepts_image(
@@ -1849,6 +1905,7 @@ mod tests {
         assert!(!accepts_image("text/html", "image/jpeg"));
     }
 
+    /// 测试辅助：auto target prefers webp for alpha sources and jpeg otherwise。
     #[test]
     fn auto_target_prefers_webp_for_alpha_sources_and_jpeg_otherwise() {
         assert_eq!(
@@ -1865,6 +1922,7 @@ mod tests {
         );
     }
 
+    /// 测试辅助：transcode target skips same format and low quality variants。
     #[test]
     fn transcode_target_skips_same_format_and_low_quality_variants() {
         let mut config = Config::default_for_dir(Path::new("."));
@@ -1894,6 +1952,7 @@ mod tests {
         );
     }
 
+    /// 测试辅助：transcode encodes small png and writes stable cache key。
     #[test]
     fn transcode_encodes_small_png_and_writes_stable_cache_key() {
         let root = std::env::temp_dir().join(format!(
@@ -1941,6 +2000,7 @@ mod tests {
         std::fs::remove_dir_all(&root).unwrap();
     }
 
+    /// 测试辅助：cache cleanup removes expired oversize and stale temp files。
     #[test]
     fn cache_cleanup_removes_expired_oversize_and_stale_temp_files() {
         let dir = std::env::temp_dir().join(format!(
@@ -1977,6 +2037,7 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// 测试辅助：chapter cache revalidates directory after replacement。
     #[test]
     fn chapter_cache_revalidates_directory_after_replacement() {
         let root = std::env::temp_dir().join(format!(
@@ -2022,6 +2083,7 @@ mod tests {
         std::fs::remove_dir_all(&root).unwrap();
     }
 
+    /// 测试辅助：page files are sorted and non images ignored。
     #[test]
     fn page_files_are_sorted_and_non_images_ignored() {
         let dir = std::env::temp_dir().join(format!(
@@ -2044,6 +2106,7 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// 测试辅助：archive stem candidates cover id names and both chinese variants。
     #[test]
     fn archive_stem_candidates_cover_id_names_and_both_chinese_variants() {
         let stems = archive_stem_candidates(
@@ -2061,6 +2124,7 @@ mod tests {
         assert_eq!(stems.iter().filter(|stem| *stem == "第1話 歸檔").count(), 1);
     }
 
+    /// 测试辅助：archive scan finds archive after dir format changed。
     #[test]
     fn archive_scan_finds_archive_after_dir_format_changed() {
         let root = std::env::temp_dir().join(format!(
@@ -2101,6 +2165,7 @@ mod tests {
         std::fs::remove_dir_all(&root).unwrap();
     }
 
+    /// 测试辅助：page files use natural order for unpadded names。
     #[test]
     fn page_files_use_natural_order_for_unpadded_names() {
         let dir = std::env::temp_dir().join(format!(
@@ -2123,6 +2188,7 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// 测试辅助：archive volumes are sorted naturally。
     #[test]
     fn archive_volumes_are_sorted_naturally() {
         use zip::{write::SimpleFileOptions, ZipWriter};
@@ -2158,6 +2224,7 @@ mod tests {
         std::fs::remove_dir_all(&root).unwrap();
     }
 
+    /// 测试辅助：archive pages are sorted and non images ignored。
     #[test]
     fn archive_pages_are_sorted_and_non_images_ignored() {
         use zip::{write::SimpleFileOptions, CompressionMethod, ZipWriter};
@@ -2216,6 +2283,7 @@ mod tests {
         std::fs::remove_dir_all(&root).unwrap();
     }
 
+    /// 测试辅助：archive entry is extracted to stable cache key。
     #[test]
     fn archive_entry_is_extracted_to_stable_cache_key() {
         use zip::{write::SimpleFileOptions, ZipWriter};

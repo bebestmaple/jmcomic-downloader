@@ -32,20 +32,24 @@ pub struct TestServer {
     pub db: Database,
     pub app: AppHandle,
     pub auth: Arc<AuthService>,
+    pub state: ServerState,
     pub router: Router,
 }
 
 impl Default for TestServer {
+    /// 创建默认测试服务。
     fn default() -> Self {
         Self::new()
     }
 }
 
 impl TestServer {
+    /// 创建带独立临时目录的测试服务。
     pub fn new() -> Self {
         Self::with_config(|_| {})
     }
 
+    /// 创建测试服务并允许自定义配置。
     pub fn with_config(mut customize: impl FnMut(&mut jmcomic_core::config::Config)) -> Self {
         let dir = tempfile::tempdir().expect("创建临时目录");
         let paths = test_paths(dir.path());
@@ -95,7 +99,7 @@ impl TestServer {
             background: Arc::new(BackgroundJobs::default()),
             export_lock: Arc::new(tokio::sync::Mutex::new(())),
         };
-        let router = build_router(state);
+        let router = build_router(state.clone());
         Self {
             _dir: dir,
             _runtime: runtime,
@@ -103,14 +107,22 @@ impl TestServer {
             db,
             app,
             auth,
+            state,
             router,
         }
     }
 
+    /// 供维护任务等需要完整 `ServerState` 的用例复用。
+    pub fn state(&self) -> ServerState {
+        self.state.clone()
+    }
+
+    /// 返回测试下载目录。
     pub fn download_dir(&self) -> PathBuf {
         self.paths.download_dir.clone()
     }
 
+    /// 返回测试导出目录。
     pub fn export_dir(&self) -> PathBuf {
         self.paths.export_dir.clone()
     }
@@ -140,6 +152,7 @@ impl TestServer {
         response.cookie().expect("登录响应应包含会话 Cookie")
     }
 
+    /// 向测试路由发送请求并返回响应。
     pub async fn send(&self, request: Request<Body>) -> TestResponse {
         let response = self
             .router
@@ -196,15 +209,18 @@ pub struct TestResponse {
 }
 
 impl TestResponse {
+    /// 读取响应体文本。
     pub fn text(&self) -> String {
         String::from_utf8_lossy(&self.body).to_string()
     }
 
+    /// 把响应体解析为 JSON。
     pub fn json(&self) -> serde_json::Value {
         serde_json::from_slice(&self.body)
             .unwrap_or_else(|err| panic!("响应不是 JSON: {err}; body={}", self.text()))
     }
 
+    /// 读取响应中的会话 Cookie。
     pub fn cookie(&self) -> Option<String> {
         self.headers
             .get(axum::http::header::SET_COOKIE)
@@ -212,6 +228,7 @@ impl TestResponse {
             .map(|value| value.split(';').next().unwrap_or_default().to_string())
     }
 
+    /// 读取指定响应头。
     pub fn header(&self, name: &str) -> Option<String> {
         self.headers
             .get(name)

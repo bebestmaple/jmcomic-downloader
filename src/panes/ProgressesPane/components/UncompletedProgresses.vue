@@ -43,6 +43,7 @@ watchEffect(() => {
   }
 })
 
+/** 从选区元素中提取章节 ID。 */
 function extractIds(elements: Element[]): number[] {
   return elements
     .map((element) => element.getAttribute('data-key'))
@@ -50,6 +51,7 @@ function extractIds(elements: Element[]): number[] {
     .map(Number)
 }
 
+/** 根据拖拽结果增量更新任务选择。 */
 function updateSelectedIds({
   store: {
     changed: { added, removed },
@@ -59,6 +61,7 @@ function updateSelectedIds({
   extractIds(removed).forEach((id) => selectedIds.value.delete(id))
 }
 
+/** 清空任务选区。 */
 function unselectAll({ event, selection }: SelectionEvent) {
   if (!event?.ctrlKey && !event?.metaKey) {
     selection.clearSelection()
@@ -165,6 +168,7 @@ const dropdownOptions: DropdownOption[] = [
   },
 ]
 
+/** 打开未完成任务的批量操作菜单。 */
 async function showDropdown(e: MouseEvent) {
   e.preventDefault()
   dropdownShowing.value = false
@@ -183,6 +187,7 @@ const UncompletedProgress = defineComponent({
     },
   },
   setup(props) {
+    /** 双击任务时执行继续/暂停等默认操作。 */
     async function onDoubleClick() {
       const chapterId = props.p.chapterInfo.chapterId
       if (props.p.state === 'Downloading' || props.p.state === 'Pending') {
@@ -223,6 +228,7 @@ const UncompletedProgress = defineComponent({
       }
     }
 
+    /** 处理任务的右键菜单。 */
     function onContextMenu() {
       const chapterId = props.p.chapterInfo.chapterId
       if (selectedIds.value.has(chapterId)) {

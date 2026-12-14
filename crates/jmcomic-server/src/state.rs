@@ -1,3 +1,5 @@
+//! 服务端共享状态与后台任务单飞控制。
+
 use std::{
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -10,6 +12,7 @@ use jmcomic_core::{paths::AppPaths, AppHandle};
 
 use crate::{auth::AuthService, config_service::ConfigService, db::Database};
 
+/// 服务端共享状态：数据库、核心句柄、认证、路径和后台任务。
 #[derive(Clone)]
 pub struct ServerState {
     pub app: AppHandle,
@@ -27,12 +30,14 @@ pub struct ServerState {
 ///
 /// “一键下载收藏夹”和“更新库存”都会遍历大量漫画，Web 版改为返回 204 后在后台执行，
 /// 避免反向代理按 60 秒超时切断请求。这里保证同一类任务不会因为用户重复点击而并行跑多份。
+/// 后台单飞任务集合，防止同类任务并发重复执行。
 #[derive(Default)]
 pub struct BackgroundJobs {
     download_all_favorites: AtomicBool,
     update_downloaded_comics: AtomicBool,
 }
 
+/// 后台任务类型。
 #[derive(Clone, Copy)]
 pub enum JobKind {
     DownloadAllFavorites,
@@ -40,6 +45,7 @@ pub enum JobKind {
 }
 
 impl BackgroundJobs {
+    /// 获取指定后台任务的运行标志。
     fn flag(&self, kind: JobKind) -> &AtomicBool {
         match kind {
             JobKind::DownloadAllFavorites => &self.download_all_favorites,
@@ -66,6 +72,7 @@ pub struct JobGuard {
 }
 
 impl Drop for JobGuard {
+    /// 服务关闭时通知后台任务停止。
     fn drop(&mut self) {
         self.jobs.flag(self.kind).store(false, Ordering::Release);
     }
@@ -75,6 +82,7 @@ impl Drop for JobGuard {
 mod tests {
     use super::*;
 
+    /// 测试辅助：same job kind cannot run twice。
     #[test]
     fn same_job_kind_cannot_run_twice() {
         let jobs = Arc::new(BackgroundJobs::default());

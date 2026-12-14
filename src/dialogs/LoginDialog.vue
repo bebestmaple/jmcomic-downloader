@@ -15,6 +15,7 @@ const username = ref<string>(store.config?.username ?? '')
 const password = ref<string>(store.config?.password ?? '')
 const remember = ref<boolean>(username.value !== '')
 
+/** 校验输入并登录 JM 账号；成功后刷新脱敏配置。 */
 async function onLogin() {
   if (store.config === undefined) {
     return
@@ -43,6 +44,7 @@ async function onLogin() {
   showing.value = false
 }
 
+/** 清除已保存的 JM 用户名和密码。 */
 async function clearUsernameAndPasswordInConfig() {
   try {
     // 后端把空密码解释为“保持原密码”，所以必须调用专门的清除接口。

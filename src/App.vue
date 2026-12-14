@@ -47,6 +47,7 @@ const store = useStore()
 const checking = ref(true)
 const authenticated = ref(false)
 
+/** 启动时检查 Web 会话；失败则回到登录页。 */
 async function checkAuth() {
   try {
     const me = await commands.authMe()
@@ -60,6 +61,7 @@ async function checkAuth() {
   }
 }
 
+/** 登录成功回调：记录当前用户并切换到主界面。 */
 function onLoggedIn(user: { id: number; username: string }) {
   store.sessionUser = user
   authenticated.value = true

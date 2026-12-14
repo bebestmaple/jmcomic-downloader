@@ -1,3 +1,5 @@
+//! SQLite 持久化：schema 迁移、配置、用户会话、阅读进度、任务与审计。
+
 use std::{
     io::{Read, Write},
     path::Path,
@@ -25,12 +27,14 @@ const CURRENT_SCHEMA_VERSION: i64 = 2;
 /// 一个几百章的漫画会为每个章节各存一份完整列表，压缩后可以显著减少写入量和库体积。
 const TASK_JSON_GZIP_PREFIX: &str = "gz:";
 
+/// SQLite 访问层，封装配置、用户、会话、阅读进度、任务和审计数据。
 #[derive(Clone)]
 pub struct Database {
     conn: Arc<Mutex<Connection>>,
     path: std::path::PathBuf,
 }
 
+/// 用户表行。
 #[derive(Debug, Clone)]
 pub struct UserRow {
     pub id: i64,
@@ -38,6 +42,7 @@ pub struct UserRow {
     pub password_hash: String,
 }
 
+/// 会话表行，包含会话哈希、用户信息和最后活跃时间。
 #[derive(Debug, Clone)]
 pub struct SessionRow {
     pub user_id: i64,
@@ -46,6 +51,7 @@ pub struct SessionRow {
     pub last_seen_at: i64,
 }
 
+/// 阅读进度表行。
 #[derive(Debug, Clone)]
 pub struct ReadingProgressRow {
     pub comic_id: i64,
@@ -56,6 +62,7 @@ pub struct ReadingProgressRow {
     pub updated_at: i64,
 }
 
+/// 编码任务快照 JSON，兼容旧格式。
 fn encode_task_json(value: &str) -> eyre::Result<String> {
     let mut encoder = GzEncoder::new(Vec::new(), Compression::fast());
     encoder
@@ -68,6 +75,25 @@ fn encode_task_json(value: &str) -> eyre::Result<String> {
     ))
 }
 
+/// 任务状态在库里存不带引号的枚举名；老版本写入的是 JSON 字符串（带引号）。
+fn encode_task_state(state: DownloadTaskState) -> &'static str {
+    match state {
+        DownloadTaskState::Pending => "Pending",
+        DownloadTaskState::Downloading => "Downloading",
+        DownloadTaskState::Paused => "Paused",
+        DownloadTaskState::Completed => "Completed",
+        DownloadTaskState::Failed => "Failed",
+    }
+}
+
+/// 从 JSON 中解析任务状态。
+fn decode_task_state(raw: &str) -> Option<DownloadTaskState> {
+    serde_json::from_str::<DownloadTaskState>(raw)
+        .ok()
+        .or_else(|| serde_json::from_str::<DownloadTaskState>(&format!("\"{raw}\"")).ok())
+}
+
+/// 解码任务快照 JSON，并修正旧字段。
 fn decode_task_json(value: &str) -> eyre::Result<String> {
     let Some(encoded) = value.strip_prefix(TASK_JSON_GZIP_PREFIX) else {
         // 兼容升级前直接存 JSON 文本的任务记录。
@@ -85,6 +111,7 @@ fn decode_task_json(value: &str) -> eyre::Result<String> {
 }
 
 impl Database {
+    /// 打开数据库、执行 schema 迁移，并在升级前备份旧库。
     pub fn open(path: &Path, paths: &AppPaths) -> eyre::Result<Self> {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)
@@ -122,6 +149,7 @@ impl Database {
         Ok(db)
     }
 
+    /// 确保数据库中存在默认配置。
     fn ensure_default_config(&self, paths: &AppPaths) -> eyre::Result<()> {
         let conn = self.lock()?;
         let exists: bool = conn
@@ -138,10 +166,12 @@ impl Database {
         Ok(())
     }
 
+    /// 获取数据库连接的互斥锁。
     fn lock(&self) -> eyre::Result<std::sync::MutexGuard<'_, Connection>> {
         self.conn.lock().map_err(|_| eyre!("数据库连接锁已中毒"))
     }
 
+    /// 执行一次轻量查询，确认数据库连接可用。
     pub fn ping(&self) -> eyre::Result<()> {
         let conn = self.lock()?;
         conn.query_row("SELECT 1", [], |_| Ok(()))
@@ -149,6 +179,7 @@ impl Database {
         Ok(())
     }
 
+    /// 读取持久化的配置 JSON。
     pub fn load_config_json(&self) -> eyre::Result<String> {
         let conn = self.lock()?;
         conn.query_row("SELECT config_json FROM settings WHERE id = 1", [], |row| {
@@ -157,6 +188,7 @@ impl Database {
         .wrap_err("读取配置失败")
     }
 
+    /// 覆盖保存配置 JSON。
     pub fn save_config_json(&self, config_json: &str) -> eyre::Result<()> {
         let conn = self.lock()?;
         conn.execute(
@@ -167,11 +199,13 @@ impl Database {
         Ok(())
     }
 
+    /// 统计用户数量，用于判断是否需要初始化管理员。
     pub fn count_users(&self) -> eyre::Result<i64> {
         let conn = self.lock()?;
         Ok(conn.query_row("SELECT COUNT(*) FROM users", [], |row| row.get(0))?)
     }
 
+    /// 创建用户并返回自增主键。
     pub fn create_user(&self, username: &str, password_hash: &str) -> eyre::Result<i64> {
         let conn = self.lock()?;
         let now = now_unix();
@@ -184,6 +218,7 @@ impl Database {
         Ok(conn.last_insert_rowid())
     }
 
+    /// 按用户名查询用户。
     pub fn find_user(&self, username: &str) -> eyre::Result<Option<UserRow>> {
         let conn = self.lock()?;
         conn.query_row(
@@ -201,6 +236,7 @@ impl Database {
         .wrap_err("查询管理员失败")
     }
 
+    /// 返回第一个用户，用于单用户场景的管理员恢复。
     pub fn first_user(&self) -> eyre::Result<Option<UserRow>> {
         let conn = self.lock()?;
         conn.query_row(
@@ -218,6 +254,7 @@ impl Database {
         .wrap_err("查询管理员失败")
     }
 
+    /// 更新指定用户的密码哈希。
     pub fn update_password(&self, user_id: i64, password_hash: &str) -> eyre::Result<()> {
         let conn = self.lock()?;
         conn.execute(
@@ -228,6 +265,7 @@ impl Database {
         Ok(())
     }
 
+    /// 创建会话记录；数据库中只保存 Token 哈希。
     pub fn create_session(
         &self,
         token_hash: &str,
@@ -245,6 +283,7 @@ impl Database {
         Ok(())
     }
 
+    /// 按 Token 哈希查询未过期会话。
     pub fn find_session(&self, token_hash: &str) -> eyre::Result<Option<SessionRow>> {
         let conn = self.lock()?;
         conn.query_row(
@@ -265,6 +304,7 @@ impl Database {
         .wrap_err("查询会话失败")
     }
 
+    /// 更新会话的最后活跃时间。
     pub fn touch_session(&self, token_hash: &str, last_seen_at: i64) -> eyre::Result<()> {
         let conn = self.lock()?;
         conn.execute(
@@ -274,6 +314,7 @@ impl Database {
         Ok(())
     }
 
+    /// 按 Token 哈希删除会话。
     pub fn delete_session(&self, token_hash: &str) -> eyre::Result<()> {
         let conn = self.lock()?;
         conn.execute(
@@ -283,6 +324,7 @@ impl Database {
         Ok(())
     }
 
+    /// 删除指定用户的全部会话。
     pub fn delete_user_sessions(&self, user_id: i64) -> eyre::Result<()> {
         let conn = self.lock()?;
         conn.execute("DELETE FROM sessions WHERE user_id = ?1", params![user_id])?;
@@ -306,6 +348,7 @@ impl Database {
         Ok(deleted as u64)
     }
 
+    /// 读取指定漫画章节的阅读进度。
     pub fn get_reading_progress(
         &self,
         user_id: i64,
@@ -394,6 +437,7 @@ impl Database {
     }
 
     /// 测试用：列出会话表里保存的 Token 哈希，验证明文不会被落库。
+    /// 测试辅助：返回数据库中的会话 Token 哈希列表。
     #[cfg(test)]
     pub fn list_session_tokens_for_test(&self) -> eyre::Result<Vec<String>> {
         let conn = self.lock()?;
@@ -404,6 +448,7 @@ impl Database {
         Ok(rows)
     }
 
+    /// 清理已过期会话，返回删除数量。
     pub fn prune_sessions(&self) -> eyre::Result<u64> {
         let conn = self.lock()?;
         let deleted = conn.execute(
@@ -413,6 +458,7 @@ impl Database {
         Ok(deleted as u64)
     }
 
+    /// 服务启动时把上次未完成的导出任务标记为中断。
     pub fn mark_export_tasks_interrupted(&self) -> eyre::Result<u64> {
         let conn = self.lock()?;
         let changed = conn.execute(
@@ -424,6 +470,7 @@ impl Database {
         Ok(changed as u64)
     }
 
+    /// 记录一次导出任务的开始状态。
     pub fn record_export_start(
         &self,
         id: &str,
@@ -442,6 +489,7 @@ impl Database {
         Ok(())
     }
 
+    /// 记录导出任务的完成或失败状态。
     pub fn record_export_end(
         &self,
         id: &str,
@@ -486,8 +534,9 @@ impl Database {
         let cutoff = now_unix() - retention_days as i64 * 86_400;
         let conn = self.lock()?;
         let changed = conn.execute(
-            "DELETE FROM download_tasks
-             WHERE state IN ('Completed', 'Failed') AND updated_at < ?1",
+            r#"DELETE FROM download_tasks
+             WHERE state IN ('Completed', 'Failed', '"Completed"', '"Failed"')
+               AND updated_at < ?1"#,
             params![cutoff],
         )?;
         Ok(changed as u64)
@@ -505,6 +554,7 @@ impl Database {
         Ok(changed as u64)
     }
 
+    /// 写入一条审计事件。
     pub fn record_audit(&self, event: &str, actor: &str, detail: &str) -> eyre::Result<()> {
         let conn = self.lock()?;
         conn.execute(
@@ -515,6 +565,7 @@ impl Database {
         Ok(())
     }
 
+    /// 清理超过保留期的审计事件。
     pub fn prune_audit_events(&self, retention_days: u64) -> eyre::Result<u64> {
         if retention_days == 0 {
             return Ok(0);
@@ -530,11 +581,12 @@ impl Database {
 }
 
 impl TaskStore for Database {
+    /// 保存或更新下载任务快照。
     fn upsert_task(&self, record: &TaskRecord) -> eyre::Result<()> {
         let conn = self.lock()?;
         let comic_json = encode_task_json(&serde_json::to_string(&record.comic)?)?;
         let chapter_json = encode_task_json(&serde_json::to_string(&record.chapter_info)?)?;
-        let state = serde_json::to_string(&record.state)?;
+        let state = encode_task_state(record.state);
         conn.execute(
             "INSERT INTO download_tasks
                 (chapter_id, comic_id, comic_name, comic_json, chapter_json, state,
@@ -568,6 +620,7 @@ impl TaskStore for Database {
         Ok(())
     }
 
+    /// 更新下载任务的进度和状态。
     fn update_task_progress(
         &self,
         chapter_id: i64,
@@ -576,7 +629,7 @@ impl TaskStore for Database {
         total_img_count: u32,
     ) -> eyre::Result<()> {
         let conn = self.lock()?;
-        let state = serde_json::to_string(&state)?;
+        let state = encode_task_state(state);
         conn.execute(
             "UPDATE download_tasks
              SET state = ?1, downloaded_img_count = ?2, total_img_count = ?3, updated_at = ?4
@@ -592,6 +645,7 @@ impl TaskStore for Database {
         Ok(())
     }
 
+    /// 删除指定章节的下载任务。
     fn delete_task(&self, chapter_id: i64) -> eyre::Result<()> {
         let conn = self.lock()?;
         conn.execute(
@@ -601,6 +655,7 @@ impl TaskStore for Database {
         Ok(())
     }
 
+    /// 加载全部下载任务快照。
     fn load_tasks(&self) -> eyre::Result<Vec<TaskRecord>> {
         type RawTask = (
             i64,
@@ -668,10 +723,10 @@ impl TaskStore for Database {
                 tracing::warn!(chapter_id, "下载任务快照解压失败，已跳过");
                 continue;
             };
-            let (Ok(comic), Ok(chapter_info), Ok(state)) = (
+            let (Ok(comic), Ok(chapter_info), Some(state)) = (
                 serde_json::from_str::<Comic>(&comic_json),
                 serde_json::from_str::<ChapterInfo>(&chapter_json),
-                serde_json::from_str::<DownloadTaskState>(&state),
+                decode_task_state(&state),
             ) else {
                 tracing::warn!(chapter_id, "下载任务快照解析失败，已跳过");
                 continue;
@@ -694,6 +749,7 @@ impl TaskStore for Database {
     }
 }
 
+/// 把阅读进度数据库行转换为内存结构。
 fn reading_progress_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ReadingProgressRow> {
     Ok(ReadingProgressRow {
         comic_id: row.get(0)?,
@@ -705,6 +761,7 @@ fn reading_progress_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Readin
     })
 }
 
+/// 执行数据库 schema 迁移。
 fn migrate(conn: &Connection) -> eyre::Result<()> {
     conn.execute_batch(
         r#"
@@ -786,6 +843,7 @@ fn migrate(conn: &Connection) -> eyre::Result<()> {
     Ok(())
 }
 
+/// 在 schema 升级前备份数据库文件。
 fn backup_database(path: &Path) -> eyre::Result<()> {
     if !path.exists() {
         return Ok(());
@@ -825,6 +883,7 @@ fn backup_database(path: &Path) -> eyre::Result<()> {
     Ok(())
 }
 
+/// 返回当前 Unix 时间戳（秒）。
 pub fn now_unix() -> i64 {
     Utc::now().timestamp()
 }
@@ -835,6 +894,7 @@ mod tests {
     use crate::db::Database;
     use jmcomic_core::paths::AppPaths;
 
+    /// 测试辅助：task json roundtrip and legacy passthrough。
     #[test]
     fn task_json_roundtrip_and_legacy_passthrough() {
         let json = r#"{"name":"测试漫画","chapters":[1,2,3]}"#;
@@ -845,6 +905,7 @@ mod tests {
         assert_eq!(decode_task_json(json).unwrap(), json);
     }
 
+    /// 测试辅助：opening v1 database migrates reading progress table。
     #[test]
     fn opening_v1_database_migrates_reading_progress_table() {
         let root = std::env::temp_dir().join(format!(
@@ -897,6 +958,7 @@ mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 
+    /// 测试辅助：reading progress roundtrip and continue filter。
     #[test]
     fn reading_progress_roundtrip_and_continue_filter() {
         let root = std::env::temp_dir().join(format!(
@@ -956,5 +1018,323 @@ mod tests {
 
         drop(db);
         std::fs::remove_dir_all(root).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod coverage_tests {
+    use std::path::PathBuf;
+
+    use super::*;
+    use jmcomic_core::{
+        downloader::download_task_state::DownloadTaskState,
+        task::{TaskRecord, TaskStore},
+        types::{ChapterInfo, Comic},
+    };
+    use tempfile::TempDir;
+
+    /// 测试辅助：open db。
+    fn open_db() -> (TempDir, Database) {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = crate::test_support::test_paths(dir.path());
+        paths.create_dirs().unwrap();
+        let db = Database::open(&paths.db_path, &paths).unwrap();
+        (dir, db)
+    }
+
+    /// 测试辅助：sample task。
+    fn sample_task(chapter_id: i64) -> TaskRecord {
+        TaskRecord {
+            chapter_id,
+            comic_id: 7,
+            comic_name: "漫画".to_string(),
+            chapter_info: ChapterInfo {
+                chapter_id,
+                chapter_title: "第1话".to_string(),
+                order: 1,
+                ..Default::default()
+            },
+            comic: Comic {
+                id: 7,
+                name: "漫画".to_string(),
+                ..Default::default()
+            },
+            state: DownloadTaskState::Pending,
+            downloaded_img_count: 0,
+            total_img_count: 10,
+            error: None,
+            created_at: now_unix(),
+            updated_at: now_unix(),
+        }
+    }
+
+    /// 测试用例：打开数据库会写入默认配置且可读写。
+    #[test]
+    fn 打开数据库会写入默认配置且可读写() {
+        let (_dir, db) = open_db();
+        let raw = db.load_config_json().unwrap();
+        assert!(raw.contains("chapterConcurrency"));
+        db.save_config_json(r#"{"chapterConcurrency":3}"#).unwrap();
+        assert_eq!(
+            db.load_config_json().unwrap(),
+            r#"{"chapterConcurrency":3}"#
+        );
+        db.ping().unwrap();
+    }
+
+    /// 测试用例：旧版本数据库升级前会备份。
+    #[test]
+    fn 旧版本数据库升级前会备份() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = crate::test_support::test_paths(dir.path());
+        paths.create_dirs().unwrap();
+        {
+            let conn = Connection::open(&paths.db_path).unwrap();
+            conn.execute_batch("CREATE TABLE legacy(id INTEGER); PRAGMA user_version=0;")
+                .unwrap();
+        }
+        let _db = Database::open(&paths.db_path, &paths).unwrap();
+        let backups: Vec<PathBuf> = std::fs::read_dir(paths.db_path.parent().unwrap())
+            .unwrap()
+            .filter_map(Result::ok)
+            .map(|entry| entry.path())
+            .filter(|path| {
+                path.file_name()
+                    .and_then(|name| name.to_str())
+                    .is_some_and(|name| name.contains(".bak-"))
+            })
+            .collect();
+        assert_eq!(backups.len(), 1);
+    }
+
+    /// 测试用例：用户增删改查。
+    #[test]
+    fn 用户增删改查() {
+        let (_dir, db) = open_db();
+        assert_eq!(db.count_users().unwrap(), 0);
+        assert!(db.first_user().unwrap().is_none());
+
+        let id = db.create_user("admin", "hash-1").unwrap();
+        assert_eq!(db.count_users().unwrap(), 1);
+        assert_eq!(db.first_user().unwrap().unwrap().username, "admin");
+        assert_eq!(
+            db.find_user("admin").unwrap().unwrap().password_hash,
+            "hash-1"
+        );
+        assert!(db.find_user("missing").unwrap().is_none());
+
+        db.update_password(id, "hash-2").unwrap();
+        assert_eq!(
+            db.find_user("admin").unwrap().unwrap().password_hash,
+            "hash-2"
+        );
+
+        assert!(db.create_user("admin", "dup").is_err());
+    }
+
+    /// 测试用例：会话生命周期。
+    #[test]
+    fn 会话生命周期() {
+        let (_dir, db) = open_db();
+        let user_id = db.create_user("admin", "hash").unwrap();
+        let future = now_unix() + 3600;
+        db.create_session("token-1", user_id, future).unwrap();
+        db.create_session("token-2", user_id, future).unwrap();
+
+        let session = db.find_session("token-1").unwrap().unwrap();
+        assert_eq!(session.username, "admin");
+        assert!(db.find_session("missing").unwrap().is_none());
+
+        db.touch_session("token-1", 123).unwrap();
+        assert_eq!(
+            db.find_session("token-1").unwrap().unwrap().last_seen_at,
+            123
+        );
+
+        assert_eq!(
+            db.delete_other_sessions(user_id, Some("token-1")).unwrap(),
+            1
+        );
+        assert!(db.find_session("token-2").unwrap().is_none());
+        assert!(db.find_session("token-1").unwrap().is_some());
+
+        db.delete_session("token-1").unwrap();
+        assert!(db.find_session("token-1").unwrap().is_none());
+
+        db.create_session("token-3", user_id, now_unix() - 10)
+            .unwrap();
+        db.create_session("token-4", user_id, future).unwrap();
+        assert_eq!(db.prune_sessions().unwrap(), 1);
+        db.delete_user_sessions(user_id).unwrap();
+        assert_eq!(db.delete_other_sessions(user_id, None).unwrap(), 0);
+    }
+
+    /// 测试用例：阅读进度覆盖写入与最近列表。
+    #[test]
+    fn 阅读进度覆盖写入与最近列表() {
+        let (_dir, db) = open_db();
+        let user_id = db.create_user("admin", "hash").unwrap();
+
+        assert!(db.get_reading_progress(user_id, 1, 1).unwrap().is_none());
+        db.save_reading_progress(user_id, 1, 1, 1, 10, false)
+            .unwrap();
+        let saved = db
+            .save_reading_progress(user_id, 1, 1, 5, 10, false)
+            .unwrap();
+        assert_eq!(saved.page, 5);
+        assert_eq!(
+            db.get_reading_progress(user_id, 1, 1)
+                .unwrap()
+                .unwrap()
+                .page,
+            5
+        );
+
+        // 同一漫画只保留最近阅读的一话，读完的不进继续阅读列表。
+        db.save_reading_progress(user_id, 1, 2, 1, 10, false)
+            .unwrap();
+        db.save_reading_progress(user_id, 2, 3, 1, 10, true)
+            .unwrap();
+        db.save_reading_progress(user_id, 3, 4, 0, 10, false)
+            .unwrap();
+        let rows = db.recent_reading_progress(user_id, 12).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].chapter_id, 2);
+        assert_eq!(db.recent_reading_progress(user_id, 0).unwrap().len(), 1);
+        assert_eq!(db.recent_reading_progress(999, 12).unwrap().len(), 0);
+    }
+
+    /// 测试用例：导出任务状态流转与清理。
+    #[test]
+    fn 导出任务状态流转与清理() {
+        let (_dir, db) = open_db();
+        db.record_export_start("task-1", 1, "漫画", "pdf").unwrap();
+        db.record_export_start("task-2", 2, "漫画", "cbz").unwrap();
+        db.record_export_end("task-1", "Completed", Some(Path::new("/data/a.pdf")))
+            .unwrap();
+        assert_eq!(db.mark_export_tasks_interrupted().unwrap(), 1);
+        {
+            let conn = db.lock().unwrap();
+            conn.execute("UPDATE export_tasks SET updated_at = 1", [])
+                .unwrap();
+        }
+        assert_eq!(db.prune_export_tasks(30).unwrap(), 2);
+        assert_eq!(db.prune_export_tasks(30).unwrap(), 0);
+    }
+
+    /// 测试用例：审计写入与清理。
+    #[test]
+    fn 审计写入与清理() {
+        let (_dir, db) = open_db();
+        db.record_audit("login", "admin", "登录").unwrap();
+        assert_eq!(db.prune_audit_events(0).unwrap(), 0);
+        assert_eq!(db.prune_audit_events(30).unwrap(), 0);
+        let conn = db.lock().unwrap();
+        let count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM audit_events", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(count, 1);
+    }
+
+    /// 测试用例：数据库备份不允许覆盖已有文件。
+    #[test]
+    fn 数据库备份不允许覆盖已有文件() {
+        let (dir, db) = open_db();
+        let target = dir.path().join("backup.db");
+        db.backup_to(&target).unwrap();
+        assert!(target.exists());
+        assert!(db.backup_to(&target).is_err());
+    }
+
+    /// 测试用例：下载任务快照完整往返。
+    #[test]
+    fn 下载任务快照完整往返() {
+        let (_dir, db) = open_db();
+        db.upsert_task(&sample_task(101)).unwrap();
+        let tasks = db.load_tasks().unwrap();
+        assert_eq!(tasks.len(), 1);
+        assert_eq!(tasks[0].chapter_id, 101);
+        assert_eq!(tasks[0].comic.name, "漫画");
+
+        db.update_task_progress(101, DownloadTaskState::Completed, 10, 10)
+            .unwrap();
+        let tasks = db.load_tasks().unwrap();
+        assert_eq!(tasks[0].downloaded_img_count, 10);
+
+        db.delete_task(101).unwrap();
+        assert!(db.load_tasks().unwrap().is_empty());
+    }
+
+    /// 测试用例：兼容旧版明文任务快照并跳过坏数据。
+    #[test]
+    fn 兼容旧版明文任务快照并跳过坏数据() {
+        let (_dir, db) = open_db();
+        let task = sample_task(102);
+        let comic_json = serde_json::to_string(&task.comic).unwrap();
+        let chapter_json = serde_json::to_string(&task.chapter_info).unwrap();
+        let state = serde_json::to_string(&task.state).unwrap();
+        {
+            let conn = db.lock().unwrap();
+            conn.execute(
+                "INSERT INTO download_tasks
+                    (chapter_id, comic_id, comic_name, comic_json, chapter_json, state,
+                     downloaded_img_count, total_img_count, error, created_at, updated_at)
+                 VALUES (102, 7, '漫画', ?1, ?2, ?3, 0, 10, NULL, 1, 1)",
+                params![comic_json, chapter_json, state],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO download_tasks
+                    (chapter_id, comic_id, comic_name, comic_json, chapter_json, state,
+                     downloaded_img_count, total_img_count, error, created_at, updated_at)
+                 VALUES (103, 7, '漫画', 'gz:@@@', 'gz:@@@', 'bad', 0, 0, NULL, 2, 2)",
+                [],
+            )
+            .unwrap();
+        }
+        let tasks = db.load_tasks().unwrap();
+        assert_eq!(tasks.len(), 1);
+        assert_eq!(tasks[0].chapter_id, 102);
+    }
+
+    /// 测试用例：任务 json 压缩解码可逆。
+    #[test]
+    fn 任务_json_压缩解码可逆() {
+        let text = "{\"name\":\"漫画\"}";
+        let encoded = encode_task_json(text).unwrap();
+        assert!(encoded.starts_with(TASK_JSON_GZIP_PREFIX));
+        assert_eq!(decode_task_json(&encoded).unwrap(), text);
+        assert_eq!(decode_task_json(text).unwrap(), text);
+        assert!(decode_task_json("gz:不是base64").is_err());
+    }
+
+    /// 测试用例：终止任务按保留期清理。
+    #[test]
+    fn 终止任务按保留期清理() {
+        let (_dir, db) = open_db();
+        let mut task = sample_task(104);
+        task.state = DownloadTaskState::Completed;
+        task.updated_at = now_unix() - 10 * 86_400;
+        db.upsert_task(&task).unwrap();
+        let mut running = sample_task(105);
+        running.state = DownloadTaskState::Downloading;
+        db.upsert_task(&running).unwrap();
+
+        assert_eq!(db.prune_terminal_download_tasks(5).unwrap(), 1);
+        // 老库里的带引号状态也要能识别。
+        {
+            let conn = db.lock().unwrap();
+            conn.execute(
+                "INSERT INTO download_tasks
+                    (chapter_id, comic_id, comic_name, comic_json, chapter_json, state,
+                     downloaded_img_count, total_img_count, error, created_at, updated_at)
+                 VALUES (106, 7, '漫画', 'gz:x', 'gz:x', '\"Completed\"', 0, 0, NULL, 1, 1)",
+                [],
+            )
+            .unwrap();
+        }
+        let tasks = db.load_tasks().unwrap();
+        assert_eq!(tasks.len(), 1);
+        assert_eq!(tasks[0].chapter_id, 105);
     }
 }

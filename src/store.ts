@@ -56,6 +56,7 @@ export const useStore = defineStore('store', () => {
   const continueReading = ref<ContinueReadingItem[]>([])
   const readerSession = ref<ReaderSession>()
 
+  /** 打开阅读会话；章节必须已下载或已导出 CBZ，否则返回 `false`。 */
   function openReader(comic: Comic, chapterId: number, page = 1): boolean {
     const chapter = comic.chapterInfos.find((item) => item.chapterId === chapterId)
     const readable = chapter !== undefined && (chapter.chapterDownloadDir != null || chapter.isCbzExported === true)
@@ -71,6 +72,7 @@ export const useStore = defineStore('store', () => {
     return true
   }
 
+  /** 更新当前阅读会话的页码。 */
   function updateReaderPage(page: number) {
     if (readerSession.value === undefined) {
       return
@@ -78,6 +80,7 @@ export const useStore = defineStore('store', () => {
     readerSession.value.page = page
   }
 
+  /** 关闭阅读器并回到进入前的页面。 */
   function closeReader() {
     const returnTab = readerSession.value?.returnTab
     readerSession.value = undefined

@@ -3,6 +3,7 @@ use specta::Type;
 
 use super::{string_to_i64, CategoryRespData, CategorySubRespData, GetComicRespData};
 
+/// 上游重定向响应中的目标地址。
 #[derive(Default, Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct RedirectRespData {
@@ -21,6 +22,7 @@ pub enum SearchResp {
     ComicRespData(Box<GetComicRespData>),
 }
 
+/// 搜索接口响应：漫画列表、总数和可选分组。
 #[derive(Default, Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct SearchRespData {
@@ -31,6 +33,7 @@ pub struct SearchRespData {
     pub content: Vec<ComicInSearchRespData>,
 }
 
+/// 搜索结果中的漫画 JSON 结构。
 #[derive(Default, Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct ComicInSearchRespData {
@@ -58,6 +61,7 @@ mod tests {
 
     use super::*;
 
+    /// 测试辅助：parses full search response。
     #[test]
     fn parses_full_search_response() {
         let value = json!({
@@ -93,6 +97,7 @@ mod tests {
         assert_eq!(comic.update_at, 123);
     }
 
+    /// 测试辅助：defaults optional comic fields。
     #[test]
     fn defaults_optional_comic_fields() {
         let value = json!({
@@ -113,6 +118,7 @@ mod tests {
         assert_eq!(comic.update_at, 0);
     }
 
+    /// 测试辅助：accepts null or invalid total as zero。
     #[test]
     fn accepts_null_or_invalid_total_as_zero() {
         for total in [json!(null), json!("not-a-number"), json!("")] {
@@ -126,6 +132,7 @@ mod tests {
         }
     }
 
+    /// 测试辅助：uses zero when total is missing。
     #[test]
     fn uses_zero_when_total_is_missing() {
         let resp: SearchRespData = serde_json::from_value(json!({
@@ -137,6 +144,7 @@ mod tests {
         assert_eq!(resp.total, 0);
     }
 
+    /// 测试辅助：rejects non scalar total。
     #[test]
     fn rejects_non_scalar_total() {
         let result = serde_json::from_value::<SearchRespData>(json!({
@@ -148,6 +156,7 @@ mod tests {
         assert!(result.is_err());
     }
 
+    /// 测试辅助：serializes with api field names。
     #[test]
     fn serializes_with_api_field_names() {
         let resp = SearchRespData {

@@ -25,6 +25,7 @@ import { logout } from './auth.ts'
 const store = useStore()
 const message = useMessage()
 
+/** 等待指定毫秒，用于 JM 资料恢复重试。 */
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
 // 服务端启动时异步用保存的凭据登录 JM，页面可能比它先加载完成；最多重试几次拿用户信息。
@@ -128,6 +129,7 @@ const userMenuOptions = computed<DropdownOption[]>(() => {
 
 const accountInitial = computed(() => (store.sessionUser?.username ?? '?').slice(0, 1).toUpperCase())
 
+/** 处理右上角账号菜单的退出操作。 */
 function handleUserMenu(key: string | number) {
   switch (key) {
     case 'login':
@@ -145,11 +147,13 @@ function handleUserMenu(key: string | number) {
   }
 }
 
+/** 切换主页面，并关闭移动端导航抽屉。 */
 function selectTab(tab: CurrentTabName) {
   store.currentTabName = tab
   mobileNavShowing.value = false
 }
 
+/** 打开 JM 账号登录弹窗。 */
 function openLoginDialog() {
   loginDialogShowing.value = true
 }

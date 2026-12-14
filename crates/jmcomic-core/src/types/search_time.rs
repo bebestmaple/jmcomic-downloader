@@ -2,6 +2,7 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 
 /// 搜索时间范围，对应移动端 `/search` 的 `t`。
+/// 搜索时间范围：全部、今天、本周、本月。
 #[derive(Default, Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub enum SearchTime {
     #[default]
@@ -12,6 +13,7 @@ pub enum SearchTime {
 }
 
 impl SearchTime {
+    /// 返回上游接口使用的时间参数。
     pub fn as_str(&self) -> &'static str {
         match self {
             SearchTime::All => "a",
@@ -26,6 +28,7 @@ impl SearchTime {
 mod tests {
     use super::*;
 
+    /// 测试辅助：maps time to query value。
     #[test]
     fn maps_time_to_query_value() {
         assert_eq!(SearchTime::All.as_str(), "a");
@@ -34,11 +37,13 @@ mod tests {
         assert_eq!(SearchTime::Month.as_str(), "m");
     }
 
+    /// 测试辅助：all time is default。
     #[test]
     fn all_time_is_default() {
         assert_eq!(SearchTime::default(), SearchTime::All);
     }
 
+    /// 测试辅助：serde uses variant names。
     #[test]
     fn serde_uses_variant_names() {
         assert_eq!(

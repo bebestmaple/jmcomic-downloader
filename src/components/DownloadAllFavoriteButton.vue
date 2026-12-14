@@ -73,6 +73,7 @@ onMounted(async () => {
   })
 })
 
+/** 确认后启动收藏夹一键下载，并展示后台进度。 */
 async function agree() {
   if (store.config === undefined) {
     return
@@ -103,6 +104,7 @@ async function agree() {
   }
 }
 
+/** 关闭确认框并进入短暂冷却，避免误触。 */
 async function reject() {
   popConfirmShowing.value = false
   const result = await commands.downloadAllFavorites()
@@ -117,6 +119,7 @@ async function reject() {
   }
 }
 
+/** 打开下载收藏夹的确认框。 */
 function handleDownloadClick() {
   // 清理可能存在的旧计时器
   if (countdownInterval.value) {

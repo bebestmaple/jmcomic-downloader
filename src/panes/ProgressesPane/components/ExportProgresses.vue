@@ -44,6 +44,7 @@ watchEffect(() => {
   }
 })
 
+/** 导出结束后同步当前漫画和库存中的导出状态。 */
 async function syncPickedAndDownloadedComic(comicId: number) {
   const pickedComic = store.pickedComic?.id === comicId ? store.pickedComic : undefined
   const downloadedComic = store.downloadedComics.find((comic) => comic.id === comicId)
@@ -215,6 +216,7 @@ onUnmounted(() => {
   unListenExportPdfEvent?.()
 })
 
+/** 从选区元素中提取导出任务 UUID。 */
 function extractIds(elements: Element[]): string[] {
   return elements
     .map((element) => element.getAttribute('data-key'))
@@ -222,6 +224,7 @@ function extractIds(elements: Element[]): string[] {
     .filter((uuid) => uuid !== null)
 }
 
+/** 根据拖拽结果增量更新导出任务选择。 */
 function updateSelectedIds({
   store: {
     changed: { added, removed },
@@ -231,6 +234,7 @@ function updateSelectedIds({
   extractIds(removed).forEach((uuid) => selectedIds.value.delete(uuid))
 }
 
+/** 清空导出任务选区。 */
 function unselectAll({ event, selection }: SelectionEvent) {
   if (!event?.ctrlKey && !event?.metaKey) {
     selection.clearSelection()
@@ -238,6 +242,7 @@ function unselectAll({ event, selection }: SelectionEvent) {
   }
 }
 
+/** 创建导出任务的右键菜单状态。 */
 function useDropdown() {
   const dropdownX = ref<number>(0)
   const dropdownY = ref<number>(0)
@@ -279,6 +284,7 @@ function useDropdown() {
     },
   ]
 
+  /** 在鼠标位置打开导出任务菜单。 */
   async function showDropdown(e: MouseEvent) {
     e.preventDefault()
     dropdownShowing.value = false
@@ -320,6 +326,7 @@ const ExportProgress = defineComponent({
       ]
     })
 
+    /** 处理导出任务的右键菜单。 */
     function onContextMenu() {
       if (selectedIds.value.has(props.p.uuid)) {
         return
@@ -328,6 +335,7 @@ const ExportProgress = defineComponent({
       selectedIds.value.add(props.p.uuid)
     }
 
+    /** 下载导出产物。 */
     function downloadExport() {
       if (props.p.chapterExportDir === undefined) {
         return

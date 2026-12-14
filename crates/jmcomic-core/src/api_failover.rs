@@ -1,3 +1,5 @@
+//! JM API 多域名故障转移。
+
 use std::time::Duration;
 
 use eyre::{eyre, OptionExt};
@@ -8,6 +10,7 @@ use serde::Deserialize;
 
 use crate::responses::JmResp;
 
+/// 单次上游请求的响应，包含状态码、原始文本和已解析的 JSON。
 #[derive(Debug)]
 pub struct ApiResponse {
     pub status: StatusCode,
@@ -23,18 +26,21 @@ struct Selection {
     generation: u64,
 }
 
+/// 多 API 域名故障转移器，记住最近成功的首选线路。
 #[derive(Default)]
 pub struct ApiFailover {
     selection: RwLock<Selection>,
 }
 
 impl ApiFailover {
+    /// 清空首选线路并递增 generation，下一次请求重新选择。
     pub fn reset(&self) {
         let mut selection = self.selection.write();
         selection.preferred = None;
         selection.generation = selection.generation.wrapping_add(1);
     }
 
+    /// 按候选域名依次发送请求；成功后记住线路，全部失败时返回聚合错误。
     pub async fn send(
         &self,
         request: RequestBuilder,
@@ -152,12 +158,14 @@ impl ApiFailover {
     }
 }
 
+/// 判断该 HTTP 状态是否属于不应触发域名切换的保护性状态。
 fn is_protected_status(status: StatusCode) -> bool {
     status == StatusCode::UNAUTHORIZED
         || status == StatusCode::FORBIDDEN
         || status == StatusCode::TOO_MANY_REQUESTS
 }
 
+/// 从响应体中提取上游业务错误码。
 fn api_code(body: &str) -> Option<i64> {
     #[derive(Deserialize)]
     struct ApiProbe {
@@ -192,10 +200,12 @@ mod tests {
     }
 
     impl Server {
+        /// 测试辅助：start。
         fn start(status: u16, body: &'static str) -> Self {
             Self::with_delay(status, body, Duration::ZERO)
         }
 
+        /// 测试辅助：with delay。
         fn with_delay(status: u16, body: &'static str, delay: Duration) -> Self {
             let listener = TcpListener::bind("127.0.0.1:0").unwrap();
             let url = format!("http://{}", listener.local_addr().unwrap());
@@ -253,17 +263,20 @@ mod tests {
             }
         }
 
+        /// 测试辅助：count。
         fn count(&self) -> usize {
             self.requests.lock().unwrap().len()
         }
     }
 
     impl Drop for Server {
+        /// 测试辅助：drop。
         fn drop(&mut self) {
             self.worker.abort();
         }
     }
 
+    /// 测试辅助：client。
     fn client() -> reqwest_middleware::ClientWithMiddleware {
         reqwest_middleware::ClientBuilder::new(
             reqwest::Client::builder().no_proxy().build().unwrap(),
@@ -271,6 +284,7 @@ mod tests {
         .build()
     }
 
+    /// 测试辅助：response body timeout tries the next domain。
     #[tokio::test]
     async fn response_body_timeout_tries_the_next_domain() {
         let slow = Server::with_delay(200, OK, Duration::from_secs(1));
@@ -290,6 +304,7 @@ mod tests {
         assert_eq!(good.count(), 1);
     }
 
+    /// 测试辅助：protected status does not fail over when its body times out。
     #[tokio::test]
     async fn protected_status_does_not_fail_over_when_its_body_times_out() {
         for status in [401, 403, 429] {
@@ -309,6 +324,7 @@ mod tests {
         }
     }
 
+    /// 测试辅助：late success does not restore preference after reset。
     #[tokio::test]
     async fn late_success_does_not_restore_preference_after_reset() {
         let bad = Server::start(200, HTML);
@@ -336,6 +352,7 @@ mod tests {
         assert_eq!(bad.count(), 2);
     }
 
+    /// 测试辅助：business error without data is not retried on other domains。
     #[tokio::test]
     async fn business_error_without_data_is_not_retried_on_other_domains() {
         let error = r#"{"code":401,"errorMsg":"Invalid credentials"}"#;
@@ -353,6 +370,7 @@ mod tests {
         assert_eq!(other.count(), 0);
     }
 
+    /// 测试辅助：forbidden response is returned without rotating hosts。
     #[tokio::test]
     async fn forbidden_response_is_returned_without_rotating_hosts() {
         let rejected = Server::start(403, "Forbidden");
@@ -369,6 +387,7 @@ mod tests {
         assert_eq!(other.count(), 0);
     }
 
+    /// 测试辅助：chapter template keeps its expected html response。
     #[tokio::test]
     async fn chapter_template_keeps_its_expected_html_response() {
         let template = "<html><script>var scramble_id = 220980;</script></html>";
@@ -386,6 +405,7 @@ mod tests {
         assert_eq!(other.count(), 0);
     }
 
+    /// 测试辅助：html response fails over and next request reuses the working domain。
     #[tokio::test]
     async fn html_response_fails_over_and_next_request_reuses_the_working_domain() {
         let bad = Server::start(200, HTML);
@@ -404,6 +424,7 @@ mod tests {
         assert_eq!(good.count(), 2);
     }
 
+    /// 测试辅助：connection failure tries the next domain。
     #[tokio::test]
     async fn connection_failure_tries_the_next_domain() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -422,6 +443,7 @@ mod tests {
         assert_eq!(good.count(), 1);
     }
 
+    /// 测试辅助：invalid credentials are returned without trying other domains。
     #[tokio::test]
     async fn invalid_credentials_are_returned_without_trying_other_domains() {
         let rejected = Server::start(401, UNAUTHORIZED);
@@ -439,6 +461,7 @@ mod tests {
         assert_eq!(other.count(), 0);
     }
 
+    /// 测试辅助：business error does not make a domain preferred。
     #[tokio::test]
     async fn business_error_does_not_make_a_domain_preferred() {
         let bad = Server::start(200, HTML);
@@ -455,6 +478,7 @@ mod tests {
         assert_eq!(bad.count(), 2);
     }
 
+    /// 测试辅助：state changing request is not replayed after server failure。
     #[tokio::test]
     async fn state_changing_request_is_not_replayed_after_server_failure() {
         let bad = Server::start(503, HTML);
@@ -474,6 +498,7 @@ mod tests {
         assert_eq!(other.count(), 0);
     }
 
+    /// 测试辅助：rate limit is not bypassed by switching domains。
     #[tokio::test]
     async fn rate_limit_is_not_bypassed_by_switching_domains() {
         let limited = Server::start(429, "Too many requests");
@@ -490,6 +515,7 @@ mod tests {
         assert_eq!(other.count(), 0);
     }
 
+    /// 测试辅助：server error and unrelated json both trigger failover。
     #[tokio::test]
     async fn server_error_and_unrelated_json_both_trigger_failover() {
         let unavailable = Server::start(503, OK);
@@ -514,6 +540,7 @@ mod tests {
         assert_eq!(good.count(), 1);
     }
 
+    /// 测试辅助：custom domain does not reuse a cached builtin fallback。
     #[tokio::test]
     async fn custom_domain_does_not_reuse_a_cached_builtin_fallback() {
         let selected = Server::start(200, HTML);
@@ -532,6 +559,7 @@ mod tests {
         assert_eq!(good.count(), 1);
     }
 
+    /// 测试辅助：resetting after proxy change retries the selected domain。
     #[tokio::test]
     async fn resetting_after_proxy_change_retries_the_selected_domain() {
         let bad = Server::start(200, HTML);
@@ -550,6 +578,7 @@ mod tests {
         assert_eq!(bad.count(), 2);
     }
 
+    /// 测试辅助：exhausted domains are each attempted once and reported。
     #[tokio::test]
     async fn exhausted_domains_are_each_attempted_once_and_reported() {
         let first = Server::start(200, HTML);
@@ -570,6 +599,7 @@ mod tests {
         assert_eq!(second.count(), 1);
     }
 
+    /// 测试辅助：failover preserves path query headers and login form。
     #[tokio::test]
     async fn failover_preserves_path_query_headers_and_login_form() {
         let bad = Server::start(200, HTML);

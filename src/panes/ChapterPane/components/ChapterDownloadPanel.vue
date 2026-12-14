@@ -31,6 +31,7 @@ const checkedCount = computed(() => checkedIds.value.size)
 const selectedIds = ref<Set<number>>(new Set())
 const selectionAreaRef = useTemplateRef('selectionAreaRef')
 
+/** 清空复选框和拖拽选区。 */
 function clearCheckedAndSelected() {
   checkedIds.value.clear()
   selectedIds.value.clear()
@@ -66,6 +67,7 @@ watchEffect(() => {
   }
 })
 
+/** 从选区元素中提取章节 ID。 */
 function extractIds(elements: Element[]): number[] {
   return elements
     .map((element) => element.getAttribute('data-key'))
@@ -74,6 +76,7 @@ function extractIds(elements: Element[]): number[] {
     .filter((id) => chapterInfos.value.find((chapter) => chapter.chapterId === id) !== undefined)
 }
 
+/** 清空拖拽选区。 */
 function unselectAll({ event, selection }: SelectionEvent) {
   if (!event?.ctrlKey && !event?.metaKey) {
     selection.clearSelection()
@@ -81,6 +84,7 @@ function unselectAll({ event, selection }: SelectionEvent) {
   }
 }
 
+/** 根据拖拽结果增量更新章节选择。 */
 function updateSelectedIds({
   store: {
     changed: { added, removed },
@@ -138,6 +142,7 @@ const dropdownOptions: DropdownOption[] = [
   },
 ]
 
+/** 打开章节批量操作菜单。 */
 async function showDropdown(e: MouseEvent) {
   e.preventDefault()
   dropdownShowing.value = false
@@ -147,6 +152,7 @@ async function showDropdown(e: MouseEvent) {
   dropdownY.value = e.clientY
 }
 
+/** 批量下载当前选中的章节。 */
 async function downloadCheckedChapters() {
   if (store.pickedComic === undefined) {
     return
@@ -168,27 +174,33 @@ async function downloadCheckedChapters() {
   message.success(`已创建 ${chapterIdsToDownload.length} 个下载任务`)
 }
 
+/** 返回章节当前的下载状态。 */
 function getChapterState(chapter: ChapterInfo): State {
   return store.progresses.get(chapter.chapterId)?.state ?? 'Idle'
 }
 
+/** 判断章节是否正在下载。 */
 function isDownloadingChapter(chapter: ChapterInfo) {
   const state = getChapterState(chapter)
   return state === 'Pending' || state === 'Downloading' || state === 'Paused'
 }
 
+/** 判断章节是否已下载。 */
 function isDownloadedChapter(chapter: ChapterInfo) {
   return chapter.isDownloaded === true
 }
 
+/** 判断章节是否可以打开阅读器。 */
 function isReadableChapter(chapter: ChapterInfo) {
   return chapter.chapterDownloadDir != null || chapter.isCbzExported === true
 }
 
+/** 判断章节是否允许选择下载。 */
 function isChapterSelectable(chapter: ChapterInfo) {
   return !isDownloadingChapter(chapter) && !isDownloadedChapter(chapter)
 }
 
+/** 打开章节阅读器。 */
 function openReader(chapter: ChapterInfo) {
   if (store.pickedComic === undefined) {
     return

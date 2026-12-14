@@ -23,6 +23,7 @@ use crate::{
     state::ServerState,
 };
 
+/// 构建完整路由：公开接口、鉴权接口、静态 SPA 和统一中间件。
 pub fn build_router(state: ServerState) -> Router {
     let public = Router::new()
         .route("/api/v1/auth/login", post(auth::login_handler))
@@ -178,6 +179,7 @@ fn apply_security_headers<B>(response: &mut axum::response::Response<B>, is_api:
     }
 }
 
+/// 为所有响应追加安全响应头。
 async fn security_headers(request: axum::extract::Request, next: middleware::Next) -> Response {
     let is_api = request.uri().path().starts_with("/api/");
     let mut response = next.run(request).await;
@@ -185,6 +187,7 @@ async fn security_headers(request: axum::extract::Request, next: middleware::Nex
     response
 }
 
+/// API 路径返回 JSON 404，其余路径回退到前端入口。
 async fn spa_or_api_not_found(
     State(state): State<ServerState>,
     request: axum::extract::Request,
@@ -235,14 +238,17 @@ async fn spa_or_api_not_found(
     }
 }
 
+/// 服务端默认监听端口。
 pub const DEFAULT_PORT: u16 = 9063;
 
+/// 根据 `SERVER_ADDR` / `PORT` 环境变量解析监听地址。
 pub fn resolve_listen_addr() -> eyre::Result<String> {
     let server_addr = std::env::var("SERVER_ADDR").ok();
     let port = std::env::var("PORT").ok();
     listen_addr(server_addr.as_deref(), port.as_deref())
 }
 
+/// 校验并组合监听地址；未指定时回退到默认端口。
 pub fn listen_addr(server_addr: Option<&str>, port: Option<&str>) -> eyre::Result<String> {
     if let Some(addr) = server_addr.map(str::trim).filter(|value| !value.is_empty()) {
         return Ok(addr.to_string());
@@ -260,6 +266,7 @@ pub fn listen_addr(server_addr: Option<&str>, port: Option<&str>) -> eyre::Resul
     Ok(format!("0.0.0.0:{port}"))
 }
 
+/// 健康检查接口。
 async fn health(State(state): State<ServerState>) -> Response {
     use axum::response::IntoResponse;
 
@@ -280,6 +287,7 @@ mod tests {
 
     use super::{apply_security_headers, listen_addr, DEFAULT_PORT};
 
+    /// 测试辅助：default port is uncommon。
     #[test]
     fn default_port_is_uncommon() {
         assert_eq!(
@@ -288,11 +296,13 @@ mod tests {
         );
     }
 
+    /// 测试辅助：port env overrides default。
     #[test]
     fn port_env_overrides_default() {
         assert_eq!(listen_addr(None, Some("8080")).unwrap(), "0.0.0.0:8080");
     }
 
+    /// 测试辅助：server addr wins over port。
     #[test]
     fn server_addr_wins_over_port() {
         assert_eq!(
@@ -301,6 +311,7 @@ mod tests {
         );
     }
 
+    /// 测试辅助：empty values fall back to default。
     #[test]
     fn empty_values_fall_back_to_default() {
         assert_eq!(
@@ -309,12 +320,14 @@ mod tests {
         );
     }
 
+    /// 测试辅助：invalid port returns error。
     #[test]
     fn invalid_port_returns_error() {
         assert!(listen_addr(None, Some("abc")).is_err());
         assert!(listen_addr(None, Some("0")).is_err());
     }
 
+    /// 测试辅助：api cache control keeps endpoint header and defaults to no store。
     #[test]
     fn api_cache_control_keeps_endpoint_header_and_defaults_to_no_store() {
         let mut response = Response::new(Body::empty());

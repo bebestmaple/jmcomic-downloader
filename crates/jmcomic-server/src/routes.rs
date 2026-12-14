@@ -154,6 +154,7 @@ pub struct TaskSnapshot {
     pub total_img_count: u32,
 }
 
+/// 构造健康检查响应，返回服务状态、版本和运行时长。
 pub fn health_response(state: &ServerState) -> HealthResponse {
     HealthResponse {
         status: "ok",
@@ -171,6 +172,7 @@ pub struct LogFileInfo {
     pub modified_at: i64,
 }
 
+/// 清除已保存的 JM 登录凭据，并重置上游客户端会话。
 #[instrument(level = "error", skip_all)]
 pub async fn clear_jm_credentials(
     State(state): State<ServerState>,
@@ -193,12 +195,14 @@ pub async fn clear_jm_credentials(
     )))
 }
 
+/// 读取当前运行配置，敏感字段由配置服务脱敏后返回。
 #[instrument(level = "error", skip_all)]
 pub async fn get_config(State(state): State<ServerState>) -> Json<Config> {
     let config = state.app.config_ref().read().clone();
     Json(crate::config_service::ConfigService::sanitize(&config))
 }
 
+/// 校验并保存配置，同时热更新日志、并发等运行时组件。
 #[instrument(level = "error", skip_all)]
 pub async fn save_config(
     State(state): State<ServerState>,
@@ -254,6 +258,7 @@ pub async fn save_config(
     )))
 }
 
+/// 使用 JM 用户名和密码登录上游，可选择记住凭据。
 #[instrument(level = "error", skip_all)]
 pub async fn jm_login(
     State(state): State<ServerState>,
@@ -278,6 +283,7 @@ pub async fn jm_login(
     Ok(Json(serde_json::to_value(profile)?))
 }
 
+/// 按关键词、搜索范围、排序方式和时间范围检索漫画。
 #[instrument(
     level = "error",
     skip_all,
@@ -288,6 +294,7 @@ pub async fn jm_login(
         time = ?params.time
     )
 )]
+/// 搜索漫画接口。
 pub async fn search(
     State(state): State<ServerState>,
     Query(params): Query<SearchParams>,
@@ -306,6 +313,7 @@ pub async fn search(
     Ok(Json(result))
 }
 
+/// 获取首页编辑精选推荐。
 #[instrument(level = "error", skip_all)]
 pub async fn get_recommend(State(state): State<ServerState>) -> ApiResult<Json<SearchResult>> {
     let resp_data = state
@@ -319,11 +327,13 @@ pub async fn get_recommend(State(state): State<ServerState>) -> ApiResult<Json<S
     Ok(Json(result))
 }
 
+/// 获取日榜、周榜或月榜，并支持按分类筛选。
 #[instrument(
     level = "error",
     skip_all,
     fields(period = ?params.period, page = params.page, category = ?params.category)
 )]
+/// 排行榜接口。
 pub async fn get_ranking(
     State(state): State<ServerState>,
     Query(params): Query<RankingParams>,
@@ -340,6 +350,7 @@ pub async fn get_ranking(
     Ok(Json(result))
 }
 
+/// 获取漫画详情、章节列表和本地下载状态。
 #[instrument(level = "error", skip_all, fields(aid = aid))]
 pub async fn get_comic(
     State(state): State<ServerState>,
@@ -351,6 +362,7 @@ pub async fn get_comic(
     Ok(Json(comic))
 }
 
+/// 分页读取收藏夹，并标记本地已下载的漫画。
 #[instrument(level = "error", skip_all, fields(folder_id = folder_id, page = params.page))]
 pub async fn get_favorite_folder(
     State(state): State<ServerState>,
@@ -369,6 +381,7 @@ pub async fn get_favorite_folder(
     Ok(Json(result))
 }
 
+/// 获取每周必看的档期和分类元信息。
 #[instrument(level = "error", skip_all)]
 pub async fn get_weekly_info(
     State(state): State<ServerState>,
@@ -382,6 +395,7 @@ pub async fn get_weekly_info(
     Ok(Json(serde_json::to_value(info)?))
 }
 
+/// 按档期和分类获取每周必看漫画列表。
 #[instrument(level = "error", skip_all)]
 pub async fn get_weekly(
     State(state): State<ServerState>,
@@ -398,6 +412,7 @@ pub async fn get_weekly(
     Ok(Json(result))
 }
 
+/// 获取当前 JM 用户资料。
 #[instrument(level = "error", skip_all)]
 pub async fn get_user_profile(
     State(state): State<ServerState>,
@@ -411,6 +426,7 @@ pub async fn get_user_profile(
     Ok(Json(serde_json::to_value(profile)?))
 }
 
+/// 为单个章节创建下载任务。
 #[instrument(level = "error", skip_all, fields(chapter_id = payload.chapter_id))]
 pub async fn create_download_task(
     State(state): State<ServerState>,
@@ -424,6 +440,7 @@ pub async fn create_download_task(
     Ok(StatusCode::NO_CONTENT)
 }
 
+/// 批量创建章节下载任务。
 #[instrument(level = "error", skip_all)]
 pub async fn create_download_tasks(
     State(state): State<ServerState>,
@@ -437,6 +454,7 @@ pub async fn create_download_tasks(
     Ok(StatusCode::NO_CONTENT)
 }
 
+/// 暂停指定章节的下载任务。
 pub async fn pause_download_task(
     State(state): State<ServerState>,
     AxumPath(chapter_id): AxumPath<i64>,
@@ -449,6 +467,7 @@ pub async fn pause_download_task(
     Ok(StatusCode::NO_CONTENT)
 }
 
+/// 继续指定章节的下载任务。
 pub async fn resume_download_task(
     State(state): State<ServerState>,
     AxumPath(chapter_id): AxumPath<i64>,
@@ -461,6 +480,7 @@ pub async fn resume_download_task(
     Ok(StatusCode::NO_CONTENT)
 }
 
+/// 删除指定章节的下载任务及其持久化快照。
 pub async fn delete_download_task(
     State(state): State<ServerState>,
     AxumPath(chapter_id): AxumPath<i64>,
@@ -473,6 +493,7 @@ pub async fn delete_download_task(
     Ok(StatusCode::NO_CONTENT)
 }
 
+/// 列出当前内存中的下载任务快照。
 pub async fn list_download_tasks(
     State(state): State<ServerState>,
 ) -> ApiResult<Json<Vec<TaskSnapshot>>> {
@@ -495,6 +516,7 @@ pub async fn list_download_tasks(
     Ok(Json(snapshots))
 }
 
+/// 下载整本漫画，可指定需要下载的章节集合。
 #[instrument(level = "error", skip_all, fields(aid = aid))]
 pub async fn download_comic(
     State(state): State<ServerState>,
@@ -524,6 +546,7 @@ pub async fn download_comic(
     Ok(StatusCode::NO_CONTENT)
 }
 
+/// 后台单飞任务：为收藏夹中的全部漫画创建下载任务。
 #[instrument(level = "error", skip_all)]
 pub async fn download_all_favorites(State(state): State<ServerState>) -> ApiResult<StatusCode> {
     let Some(guard) = state
@@ -655,6 +678,7 @@ pub async fn download_all_favorites(State(state): State<ServerState>) -> ApiResu
     Ok(StatusCode::NO_CONTENT)
 }
 
+/// 后台单飞任务：刷新本地库存漫画的章节与下载状态。
 #[instrument(level = "error", skip_all)]
 pub async fn update_downloaded_comics(State(state): State<ServerState>) -> ApiResult<StatusCode> {
     let Some(guard) = state
@@ -749,6 +773,7 @@ pub async fn update_downloaded_comics(State(state): State<ServerState>) -> ApiRe
     Ok(StatusCode::NO_CONTENT)
 }
 
+/// 列出本地已下载漫画及其章节状态。
 #[instrument(level = "error", skip_all)]
 pub async fn downloaded_comics(State(state): State<ServerState>) -> Json<Vec<Comic>> {
     let app = state.app.clone();
@@ -761,6 +786,7 @@ pub async fn downloaded_comics(State(state): State<ServerState>) -> Json<Vec<Com
     Json(comics)
 }
 
+/// 扫描下载目录并构造本地库存漫画列表。
 fn get_downloaded_comics_inner(app: &jmcomic_core::AppHandle) -> Vec<Comic> {
     use jmcomic_core::extensions::{AppHandleExt, EyreReportToMessage};
 
@@ -806,6 +832,7 @@ fn get_downloaded_comics_inner(app: &jmcomic_core::AppHandle) -> Vec<Comic> {
         .collect()
 }
 
+/// 把收藏夹同步到服务端缓存并返回最新结果。
 pub async fn sync_favorite_folder(State(state): State<ServerState>) -> ApiResult<StatusCode> {
     let jm_client = state.app.jm_client_ref();
     let (first, second) = tokio::try_join!(
@@ -822,6 +849,7 @@ pub async fn sync_favorite_folder(State(state): State<ServerState>) -> ApiResult
     Ok(StatusCode::NO_CONTENT)
 }
 
+/// 把整本漫画导出为 CBZ。
 pub async fn export_cbz(
     State(state): State<ServerState>,
     Extension(user): Extension<CurrentUser>,
@@ -830,6 +858,7 @@ pub async fn export_cbz(
     run_export(state, user, payload.comic, None, "cbz").await
 }
 
+/// 把整本漫画导出为 PDF。
 pub async fn export_pdf(
     State(state): State<ServerState>,
     Extension(user): Extension<CurrentUser>,
@@ -838,6 +867,7 @@ pub async fn export_pdf(
     run_export(state, user, payload.comic, None, "pdf").await
 }
 
+/// 把指定章节导出为 CBZ。
 pub async fn export_cbz_chapters(
     State(state): State<ServerState>,
     Extension(user): Extension<CurrentUser>,
@@ -846,6 +876,7 @@ pub async fn export_cbz_chapters(
     run_export(state, user, payload.comic, Some(payload.chapter_ids), "cbz").await
 }
 
+/// 把指定章节导出为 PDF。
 pub async fn export_pdf_chapters(
     State(state): State<ServerState>,
     Extension(user): Extension<CurrentUser>,
@@ -861,6 +892,7 @@ pub struct ExportDownloadParams {
 }
 
 /// 下载导出产物：文件直接流式返回，目录实时打包为 ZIP 流式返回。
+/// 下载导出产物；目录会先压缩为临时 ZIP。
 #[instrument(skip(state), fields(path = %params.path))]
 #[allow(clippy::unused_async)]
 pub async fn download_export(
@@ -930,6 +962,7 @@ pub async fn download_export(
     stream_path(&zip_path, &filename, "application/zip").await
 }
 
+/// 以流式响应返回文件，支持 Range 请求。
 async fn stream_file(path: &Path) -> ApiResult<Response> {
     let filename = path.file_name().map_or_else(
         || "export".to_string(),
@@ -941,6 +974,7 @@ async fn stream_file(path: &Path) -> ApiResult<Response> {
     stream_path(path, &filename, &mime).await
 }
 
+/// 以指定下载文件名和内容类型流式返回路径内容。
 async fn stream_path(path: &Path, filename: &str, content_type: &str) -> ApiResult<Response> {
     let file = tokio::fs::File::open(path)
         .await
@@ -969,6 +1003,7 @@ async fn stream_path(path: &Path, filename: &str, content_type: &str) -> ApiResu
     Ok(response)
 }
 
+/// 把目录压缩为临时 ZIP 文件，供导出下载使用。
 fn zip_directory(source: &Path, output: &Path) -> eyre::Result<()> {
     use std::io::Write;
 
@@ -1009,6 +1044,7 @@ fn zip_directory(source: &Path, output: &Path) -> eyre::Result<()> {
     Ok(())
 }
 
+/// 执行导出任务并向 SSE 发送进度和结果事件。
 async fn run_export(
     state: ServerState,
     user: CurrentUser,
@@ -1104,6 +1140,7 @@ pub async fn download_database_backup(
     stream_path(&backup_path, &filename, "application/x-sqlite3").await
 }
 
+/// 统计日志目录占用的字节数。
 pub async fn get_logs_dir_size(State(state): State<ServerState>) -> ApiResult<Json<u64>> {
     let dir = state.paths.logs_dir.clone();
     // 目录扫描是阻塞 IO，放到阻塞线程池，避免日志很多时卡住异步运行时。
@@ -1124,6 +1161,7 @@ pub async fn get_logs_dir_size(State(state): State<ServerState>) -> ApiResult<Js
     Ok(Json(size))
 }
 
+/// 列出日志文件及其大小、修改时间等元信息。
 pub async fn list_log_files(State(state): State<ServerState>) -> ApiResult<Json<Vec<LogFileInfo>>> {
     let dir = state.paths.logs_dir.clone();
     let files = tokio::task::spawn_blocking(move || {
@@ -1175,6 +1213,7 @@ fn resolve_log_path(state: &ServerState, requested: &str) -> ApiResult<PathBuf> 
     Ok(canonical)
 }
 
+/// 读取日志文件内容，支持按行分页。
 pub async fn read_log_file(
     State(state): State<ServerState>,
     Query(params): Query<LogParams>,
@@ -1234,6 +1273,7 @@ pub async fn download_log_file(
     stream_path(&canonical, &filename, "text/plain; charset=utf-8").await
 }
 
+/// 把前端缓存的漫画与本地下载状态同步。
 pub async fn get_synced_comic(
     State(state): State<ServerState>,
     Json(payload): Json<ComicRequest>,
@@ -1248,6 +1288,7 @@ pub async fn get_synced_comic(
     Ok(Json(comic))
 }
 
+/// 在收藏夹结果中同步指定漫画的本地状态。
 pub async fn get_synced_comic_in_favorite(
     State(state): State<ServerState>,
     Json(payload): Json<ComicInFavoriteRequest>,
@@ -1259,6 +1300,7 @@ pub async fn get_synced_comic_in_favorite(
     Ok(Json(comic))
 }
 
+/// 在搜索结果中同步指定漫画的本地状态。
 pub async fn get_synced_comic_in_search(
     State(state): State<ServerState>,
     Json(payload): Json<ComicInSearchRequest>,
@@ -1270,6 +1312,7 @@ pub async fn get_synced_comic_in_search(
     Ok(Json(comic))
 }
 
+/// 在每周必看结果中同步指定漫画的本地状态。
 pub async fn get_synced_comic_in_weekly(
     State(state): State<ServerState>,
     Json(payload): Json<ComicInWeeklyRequest>,
@@ -1312,12 +1355,15 @@ pub async fn events(State(state): State<ServerState>) -> Response {
     response
 }
 
+/// 返回分页参数的默认页码。
 fn default_page() -> i64 {
     1
 }
 
+/// 编译期断言事件类型满足 SSE 序列化所需的 trait。
 #[allow(dead_code)]
 fn _assert_event_traits() {
+    /// 测试辅助：断言事件可以编译期构造。
     fn assert_emit<T: jmcomic_core::events::Event>() {}
     assert_emit::<DownloadEvent>();
     assert_emit::<DownloadAllFavoritesEvent>();
@@ -1333,6 +1379,7 @@ mod tests {
 
     use super::*;
 
+    /// 测试辅助：parse search。
     fn parse_search(uri: &str) -> Result<SearchParams, String> {
         let uri: Uri = uri.parse().map_err(|err| format!("URI 无效: {err}"))?;
         Query::<SearchParams>::try_from_uri(&uri)
@@ -1340,6 +1387,7 @@ mod tests {
             .map_err(|err| err.to_string())
     }
 
+    /// 测试辅助：parse ranking。
     fn parse_ranking(uri: &str) -> Result<RankingParams, String> {
         let uri: Uri = uri.parse().map_err(|err| format!("URI 无效: {err}"))?;
         Query::<RankingParams>::try_from_uri(&uri)
@@ -1347,6 +1395,7 @@ mod tests {
             .map_err(|err| err.to_string())
     }
 
+    /// 测试辅助：search params default to first page and no filters。
     #[test]
     fn search_params_default_to_first_page_and_no_filters() {
         let params = parse_search("/api/v1/jm/search?keyword=abc").unwrap();
@@ -1358,6 +1407,7 @@ mod tests {
         assert!(params.time.is_none());
     }
 
+    /// 测试辅助：search params parse scope time sort and page。
     #[test]
     fn search_params_parse_scope_time_sort_and_page() {
         let params =
@@ -1370,6 +1420,7 @@ mod tests {
         assert_eq!(params.time, Some(SearchTime::Month));
     }
 
+    /// 测试辅助：search params decode chinese keyword。
     #[test]
     fn search_params_decode_chinese_keyword() {
         let params = parse_search("/api/v1/jm/search?keyword=%E8%8A%B1").unwrap();
@@ -1377,6 +1428,7 @@ mod tests {
         assert_eq!(params.keyword, "花");
     }
 
+    /// 测试辅助：search params reject unknown scope or time。
     #[test]
     fn search_params_reject_unknown_scope_or_time() {
         assert!(parse_search("/api/v1/jm/search?keyword=abc&scope=Unknown").is_err());
@@ -1384,6 +1436,7 @@ mod tests {
         assert!(parse_search("/api/v1/jm/search?keyword=abc&sort=Hot").is_err());
     }
 
+    /// 测试辅助：ranking params parse period page and category。
     #[test]
     fn ranking_params_parse_period_page_and_category() {
         let params =
@@ -1394,6 +1447,7 @@ mod tests {
         assert_eq!(params.category, Some(RankingCategory::DoujinCosplay));
     }
 
+    /// 测试辅助：ranking params default to first page and all category。
     #[test]
     fn ranking_params_default_to_first_page_and_all_category() {
         let params = parse_ranking("/api/v1/jm/rankings?period=Day").unwrap();
@@ -1403,6 +1457,7 @@ mod tests {
         assert_eq!(params.category.unwrap_or_default(), RankingCategory::All);
     }
 
+    /// 测试辅助：ranking params require period and reject unknown category。
     #[test]
     fn ranking_params_require_period_and_reject_unknown_category() {
         assert!(parse_ranking("/api/v1/jm/rankings?page=1").is_err());

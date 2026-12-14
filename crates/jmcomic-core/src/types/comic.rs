@@ -17,6 +17,7 @@ use crate::{
 
 use super::{ChapterInfo, DirFmtParams};
 
+/// 漫画领域模型：标题、作者、标签、章节列表和本地下载目录。
 #[derive(Default, Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 #[allow(clippy::struct_field_names)]
@@ -51,11 +52,13 @@ pub struct Comic {
 }
 
 impl Comic {
+    /// 把上游漫画详情转换为领域模型，并保留章节顺序。
     #[instrument(
         level = "error",
         skip_all,
         fields(comic_id = comic.id, comic_title = comic.name)
     )]
+    /// 把上游漫画详情转换为领域模型并补齐本地状态。
     pub fn from_comic_resp_data(app: &AppHandle, comic: GetComicRespData) -> eyre::Result<Comic> {
         let mut chapter_infos: Vec<ChapterInfo> = comic
             .series
@@ -132,6 +135,7 @@ impl Comic {
         Ok(comic)
     }
 
+    /// 用本地目录映射刷新漫画与章节的下载状态。
     #[instrument(level = "error", skip_all, fields(comic_id = self.id, comic_title = self.name))]
     pub fn update_fields(
         &mut self,
@@ -149,6 +153,7 @@ impl Comic {
         Ok(())
     }
 
+    /// 从漫画元数据 JSON 恢复对象，并按 TTL 决定是否刷新章节扫描。
     #[instrument(level = "error", skip_all, fields(metadata_path = %metadata_path.display()))]
     pub fn from_metadata(metadata_path: &Path, cache_ttl_sec: u64) -> eyre::Result<Comic> {
         let comic_json = std::fs::read_to_string(metadata_path)?;
@@ -174,6 +179,7 @@ impl Comic {
         Ok(comic)
     }
 
+    /// 返回漫画下载目录名；要求漫画目录已初始化。
     #[instrument(level = "error", skip_all, fields(comic_id = self.id, comic_title = self.name))]
     pub fn get_comic_download_dir_name(&self) -> eyre::Result<String> {
         let comic_download_dir = self
@@ -193,6 +199,7 @@ impl Comic {
         Ok(comic_download_dir_name)
     }
 
+    /// 计算并校验漫画的导出目录。
     #[instrument(level = "error", skip_all, fields(comic_id = self.id, comic_title = self.name))]
     pub fn get_comic_export_dir(&self, app: &AppHandle) -> eyre::Result<PathBuf> {
         let (download_dir, export_dir) = {
@@ -217,6 +224,7 @@ impl Comic {
         Ok(comic_export_dir)
     }
 
+    /// 确保漫画和全部章节的下载目录字段已就绪。
     #[instrument(level = "error", skip_all, fields(comic_id = self.id, comic_title = self.name))]
     pub fn ensure_download_dir_fields(&mut self, app: &AppHandle) -> eyre::Result<()> {
         if self.has_download_dir_fields() {
@@ -226,6 +234,7 @@ impl Comic {
         self.update_download_dir_fields_by_fmt(app)
     }
 
+    /// 判断漫画及全部章节是否都已具备下载目录字段。
     pub fn has_download_dir_fields(&self) -> bool {
         let comic_download_dir_ready = self.comic_download_dir.is_some();
         let chapter_download_dir_ready = self
@@ -236,6 +245,7 @@ impl Comic {
         comic_download_dir_ready && chapter_download_dir_ready
     }
 
+    /// 把漫画元数据写入下载目录，去掉运行时字段。
     #[instrument(level = "error", skip_all, fields(comic_id = self.id, comic_title = self.name))]
     pub fn save_comic_metadata(&self) -> eyre::Result<()> {
         // 将漫画的is_downloaded和comic_download_dir字段设置为None，
@@ -276,6 +286,7 @@ impl Comic {
     ///
     /// 批量下载时，管理器会在创建任务前统一保存一次；章节开始时再调用这个方法，
     /// 避免每个章节都克隆整本漫画并重新序列化上百KB的JSON。
+    /// 元数据缺失或为空时才写入，避免覆盖已有文件。
     #[instrument(level = "error", skip_all, fields(comic_id = self.id, comic_title = self.name))]
     pub fn ensure_comic_metadata(&self) -> eyre::Result<()> {
         let comic_download_dir = self
@@ -291,6 +302,7 @@ impl Comic {
         self.save_comic_metadata()
     }
 
+    /// 返回漫画封面在下载目录中的固定路径。
     #[instrument(level = "error", skip_all, fields(comic_id = self.id, comic_title = self.name))]
     pub fn get_cover_path(&self) -> eyre::Result<PathBuf> {
         let comic_download_dir = self
@@ -303,6 +315,7 @@ impl Comic {
         Ok(cover_path)
     }
 
+    /// 按当前目录格式重新计算漫画和章节路径。
     #[instrument(level = "error", skip_all, fields(comic_id = self.id, comic_title = self.name))]
     pub fn update_download_dir_fields_by_fmt(&mut self, app: &AppHandle) -> eyre::Result<()> {
         if self.chapter_infos.is_empty() {
@@ -366,6 +379,7 @@ impl Comic {
     }
 
     #[instrument(level = "error", skip_all, fields(comic_id = self.id, comic_title = self.name))]
+    /// 刷新章节元数据字段和缓存时间。
     fn update_chapter_infos_fields(&mut self, cache_ttl_sec: u64) -> eyre::Result<()> {
         let Some(comic_download_dir) = &self.comic_download_dir else {
             return Err(eyre!("`comic_download_dir`字段为`None`"));
@@ -392,6 +406,7 @@ impl Comic {
     }
 
     #[instrument(level = "error", skip_all, fields(comic_id = self.id, comic_title = self.name))]
+    /// 为旧版本目录补建章节元数据。
     fn create_chapter_metadata_for_old_version(
         &self,
         comic_download_dir: &Path,
@@ -433,6 +448,7 @@ mod tests {
         test_support::{comic_json, TestApp},
     };
 
+    /// 测试辅助：resp data。
     fn resp_data(series: Vec<SeriesRespData>) -> GetComicRespData {
         GetComicRespData {
             id: 42,
@@ -460,6 +476,7 @@ mod tests {
         }
     }
 
+    /// 测试用例：从响应构造漫画并保留章节顺序。
     #[test]
     fn 从响应构造漫画并保留章节顺序() {
         let app = TestApp::new();
@@ -496,6 +513,7 @@ mod tests {
         assert_eq!(comic.related_list.len(), 1);
     }
 
+    /// 测试用例：没有章节时补一个默认章节。
     #[test]
     fn 没有章节时补一个默认章节() {
         let app = TestApp::new();
@@ -505,6 +523,7 @@ mod tests {
         assert_eq!(comic.chapter_infos[0].chapter_title, "第1话");
     }
 
+    /// 测试用例：已存在的漫画会补齐旧版章节元数据。
     #[test]
     fn 已存在的漫画会补齐旧版章节元数据() {
         let app = TestApp::new();
@@ -531,6 +550,7 @@ mod tests {
         );
     }
 
+    /// 测试用例：update fields 命中下载目录时写入章节状态。
     #[test]
     fn update_fields_命中下载目录时写入章节状态() {
         let app = TestApp::new();
@@ -567,6 +587,7 @@ mod tests {
         );
     }
 
+    /// 测试用例：update fields 未命中时保持原样。
     #[test]
     fn update_fields_未命中时保持原样() {
         let mut comic = Comic::default();
@@ -575,6 +596,7 @@ mod tests {
         assert!(comic.is_downloaded.is_none());
     }
 
+    /// 测试用例：从元数据文件恢复漫画。
     #[test]
     fn 从元数据文件恢复漫画() {
         let app = TestApp::new();
@@ -603,6 +625,7 @@ mod tests {
         assert!(comic.chapter_infos[0].is_cbz_exported);
     }
 
+    /// 测试用例：元数据文件损坏时报错。
     #[test]
     fn 元数据文件损坏时报错() {
         let app = TestApp::new();
@@ -611,6 +634,7 @@ mod tests {
         assert!(format!("{err:?}").contains("反序列化"));
     }
 
+    /// 测试用例：元数据文件不存在时报错。
     #[test]
     fn 元数据文件不存在时报错() {
         let app = TestApp::new();
@@ -618,6 +642,7 @@ mod tests {
         assert!(Comic::from_metadata(&path, 0).is_err());
     }
 
+    /// 测试用例：获取下载目录名。
     #[test]
     fn 获取下载目录名() {
         let mut comic = Comic::default();
@@ -626,6 +651,7 @@ mod tests {
         assert_eq!(comic.get_comic_download_dir_name().unwrap(), "漫画名");
     }
 
+    /// 测试用例：计算导出目录。
     #[test]
     fn 计算导出目录() {
         let app = TestApp::new();
@@ -640,6 +666,7 @@ mod tests {
         );
     }
 
+    /// 测试用例：漫画目录不在下载目录下时报错。
     #[test]
     fn 漫画目录不在下载目录下时报错() {
         let app = TestApp::new();
@@ -650,6 +677,7 @@ mod tests {
         assert!(comic.get_comic_export_dir(&app.app).is_err());
     }
 
+    /// 测试用例：has download dir fields 需要漫画和全部章节都就绪。
     #[test]
     fn has_download_dir_fields_需要漫画和全部章节都就绪() {
         let mut comic = Comic {
@@ -663,6 +691,7 @@ mod tests {
         assert!(comic.has_download_dir_fields());
     }
 
+    /// 测试用例：按格式补全下载目录字段。
     #[test]
     fn 按格式补全下载目录字段() {
         let app = TestApp::new();
@@ -704,6 +733,7 @@ mod tests {
         assert_eq!(comic.chapter_infos[0].chapter_download_dir, before);
     }
 
+    /// 测试用例：没有章节时无法补全目录。
     #[test]
     fn 没有章节时无法补全目录() {
         let app = TestApp::new();
@@ -711,6 +741,7 @@ mod tests {
         assert!(comic.update_download_dir_fields_by_fmt(&app.app).is_err());
     }
 
+    /// 测试用例：保存元数据时去掉运行时字段并创建目录。
     #[test]
     fn 保存元数据时去掉运行时字段并创建目录() {
         let app = TestApp::new();
@@ -741,6 +772,7 @@ mod tests {
         assert!(comic.save_comic_metadata().is_err());
     }
 
+    /// 测试用例：仅在元数据缺失或为空时保存。
     #[test]
     fn 仅在元数据缺失或为空时保存() {
         let app = TestApp::new();
@@ -776,6 +808,7 @@ mod tests {
         assert!(comic.ensure_comic_metadata().is_err());
     }
 
+    /// 测试用例：封面路径固定在漫画目录。
     #[test]
     fn 封面路径固定在漫画目录() {
         let mut comic = Comic::default();
@@ -787,6 +820,7 @@ mod tests {
         );
     }
 
+    /// 测试用例：自定义目录格式影响章节路径。
     #[test]
     fn 自定义目录格式影响章节路径() {
         let app = TestApp::new();

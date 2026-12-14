@@ -73,6 +73,7 @@ onMounted(async () => {
   })
 })
 
+/** 确认后启动批量更新库存。 */
 async function agree() {
   if (store.config === undefined) {
     return
@@ -103,6 +104,7 @@ async function agree() {
   }
 }
 
+/** 关闭确认框并进入短暂冷却。 */
 async function reject() {
   popConfirmShowing.value = false
   const result = await commands.updateDownloadedComics()
@@ -117,6 +119,7 @@ async function reject() {
   }
 }
 
+/** 打开更新库存的确认框。 */
 function handleButtonClick() {
   // 清理可能存在的旧计时器
   if (countdownInterval.value) {

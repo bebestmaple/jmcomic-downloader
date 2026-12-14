@@ -64,12 +64,14 @@ const readingChapter = computed(() => {
 })
 const readingLabel = computed(() => (readingContinue.value !== undefined ? '继续阅读' : '阅读'))
 
+/** 打开漫画详情。 */
 function pickComic() {
   store.chapterReturnTab = 'downloaded'
   store.pickedComic = props.comic
   store.currentTabName = 'chapter'
 }
 
+/** 打开当前漫画的阅读器。 */
 function startReading() {
   if (readingChapter.value === undefined) {
     message.warning('这本漫画还没有可阅读的章节')
@@ -80,6 +82,7 @@ function startReading() {
   }
 }
 
+/** 把整本漫画导出为 CBZ 或 PDF。 */
 async function exportComic(kind: 'cbz' | 'pdf') {
   if (exporting.value) return
   exporting.value = true

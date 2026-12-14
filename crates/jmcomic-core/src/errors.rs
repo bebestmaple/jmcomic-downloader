@@ -15,6 +15,7 @@ pub struct CommandError {
 }
 
 impl CommandError {
+    /// 把任意错误包装为带标题的 `CommandError`。
     pub fn from<E>(err_title: &str, err: E) -> Self
     where
         E: Into<eyre::Report>,
@@ -34,6 +35,7 @@ struct CustomEyreHandler {
 }
 
 impl EyreHandler for CustomEyreHandler {
+    /// 按调试格式输出错误链。
     fn debug(
         &self,
         error: &(dyn std::error::Error + 'static),
@@ -70,12 +72,14 @@ impl EyreHandler for CustomEyreHandler {
         Ok(())
     }
 
+    /// 记录错误首次产生的位置。
     fn track_caller(&mut self, location: &'static Location<'static>) {
         self.location = Some(location);
     }
 }
 
 #[instrument(level = "error", skip_all)]
+/// 安装 eyre 错误报告钩子，统一日志格式。
 pub fn install_custom_eyre_handler() -> eyre::Result<()> {
     eyre::set_hook(Box::new(|_error| {
         Box::new(CustomEyreHandler {
@@ -90,6 +94,7 @@ pub fn install_custom_eyre_handler() -> eyre::Result<()> {
 mod tests {
     use super::*;
 
+    /// 测试用例：command error 保留标题和完整错误链。
     #[test]
     fn command_error_保留标题和完整错误链() {
         let report = eyre::eyre!("底层失败").wrap_err("中间层");
@@ -99,6 +104,7 @@ mod tests {
         assert!(error.message.contains("底层失败"));
     }
 
+    /// 测试用例：command error 可以直接从字符串构造。
     #[test]
     fn command_error_可以直接从字符串构造() {
         let error = CommandError::from("标题", eyre::eyre!("纯文本错误"));
@@ -106,6 +112,7 @@ mod tests {
         assert!(error.message.contains("纯文本错误"));
     }
 
+    /// 测试用例：command error 可以被序列化。
     #[test]
     fn command_error_可以被序列化() {
         let error = CommandError::from("标题", eyre::eyre!("错误"));

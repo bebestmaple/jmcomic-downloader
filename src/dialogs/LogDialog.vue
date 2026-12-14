@@ -194,6 +194,7 @@ onUnmounted(() => {
   unListenLogEvent?.()
 })
 
+/** 把任意 JSON 值格式化为可读文本。 */
 function formatJsonValue(jsonValue: JsonValue): string {
   if (Array.isArray(jsonValue)) return `[${jsonValue.map(formatJsonValue).join(', ')}]`
   if (typeof jsonValue === 'object' && jsonValue !== null)
@@ -203,6 +204,7 @@ function formatJsonValue(jsonValue: JsonValue): string {
   return typeof jsonValue === 'string' ? `"${jsonValue}"` : String(jsonValue)
 }
 
+/** 把后端日志元数据转换为列表记录。 */
 function logMetadataToLogRecord(meta: LogMetadata): LogRecord {
   const message = meta.fields['message'] as string
 
@@ -248,10 +250,12 @@ function logMetadataToLogRecord(meta: LogMetadata): LogRecord {
   }
 }
 
+/** 清空当前实时日志缓冲。 */
 function clearLiveLogRecords() {
   liveLogRecords.value = []
 }
 
+/** 刷新文件日志列表。 */
 async function refreshLogFiles() {
   try {
     const files = await commands.getLogFiles()
@@ -264,6 +268,7 @@ async function refreshLogFiles() {
   }
 }
 
+/** 切换到指定日志文件并加载内容。 */
 async function openLogFile() {
   if (selectedLogPath.value === null) {
     return
@@ -281,6 +286,7 @@ async function openLogFile() {
   viewMode.value = 'file'
 }
 
+/** 退出文件日志模式，回到实时日志。 */
 function exitFileMode() {
   viewMode.value = 'live'
   currentFileName.value = ''
@@ -296,14 +302,17 @@ function downloadLogFile() {
   window.open(url, '_blank')
 }
 
+/** 滚动到日志顶部。 */
 function jumpToTop() {
   vListRef.value?.scrollTo(0)
 }
 
+/** 滚动到日志底部并恢复自动跟随。 */
 function jumpToBottom() {
   vListRef.value?.scrollToIndex(filteredLogs.value.length - 1)
 }
 
+/** 根据滚动位置更新“是否在底部”的状态。 */
 function updateScrollEdgeState() {
   if (vListRef.value === null) {
     return

@@ -29,6 +29,7 @@ const categoryOptions = computed<SelectProps['options']>(() =>
 
 onMounted(loadWeeklyInfo)
 
+/** 加载每周必看的档期与分类。 */
 async function loadWeeklyInfo() {
   infoLoading.value = true
   infoError.value = ''
@@ -62,6 +63,7 @@ watch([selectedCategoryId, currentWeeklyTypeId], () => {
   }
 })
 
+/** 按当前档期和分类加载漫画。 */
 async function getWeekly() {
   if (selectedCategoryId.value === '' || currentWeeklyTypeId.value === '') {
     return

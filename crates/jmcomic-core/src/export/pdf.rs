@@ -34,6 +34,7 @@ struct PdfCreateErrorEventGuard {
 }
 
 impl Drop for PdfCreateErrorEventGuard {
+    /// 离开作用域时释放 PDF 导出锁。
     fn drop(&mut self) {
         if self.success {
             return;
@@ -51,6 +52,7 @@ struct PdfMergeErrorEventGuard {
 }
 
 impl Drop for PdfMergeErrorEventGuard {
+    /// 离开作用域时释放 PDF 导出锁。
     fn drop(&mut self) {
         if self.success {
             return;
@@ -64,6 +66,7 @@ impl Drop for PdfMergeErrorEventGuard {
 #[allow(clippy::cast_possible_truncation)]
 #[allow(clippy::too_many_lines)]
 #[instrument(level = "error", skip_all, fields(comic_id = comic.id, comic_title = comic.name))]
+/// 把整本漫画导出为 PDF。
 pub fn pdf(app: &AppHandle, comic: &Comic) -> eyre::Result<()> {
     let comic_id = comic.id;
     let comic_title = &comic.name;
@@ -103,6 +106,7 @@ pub fn pdf(app: &AppHandle, comic: &Comic) -> eyre::Result<()> {
 #[allow(clippy::cast_possible_truncation)]
 #[allow(clippy::too_many_lines)]
 #[instrument(level = "error", skip_all, fields(comic_id = comic.id, comic_title = comic.name))]
+/// 把指定章节导出为 PDF。
 pub fn pdf_chapters(app: &AppHandle, comic: &Comic, chapter_ids: Vec<i64>) -> eyre::Result<()> {
     let comic_id = comic.id;
     let comic_title = &comic.name;
@@ -127,6 +131,7 @@ pub fn pdf_chapters(app: &AppHandle, comic: &Comic, chapter_ids: Vec<i64>) -> ey
 #[allow(clippy::cast_possible_truncation)]
 #[allow(clippy::too_many_lines)]
 #[instrument(level = "error", skip_all, fields(skip_mode = ?skip_mode, enable_merge = enable_merge))]
+/// PDF 导出的内部实现。
 fn pdf_internal(
     app: &AppHandle,
     comic: &Comic,
@@ -273,6 +278,7 @@ fn pdf_internal(
 
 #[allow(clippy::cast_possible_truncation)]
 #[instrument(level = "error", skip_all, fields(comic_id = comic.id, comic_title = comic.name))]
+/// 按章节顺序合并 PDF 文件。
 fn merge_pdf_files(
     app: &AppHandle,
     comic: &Comic,

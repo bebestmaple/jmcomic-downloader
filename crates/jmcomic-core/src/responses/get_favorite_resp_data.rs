@@ -3,6 +3,7 @@ use specta::Type;
 
 use super::{CategoryRespData, CategorySubRespData};
 
+/// 收藏夹接口响应。
 #[derive(Default, Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct GetFavoriteRespData {
@@ -13,6 +14,7 @@ pub struct GetFavoriteRespData {
     pub count: i64,
 }
 
+/// 收藏夹中的漫画 JSON 结构。
 #[derive(Default, Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct ComicInFavoriteRespData {
@@ -30,6 +32,7 @@ pub struct ComicInFavoriteRespData {
     pub category_sub: CategorySubRespData,
 }
 
+/// 收藏夹文件夹。
 #[derive(Default, Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct FavoriteFolderRespData {

@@ -1,3 +1,5 @@
+//! 单张图片下载、解密与落盘。
+
 use std::{
     io::Cursor,
     ops::ControlFlow,
@@ -25,6 +27,7 @@ use crate::{
     utils,
 };
 
+/// 单张图片下载任务，负责下载、解密、转码和原子落盘。
 pub struct DownloadImgTask {
     app: AppHandle,
     download_task: Arc<DownloadTask>,
@@ -35,6 +38,7 @@ pub struct DownloadImgTask {
 }
 
 impl DownloadImgTask {
+    /// 创建图片任务；同一章节共享漫画与章节信息。
     pub fn new(
         download_task: Arc<DownloadTask>,
         url: String,
@@ -64,6 +68,7 @@ impl DownloadImgTask {
             chapter_title = self.download_task.chapter_info.chapter_title
         )
     )]
+    /// 执行下载流程：请求、解密、格式处理、写临时文件和改名。
     pub async fn process(self) {
         let download_img_task = self.download_img();
         tokio::pin!(download_img_task);
@@ -103,6 +108,7 @@ impl DownloadImgTask {
     }
 
     #[instrument(level = "error", skip_all)]
+    /// 执行单张图片的下载、校验和落盘。
     async fn download_img(&self) {
         let url = &self.url;
 
@@ -197,6 +203,7 @@ impl DownloadImgTask {
     }
 
     #[instrument(level = "error", skip_all)]
+    /// 获取图片下载并发许可，支持取消和暂停。
     async fn acquire_img_permit(
         &self,
         permit: &mut Option<OwnedSemaphorePermit>,
@@ -227,6 +234,7 @@ impl DownloadImgTask {
     }
 
     #[instrument(level = "error", skip_all)]
+    /// 响应任务状态变化，暂停或取消图片下载。
     async fn handle_state_change(
         &self,
         permit: &mut Option<OwnedSemaphorePermit>,
@@ -251,6 +259,7 @@ impl DownloadImgTask {
     }
 
     #[instrument(level = "error", skip_all)]
+    /// 响应删除信号并释放并发许可。
     async fn handle_delete_receiver_change(&self, permit: &mut Option<OwnedSemaphorePermit>) {
         if permit.is_some() {
             sleep(Duration::from_millis(100)).await;
@@ -260,6 +269,7 @@ impl DownloadImgTask {
     }
 }
 
+/// 按打散 ID、图片 ID 和文件名计算分块数量。
 pub fn calculate_block_num(scramble_id: i64, id: i64, filename: &str) -> u32 {
     if id < scramble_id {
         0
@@ -287,6 +297,7 @@ pub fn calculate_block_num(scramble_id: i64, id: i64, filename: &str) -> u32 {
         src_format = ?src_format
     )
 )]
+/// 把下载完成的图片写入目标路径。
 async fn save_img(
     save_path: &Path,
     download_format: DownloadFormat,

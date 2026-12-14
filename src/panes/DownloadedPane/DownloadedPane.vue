@@ -69,6 +69,7 @@ watch(currentPage, () => {
   selectionAreaRef.value?.selection?.clearSelection()
 })
 
+/** 加载本地库存并清理失效选择。 */
 async function loadDownloadedComics() {
   loading.value = true
   try {
@@ -80,6 +81,7 @@ async function loadDownloadedComics() {
   }
 }
 
+/** 加载继续阅读列表。 */
 async function loadContinueReading() {
   try {
     store.continueReading = await commands.getContinueReading(8)
@@ -88,10 +90,12 @@ async function loadContinueReading() {
   }
 }
 
+/** 查找指定漫画的继续阅读记录。 */
 function continueItemFor(comicId: number): ContinueReadingItem | undefined {
   return store.continueReading.find((item) => item.comicId === comicId)
 }
 
+/** 从进度记录打开阅读器。 */
 function openContinueReading(item: ContinueReadingItem) {
   const comic = store.downloadedComics.find((candidate) => candidate.id === item.comicId)
   if (comic === undefined) {
@@ -103,6 +107,7 @@ function openContinueReading(item: ContinueReadingItem) {
   }
 }
 
+/** 阅读进度变化后刷新继续阅读列表。 */
 function onReadingProgressChanged() {
   void loadContinueReading()
 }
@@ -127,6 +132,7 @@ watch(
   { immediate: true },
 )
 
+/** 从拖拽选区元素中提取漫画 ID。 */
 function extractIds(elements: Element[]): number[] {
   return elements
     .map((element) => element.getAttribute('data-key'))
@@ -134,6 +140,7 @@ function extractIds(elements: Element[]): number[] {
     .map(Number)
 }
 
+/** 根据拖拽选择结果增量更新选中集合。 */
 function updateSelectedIds({
   store: {
     changed: { added, removed },
@@ -143,6 +150,7 @@ function updateSelectedIds({
   extractIds(removed).forEach((id) => selectedIds.value.delete(id))
 }
 
+/** 清空拖拽选区。 */
 function unselectAll({ event, selection }: SelectionEvent) {
   if (!event?.ctrlKey && !event?.metaKey) {
     selection.clearSelection()
@@ -150,10 +158,12 @@ function unselectAll({ event, selection }: SelectionEvent) {
   }
 }
 
+/** 判断漫画是否被选中。 */
 function checkboxChecked(comic: Comic): boolean {
   return checkedIds.value.has(comic.id)
 }
 
+/** 切换单本漫画的选择状态。 */
 function handleCheckboxClick(comic: Comic) {
   if (checkedIds.value.has(comic.id)) {
     checkedIds.value.delete(comic.id)
@@ -162,6 +172,7 @@ function handleCheckboxClick(comic: Comic) {
   }
 }
 
+/** 打开库存漫画的右键菜单。 */
 function handleContextMenu(comic: Comic) {
   if (selectedIds.value.has(comic.id)) {
     return
@@ -178,12 +189,14 @@ function selectAllOnPage() {
   })
 }
 
+/** 清空全部选择。 */
 function clearChecked() {
   checkedIds.value.clear()
   selectedIds.value.clear()
   selectionAreaRef.value?.selection?.clearSelection()
 }
 
+/** 批量导出选中漫画为 CBZ 或 PDF。 */
 async function exportComics(kind: 'cbz' | 'pdf') {
   if (checkedIds.value.size === 0 || exporting.value) {
     return
@@ -213,6 +226,7 @@ async function exportComics(kind: 'cbz' | 'pdf') {
   }
 }
 
+/** 创建库存列表的右键菜单状态与渲染函数。 */
 function useDropdown() {
   const dropdownX = ref(0)
   const dropdownY = ref(0)
@@ -268,6 +282,7 @@ function useDropdown() {
     },
   ]
 
+  /** 在鼠标位置打开右键菜单。 */
   async function showDropdown(e: MouseEvent) {
     e.preventDefault()
     dropdownShowing.value = false

@@ -5,6 +5,7 @@ use yaserde::{YaDeserialize, YaSerialize};
 use super::{ChapterInfo, Comic};
 
 /// <https://wiki.kavitareader.com/guides/metadata/comics>/
+/// Kavita 等漫画库识别的 ComicInfo.xml 元数据。
 #[derive(
     Default, Debug, Clone, PartialEq, Serialize, Deserialize, Type, YaSerialize, YaDeserialize,
 )]
@@ -52,6 +53,7 @@ pub struct ComicInfo {
     pub count: i64,
 }
 impl ComicInfo {
+    /// 从漫画和章节信息构造 ComicInfo。
     #[allow(clippy::cast_possible_wrap)]
     pub fn from(comic: &Comic, chapter_info: &ChapterInfo) -> ComicInfo {
         let number = Some(chapter_info.order.to_string());
@@ -76,6 +78,7 @@ impl ComicInfo {
 mod tests {
     use super::*;
 
+    /// 测试辅助：sample comic。
     fn sample_comic() -> Comic {
         Comic {
             id: 7,
@@ -101,6 +104,7 @@ mod tests {
         }
     }
 
+    /// 测试用例：从漫画与章节生成 comicinfo。
     #[test]
     fn 从漫画与章节生成_comicinfo() {
         let comic = sample_comic();
@@ -116,6 +120,7 @@ mod tests {
         assert_eq!(info.count, 2);
     }
 
+    /// 测试用例：序列化为 kavita 使用的 xml。
     #[test]
     fn 序列化为_kavita_使用的_xml() {
         let comic = sample_comic();

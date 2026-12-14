@@ -4,10 +4,14 @@ use axum::{
     body::Body,
     http::{Request, StatusCode},
 };
-use jmcomic_core::types::{ChapterInfo, Comic};
+use jmcomic_core::{
+    task::TaskStore,
+    types::{ChapterInfo, Comic},
+};
 
 use crate::test_support::{TestServer, ADMIN_PASSWORD, ADMIN_USER};
 
+/// 把文件路径编码为可放入 URL 的形式。
 fn encode_path(path: &std::path::Path) -> String {
     percent_encoding::utf8_percent_encode(
         &path.to_string_lossy(),
@@ -16,6 +20,7 @@ fn encode_path(path: &std::path::Path) -> String {
     .to_string()
 }
 
+/// 生成指定纯色的 JPEG 测试图片。
 fn write_jpeg(path: &std::path::Path, color: [u8; 3]) {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).unwrap();
@@ -62,6 +67,7 @@ fn seed_comic(server: &TestServer, id: i64, chapters: &[i64]) -> Comic {
 }
 
 #[tokio::test]
+/// 集成测试：健康检查返回版本与运行时长。
 async fn 健康检查返回版本与运行时长() {
     let server = TestServer::new();
     let response = server
@@ -74,6 +80,7 @@ async fn 健康检查返回版本与运行时长() {
 }
 
 #[tokio::test]
+/// 集成测试：未登录访问受保护接口返回401且带错误码。
 async fn 未登录访问受保护接口返回401且带错误码() {
     let server = TestServer::new();
     let response = server
@@ -86,6 +93,7 @@ async fn 未登录访问受保护接口返回401且带错误码() {
 }
 
 #[tokio::test]
+/// 集成测试：未知接口返回json 404而不是前端页面。
 async fn 未知接口返回json_404而不是前端页面() {
     let server = TestServer::new();
     let response = server
@@ -100,6 +108,7 @@ async fn 未知接口返回json_404而不是前端页面() {
 }
 
 #[tokio::test]
+/// 集成测试：非接口路径回退到前端或报错。
 async fn 非接口路径回退到前端或报错() {
     let server = TestServer::new();
     let response = server
@@ -114,6 +123,7 @@ async fn 非接口路径回退到前端或报错() {
 }
 
 #[tokio::test]
+/// 集成测试：接口响应带安全头且默认禁止缓存。
 async fn 接口响应带安全头且默认禁止缓存() {
     let server = TestServer::new();
     let cookie = server.login_cookie().await;
@@ -131,6 +141,7 @@ async fn 接口响应带安全头且默认禁止缓存() {
 }
 
 #[tokio::test]
+/// 集成测试：登录成功写入会话并允许访问 me。
 async fn 登录成功写入会话并允许访问_me() {
     let server = TestServer::new();
     let cookie = server.login_cookie().await;
@@ -153,6 +164,7 @@ async fn 登录成功写入会话并允许访问_me() {
 }
 
 #[tokio::test]
+/// 集成测试：未登录时 me 返回 null。
 async fn 未登录时_me_返回_null() {
     let server = TestServer::new();
     let response = server
@@ -163,6 +175,7 @@ async fn 未登录时_me_返回_null() {
 }
 
 #[tokio::test]
+/// 集成测试：密码错误登录失败且不返回 cookie。
 async fn 密码错误登录失败且不返回_cookie() {
     let server = TestServer::new();
     let response = server
@@ -179,6 +192,7 @@ async fn 密码错误登录失败且不返回_cookie() {
 }
 
 #[tokio::test]
+/// 集成测试：登录参数缺失返回400。
 async fn 登录参数缺失返回400() {
     let server = TestServer::new();
     let response = server
@@ -196,6 +210,7 @@ async fn 登录参数缺失返回400() {
 }
 
 #[tokio::test]
+/// 集成测试：退出登录后会话失效。
 async fn 退出登录后会话失效() {
     let server = TestServer::new();
     let cookie = server.login_cookie().await;
@@ -214,6 +229,7 @@ async fn 退出登录后会话失效() {
 }
 
 #[tokio::test]
+/// 集成测试：修改密码校验旧密码并让旧会话失效。
 async fn 修改密码校验旧密码并让旧会话失效() {
     let server = TestServer::new();
     let cookie = server.login_cookie().await;
@@ -274,6 +290,7 @@ async fn 修改密码校验旧密码并让旧会话失效() {
 }
 
 #[tokio::test]
+/// 集成测试：读取配置时隐藏 jm 密码。
 async fn 读取配置时隐藏_jm_密码() {
     let server = TestServer::new();
     let cookie = server.login_cookie().await;
@@ -285,6 +302,7 @@ async fn 读取配置时隐藏_jm_密码() {
 }
 
 #[tokio::test]
+/// 集成测试：保存配置会归一化并持久化。
 async fn 保存配置会归一化并持久化() {
     let server = TestServer::new();
     let cookie = server.login_cookie().await;
@@ -305,6 +323,7 @@ async fn 保存配置会归一化并持久化() {
 }
 
 #[tokio::test]
+/// 集成测试：清除 jm 凭据返回脱敏配置。
 async fn 清除_jm_凭据返回脱敏配置() {
     let server = TestServer::new();
     let cookie = server.login_cookie().await;
@@ -321,6 +340,7 @@ async fn 清除_jm_凭据返回脱敏配置() {
 }
 
 #[tokio::test]
+/// 集成测试：库存接口读取本地元数据。
 async fn 库存接口读取本地元数据() {
     let server = TestServer::new();
     let cookie = server.login_cookie().await;
@@ -338,6 +358,7 @@ async fn 库存接口读取本地元数据() {
 }
 
 #[tokio::test]
+/// 集成测试：封面接口返回图片并支持缓存头。
 async fn 封面接口返回图片并支持缓存头() {
     let server = TestServer::new();
     let cookie = server.login_cookie().await;
@@ -360,6 +381,7 @@ async fn 封面接口返回图片并支持缓存头() {
 }
 
 #[tokio::test]
+/// 集成测试：章节页面清单与单页图片。
 async fn 章节页面清单与单页图片() {
     let server = TestServer::new();
     let cookie = server.login_cookie().await;
@@ -401,6 +423,7 @@ async fn 章节页面清单与单页图片() {
 }
 
 #[tokio::test]
+/// 集成测试：阅读进度保存与继续阅读。
 async fn 阅读进度保存与继续阅读() {
     let server = TestServer::new();
     let cookie = server.login_cookie().await;
@@ -464,6 +487,7 @@ async fn 阅读进度保存与继续阅读() {
 }
 
 #[tokio::test]
+/// 集成测试：下载任务列表与非法操作。
 async fn 下载任务列表与非法操作() {
     let server = TestServer::new();
     let cookie = server.login_cookie().await;
@@ -492,6 +516,7 @@ async fn 下载任务列表与非法操作() {
 }
 
 #[tokio::test]
+/// 集成测试：日志接口列出并读取文件且拒绝越界路径。
 async fn 日志接口列出并读取文件且拒绝越界路径() {
     let server = TestServer::new();
     let cookie = server.login_cookie().await;
@@ -548,6 +573,7 @@ async fn 日志接口列出并读取文件且拒绝越界路径() {
 }
 
 #[tokio::test]
+/// 集成测试：导出文件下载校验路径并返回字节。
 async fn 导出文件下载校验路径并返回字节() {
     let server = TestServer::new();
     let cookie = server.login_cookie().await;
@@ -588,6 +614,7 @@ async fn 导出文件下载校验路径并返回字节() {
 }
 
 #[tokio::test]
+/// 集成测试：备份接口返回 sqlite 文件。
 async fn 备份接口返回_sqlite_文件() {
     let server = TestServer::new();
     let cookie = server.login_cookie().await;
@@ -601,6 +628,7 @@ async fn 备份接口返回_sqlite_文件() {
 }
 
 #[tokio::test]
+/// 集成测试：同步接口识别本地已下载漫画。
 async fn 同步接口识别本地已下载漫画() {
     let server = TestServer::new();
     let cookie = server.login_cookie().await;
@@ -619,6 +647,7 @@ async fn 同步接口识别本地已下载漫画() {
 }
 
 #[tokio::test]
+/// 集成测试：导出接口对未下载章节给出业务错误。
 async fn 导出接口对未下载章节给出业务错误() {
     let server = TestServer::new();
     let cookie = server.login_cookie().await;
@@ -639,4 +668,265 @@ async fn 导出接口对未下载章节给出业务错误() {
         "unexpected {}",
         response.status
     );
+}
+
+#[tokio::test]
+/// 集成测试：通过接口导出 cbz pdf 与指定章节。
+async fn 通过接口导出_cbz_pdf_与指定章节() {
+    let server = TestServer::new();
+    let cookie = server.login_cookie().await;
+    let comic = seed_comic(&server, 790, &[51, 52]);
+
+    let response = server
+        .json(
+            "POST",
+            "/api/v1/exports/cbz",
+            &cookie,
+            serde_json::json!({"comic": comic}),
+        )
+        .await;
+    assert_eq!(response.status, StatusCode::NO_CONTENT);
+    assert!(server
+        .export_dir()
+        .join("测试漫画790/cbz/第1话.cbz")
+        .exists());
+
+    let response = server
+        .json(
+            "POST",
+            "/api/v1/exports/pdf",
+            &cookie,
+            serde_json::json!({"comic": comic}),
+        )
+        .await;
+    assert_eq!(response.status, StatusCode::NO_CONTENT);
+    assert!(server
+        .export_dir()
+        .join("测试漫画790/pdf/第1话.pdf")
+        .exists());
+
+    let response = server
+        .json(
+            "POST",
+            "/api/v1/exports/cbz/chapters",
+            &cookie,
+            serde_json::json!({"comic": comic, "chapterIds": [52]}),
+        )
+        .await;
+    assert_eq!(response.status, StatusCode::NO_CONTENT);
+    assert!(server
+        .export_dir()
+        .join("测试漫画790/cbz/第2话.cbz")
+        .exists());
+
+    let response = server
+        .json(
+            "POST",
+            "/api/v1/exports/pdf/chapters",
+            &cookie,
+            serde_json::json!({"comic": comic, "chapterIds": [52]}),
+        )
+        .await;
+    assert_eq!(response.status, StatusCode::NO_CONTENT);
+    assert!(server
+        .export_dir()
+        .join("测试漫画790/pdf/第2话.pdf")
+        .exists());
+}
+
+#[tokio::test]
+/// 集成测试：导出目录以 zip 打包下载。
+async fn 导出目录以_zip_打包下载() {
+    let server = TestServer::new();
+    let cookie = server.login_cookie().await;
+    let dir = server.export_dir().join("整本漫画");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("第1话.cbz"), b"data").unwrap();
+
+    let response = server
+        .get(
+            &format!("/api/v1/exports/download?path={}", encode_path(&dir)),
+            &cookie,
+        )
+        .await;
+    assert_eq!(response.status, StatusCode::OK);
+    assert_eq!(
+        response.header("content-type").as_deref(),
+        Some("application/zip")
+    );
+    assert!(response.body.starts_with(b"PK"));
+}
+
+#[tokio::test]
+/// 集成测试：导出运行中返回冲突。
+async fn 导出运行中返回冲突() {
+    let server = TestServer::new();
+    let cookie = server.login_cookie().await;
+    let comic = seed_comic(&server, 791, &[53]);
+    let _guard = server.state().export_lock.clone().lock_owned().await;
+
+    let response = server
+        .json(
+            "POST",
+            "/api/v1/exports/cbz",
+            &cookie,
+            serde_json::json!({"comic": comic}),
+        )
+        .await;
+    assert_eq!(response.status, StatusCode::CONFLICT);
+    assert_eq!(response.json()["error"]["code"], "export_running");
+}
+
+#[tokio::test]
+/// 集成测试：任务列表映射持久化快照。
+async fn 任务列表映射持久化快照() {
+    let server = TestServer::new();
+    let cookie = server.login_cookie().await;
+    let mut task = jmcomic_core::task::TaskRecord {
+        chapter_id: 61,
+        comic_id: 792,
+        comic_name: "漫画792".to_string(),
+        chapter_info: ChapterInfo {
+            chapter_id: 61,
+            chapter_title: "第1话".to_string(),
+            order: 1,
+            ..Default::default()
+        },
+        comic: Comic {
+            id: 792,
+            name: "漫画792".to_string(),
+            ..Default::default()
+        },
+        state: jmcomic_core::downloader::download_task_state::DownloadTaskState::Paused,
+        downloaded_img_count: 2,
+        total_img_count: 10,
+        error: None,
+        created_at: 1,
+        updated_at: 1,
+    };
+    server.db.upsert_task(&task).unwrap();
+
+    let response = server.get("/api/v1/download-tasks", &cookie).await;
+    assert_eq!(response.status, StatusCode::OK);
+    let json = response.json();
+    assert_eq!(json.as_array().unwrap().len(), 1);
+    assert_eq!(json[0]["chapterInfo"]["chapterId"], 61);
+    assert_eq!(json[0]["downloadedImgCount"], 2);
+
+    task.chapter_id = 62;
+    server.db.upsert_task(&task).unwrap();
+    let response = server.get("/api/v1/download-tasks", &cookie).await;
+    assert_eq!(response.json().as_array().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn sync_endpoints_report_local_state() {
+    use jmcomic_core::responses::{CategoryRespData, CategorySubRespData};
+    use jmcomic_core::types::{ComicInFavorite, ComicInSearch, ComicInWeekly};
+
+    let server = TestServer::new();
+    let cookie = server.login_cookie().await;
+    seed_comic(&server, 793, &[71]);
+
+    let favorite = ComicInFavorite {
+        id: 793,
+        author: "a".to_string(),
+        description: Some("d".to_string()),
+        name: "n".to_string(),
+        latest_ep: None,
+        latest_ep_aid: None,
+        image: "cover.jpg".to_string(),
+        category: CategoryRespData::default(),
+        category_sub: CategorySubRespData::default(),
+        is_downloaded: false,
+        comic_download_dir: Default::default(),
+    };
+    let response = server
+        .json(
+            "POST",
+            "/api/v1/sync/favorite",
+            &cookie,
+            serde_json::json!({"comic": favorite}),
+        )
+        .await;
+    assert_eq!(response.status, StatusCode::OK);
+    assert_eq!(response.json()["isDownloaded"], true);
+
+    let search = ComicInSearch {
+        id: 793,
+        author: "a".to_string(),
+        name: "n".to_string(),
+        image: "cover.jpg".to_string(),
+        category: CategoryRespData::default(),
+        category_sub: CategorySubRespData::default(),
+        liked: false,
+        is_favorite: false,
+        update_at: 0,
+        is_downloaded: false,
+        comic_download_dir: Default::default(),
+    };
+    let response = server
+        .json(
+            "POST",
+            "/api/v1/sync/search",
+            &cookie,
+            serde_json::json!({"comic": search}),
+        )
+        .await;
+    assert_eq!(response.status, StatusCode::OK);
+    assert_eq!(response.json()["isDownloaded"], true);
+
+    let weekly = ComicInWeekly {
+        id: 793,
+        author: "a".to_string(),
+        description: "d".to_string(),
+        name: "n".to_string(),
+        image: "cover.jpg".to_string(),
+        category: Default::default(),
+        category_sub: Default::default(),
+        liked: false,
+        is_favorite: false,
+        update_at: 0,
+        is_downloaded: false,
+        comic_download_dir: Default::default(),
+    };
+    let response = server
+        .json(
+            "POST",
+            "/api/v1/sync/weekly",
+            &cookie,
+            serde_json::json!({"comic": weekly}),
+        )
+        .await;
+    assert_eq!(response.status, StatusCode::OK);
+    let json = response.json();
+    let downloaded = json
+        .get("isDownloaded")
+        .or_else(|| json.get("is_downloaded"))
+        .and_then(serde_json::Value::as_bool);
+    assert_eq!(downloaded, Some(true));
+
+    let missing = Comic {
+        id: 999,
+        name: "missing".to_string(),
+        ..Default::default()
+    };
+    let response = server
+        .json(
+            "POST",
+            "/api/v1/sync/comic",
+            &cookie,
+            serde_json::json!({"comic": missing}),
+        )
+        .await;
+    assert_eq!(response.status, StatusCode::OK);
+    assert_ne!(response.json()["isDownloaded"], true);
+}
+
+#[tokio::test]
+/// 集成测试：未知 cookie 访问受保护接口返回401。
+async fn 未知_cookie_访问受保护接口返回401() {
+    let server = TestServer::new();
+    let response = server.get("/api/v1/config", "jm_session=forged").await;
+    assert_eq!(response.status, StatusCode::UNAUTHORIZED);
 }

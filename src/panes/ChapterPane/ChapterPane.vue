@@ -48,6 +48,7 @@ const firstDownloadedChapter = computed(() => {
     .sort((left, right) => left.order - right.order)[0]
 })
 
+/** 打开当前漫画的阅读入口。 */
 function startReading() {
   if (store.pickedComic === undefined || firstDownloadedChapter.value === undefined) {
     message.warning('还没有可阅读的章节')
@@ -73,10 +74,12 @@ const backLabel = computed(() => {
   }
 })
 
+/** 返回进入章节详情前的页面。 */
 function goBack() {
   store.currentTabName = store.chapterReturnTab
 }
 
+/** 重新拉取漫画详情并刷新章节状态。 */
 async function reloadPickedComic() {
   if (store.pickedComic === undefined) {
     return

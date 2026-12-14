@@ -1,3 +1,5 @@
+//! JM 上游 API 客户端、登录与请求签名。
+
 use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -32,6 +34,7 @@ use crate::types::{
 };
 use crate::utils;
 
+/// JM 图片 CDN 的默认域名。
 pub const IMAGE_DOMAIN: &str = "cdn-msp2.jmapiproxy2.cc";
 
 const APP_TOKEN_SECRET: &str = "18comicAPP";
@@ -54,6 +57,7 @@ enum ApiPath {
     CategoriesFilter,
 }
 impl ApiPath {
+    /// 返回枚举对应的上游字符串值。
     fn as_str(&self) -> &'static str {
         match self {
             // 没错，就是这么奇葩，获取用户信息也是用的/login
@@ -73,6 +77,7 @@ impl ApiPath {
     }
 }
 
+/// 构造搜索请求的查询参数。
 fn build_search_query(
     keyword: &str,
     page: i64,
@@ -89,6 +94,7 @@ fn build_search_query(
     })
 }
 
+/// 构造排行榜请求的查询参数。
 fn build_ranking_query(period: RankingPeriod, page: i64, category: RankingCategory) -> Value {
     json!({
         "page": page,
@@ -116,6 +122,7 @@ fn build_promote_search_resp(sections: Vec<PromoteSectionRespData>) -> SearchRes
     }
 }
 
+/// JM 上游 HTTP 客户端，维护 Cookie、登录态和请求签名。
 #[derive(Clone)]
 pub struct JmClient {
     app: AppHandle,
@@ -126,6 +133,7 @@ pub struct JmClient {
 }
 
 impl JmClient {
+    /// 创建客户端并初始化 API/图片 HTTP 栈。
     pub fn new(app: AppHandle) -> Self {
         let api_jar = Arc::new(Jar::default());
         let api_client = create_api_client(&app, &api_jar);
@@ -144,6 +152,7 @@ impl JmClient {
         }
     }
 
+    /// 配置变更后重建 HTTP 客户端，保留登录 Cookie。
     pub fn reload_client(&self) {
         // 代理模式等配置变化只重建客户端，沿用现有 Cookie Jar，保留 JM 登录状态。
         // 持有 Jar 读锁直到新客户端装好，避免与清除会话并发时把旧客户端写回去。
@@ -169,6 +178,7 @@ impl JmClient {
         self.api_failover.reset();
     }
 
+    /// 发送带域名故障转移的 JM 请求。
     async fn jm_request(
         &self,
         method: reqwest::Method,
@@ -214,6 +224,7 @@ impl JmClient {
             .await
     }
 
+    /// 发送 JM GET 请求。
     async fn jm_get(
         &self,
         path: ApiPath,
@@ -224,6 +235,7 @@ impl JmClient {
             .await
     }
 
+    /// 发送 JM POST 请求。
     async fn jm_post(
         &self,
         path: ApiPath,
@@ -235,6 +247,7 @@ impl JmClient {
             .await
     }
 
+    /// 使用用户名和密码登录 JM，成功后可选择记住凭据。
     #[instrument(level = "error", skip_all)]
     pub async fn login(
         &self,
@@ -279,6 +292,7 @@ impl JmClient {
         Ok(user_profile)
     }
 
+    /// 获取当前登录用户资料。
     #[instrument(level = "error", skip_all)]
     pub async fn get_user_profile(&self) -> eyre::Result<GetUserProfileRespData> {
         let ts = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
@@ -320,11 +334,13 @@ impl JmClient {
         Ok(user_profile)
     }
 
+    /// 按关键词、范围、排序和时间搜索漫画。
     #[instrument(
         level = "error",
         skip_all,
         fields(keyword = keyword, page = page, sort = ?sort)
     )]
+    /// 按关键词和筛选条件搜索漫画。
     pub async fn search(
         &self,
         keyword: &str,
@@ -383,6 +399,7 @@ impl JmClient {
     }
 
     // 空关键词搜索与推荐页共用同一份 /promote 结果
+    /// 获取首页推广位并合并去重。
     async fn get_promote_search_resp(&self) -> eyre::Result<SearchRespData> {
         let ts = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
         // 发送获取推荐列表请求
@@ -419,6 +436,7 @@ impl JmClient {
     }
 
     /// 热门排行，底层与分类筛选共用 `/categories/filter`。
+    /// 获取排行榜。
     #[instrument(level = "error", skip_all, fields(period = ?period, page = page, category = ?category))]
     pub async fn get_ranking(
         &self,
@@ -453,6 +471,7 @@ impl JmClient {
             .wrap_err(format!("将解密后的数据解析为SearchRespData失败: {data}"))
     }
 
+    /// 获取漫画详情和章节列表。
     #[instrument(level = "error", skip_all, fields(aid = aid))]
     pub async fn get_comic(&self, aid: i64) -> eyre::Result<GetComicRespData> {
         let ts = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
@@ -487,6 +506,7 @@ impl JmClient {
         Ok(comic)
     }
 
+    /// 获取章节图片清单和打散信息。
     #[instrument(level = "error", skip_all, fields(chapter_id = id))]
     pub async fn get_chapter(&self, id: i64) -> eyre::Result<GetChapterRespData> {
         let ts = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
@@ -521,6 +541,7 @@ impl JmClient {
         Ok(chapter)
     }
 
+    /// 获取图片解密所需的打散 ID。
     #[instrument(level = "error", skip_all, fields(chapter_id = id))]
     pub async fn get_scramble_id(&self, id: i64) -> eyre::Result<i64> {
         let ts = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
@@ -552,11 +573,13 @@ impl JmClient {
         Ok(scramble_id)
     }
 
+    /// 分页获取收藏夹内容。
     #[instrument(
         level = "error",
         skip_all,
         fields(folder_id = folder_id, page = page, sort = ?sort)
     )]
+    /// 分页获取收藏夹内容。
     pub async fn get_favorite_folder(
         &self,
         folder_id: i64,
@@ -601,6 +624,7 @@ impl JmClient {
         Ok(favorite)
     }
 
+    /// 获取每周必看档期与分类。
     #[instrument(level = "error", skip_all)]
     pub async fn get_weekly_info(&self) -> eyre::Result<GetWeeklyInfoRespData> {
         let ts = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
@@ -634,11 +658,13 @@ impl JmClient {
         Ok(weekly_info)
     }
 
+    /// 获取指定档期/分类的每周必看漫画。
     #[instrument(
         level = "error",
         skip_all,
         fields(category_id = category_id, type_id = type_id)
     )]
+    /// 按档期和分类获取每周必看。
     pub async fn get_weekly(
         &self,
         category_id: &str,
@@ -679,6 +705,7 @@ impl JmClient {
         Ok(get_weekly_resp_data)
     }
 
+    /// 切换漫画的收藏状态。
     #[instrument(level = "error", skip_all, fields(aid = aid))]
     pub async fn toggle_favorite_comic(&self, aid: i64) -> eyre::Result<ToggleFavoriteRespData> {
         let ts = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
@@ -719,6 +746,7 @@ impl JmClient {
         Ok(toggle_favorite_resp_data)
     }
 
+    /// 下载图片字节并识别图片格式。
     #[instrument(level = "error", skip_all, fields(url = url))]
     pub async fn get_img_data_and_format(&self, url: &str) -> eyre::Result<(Bytes, ImageFormat)> {
         let request = self
@@ -766,6 +794,7 @@ impl JmClient {
     }
 }
 
+/// 按代理配置创建带重试和 Cookie 的 API 客户端。
 pub fn create_api_client(app: &AppHandle, jar: &Arc<Jar>) -> ClientWithMiddleware {
     let builder = reqwest::ClientBuilder::new()
         .cookie_provider(jar.clone())
@@ -808,6 +837,7 @@ pub fn create_api_client(app: &AppHandle, jar: &Arc<Jar>) -> ClientWithMiddlewar
         .build()
 }
 
+/// 按代理配置创建图片下载客户端。
 pub fn create_img_client(app: &AppHandle) -> ClientWithMiddleware {
     let builder = reqwest::ClientBuilder::new()
         // 图片下载并发较高，扩大连接池并限制单次请求的等待时间，
@@ -846,6 +876,7 @@ pub fn create_img_client(app: &AppHandle) -> ClientWithMiddleware {
         .build()
 }
 
+/// 解密 JM 接口返回的加密数据。
 fn decrypt_data(ts: u64, data: &str) -> eyre::Result<String> {
     // 使用Base64解码传入的数据，得到AES-256-ECB加密的数据
     let mut buffer = general_purpose::STANDARD.decode(data)?;
@@ -879,6 +910,7 @@ fn decrypt_data(ts: u64, data: &str) -> eyre::Result<String> {
 mod tests {
     use super::*;
 
+    /// 测试辅助：build search query includes scope sort and time。
     #[test]
     fn build_search_query_includes_scope_sort_and_time() {
         let query = build_search_query(
@@ -896,6 +928,7 @@ mod tests {
         assert_eq!(query["t"], "m");
     }
 
+    /// 测试辅助：build search query maps every scope。
     #[test]
     fn build_search_query_maps_every_scope() {
         for (scope, expected) in [
@@ -910,6 +943,7 @@ mod tests {
         }
     }
 
+    /// 测试辅助：build search query maps every time range。
     #[test]
     fn build_search_query_maps_every_time_range() {
         for (time, expected) in [
@@ -923,6 +957,7 @@ mod tests {
         }
     }
 
+    /// 测试辅助：build ranking query maps period and category。
     #[test]
     fn build_ranking_query_maps_period_and_category() {
         for (period, expected) in [
@@ -954,6 +989,7 @@ mod tests {
         }
     }
 
+    /// 测试辅助：categories filter path is stable。
     #[test]
     fn categories_filter_path_is_stable() {
         assert_eq!(ApiPath::CategoriesFilter.as_str(), "/categories/filter");
@@ -961,6 +997,7 @@ mod tests {
         assert_eq!(ApiPath::Promote.as_str(), "/promote");
     }
 
+    /// 测试辅助：build promote resp deduplicates across sections and keeps first item。
     #[test]
     fn build_promote_resp_deduplicates_across_sections_and_keeps_first_item() {
         let sections: Vec<PromoteSectionRespData> = serde_json::from_value(json!([
@@ -990,6 +1027,7 @@ mod tests {
         assert_eq!(resp.content[2].id, "3");
     }
 
+    /// 测试辅助：build promote resp handles empty sections。
     #[test]
     fn build_promote_resp_handles_empty_sections() {
         let resp = build_promote_search_resp(Vec::new());

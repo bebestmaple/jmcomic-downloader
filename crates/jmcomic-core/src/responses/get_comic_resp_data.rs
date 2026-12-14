@@ -3,6 +3,7 @@ use specta::Type;
 
 use super::SeriesRespData;
 
+/// 漫画详情响应：元数据、章节和关联信息。
 #[derive(Default, Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct GetComicRespData {
@@ -31,6 +32,7 @@ pub struct GetComicRespData {
     pub is_aids: bool,
 }
 
+/// 漫画详情中的关联作品。
 #[derive(Default, Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct RelatedListRespData {

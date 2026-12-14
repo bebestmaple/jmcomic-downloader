@@ -20,6 +20,7 @@ target
 # Editor directories and files
 .vscode/*
 !.vscode/extensions.json
+!.vscode/AGENTS.md
 .idea
 .DS_Store
 *.suo

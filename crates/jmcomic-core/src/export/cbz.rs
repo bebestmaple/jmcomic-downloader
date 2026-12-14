@@ -29,6 +29,7 @@ struct CbzErrorEventGuard {
 }
 
 impl Drop for CbzErrorEventGuard {
+    /// 离开作用域时释放 CBZ 导出锁。
     fn drop(&mut self) {
         if self.success {
             return;
@@ -42,6 +43,7 @@ impl Drop for CbzErrorEventGuard {
 #[allow(clippy::cast_possible_wrap)]
 #[allow(clippy::cast_possible_truncation)]
 #[instrument(level = "error", skip_all, fields(comic_id = comic.id, comic_title = comic.name))]
+/// 把整本漫画导出为 CBZ。
 pub fn cbz(app: &AppHandle, comic: &Comic) -> eyre::Result<()> {
     let comic_id = comic.id;
     let comic_title = &comic.name;
@@ -65,6 +67,7 @@ pub fn cbz(app: &AppHandle, comic: &Comic) -> eyre::Result<()> {
 #[allow(clippy::cast_possible_wrap)]
 #[allow(clippy::cast_possible_truncation)]
 #[instrument(level = "error", skip_all, fields(comic_id = comic.id, comic_title = comic.name))]
+/// 把指定章节导出为 CBZ。
 pub fn cbz_chapters(app: &AppHandle, comic: &Comic, chapter_ids: Vec<i64>) -> eyre::Result<()> {
     let comic_id = comic.id;
     let comic_title = &comic.name;
@@ -87,6 +90,7 @@ pub fn cbz_chapters(app: &AppHandle, comic: &Comic, chapter_ids: Vec<i64>) -> ey
 #[allow(clippy::cast_possible_truncation)]
 #[allow(clippy::too_many_lines)]
 #[instrument(level = "error", skip_all, fields(skip_mode = ?skip_mode))]
+/// CBZ 导出的内部实现。
 fn cbz_internal(
     app: &AppHandle,
     comic: &Comic,
@@ -272,6 +276,7 @@ fn cbz_internal(
         chapter_export_dir = %chapter_export_dir.display()
     )
 )]
+/// 把封面复制到导出目录。
 fn copy_cover(comic: &Comic, chapter_export_dir: &Path) -> eyre::Result<()> {
     let src_cover_path = comic.get_cover_path().wrap_err("获取封面路径失败")?;
     let cover_filename = src_cover_path

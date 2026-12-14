@@ -1,3 +1,5 @@
+//! 日志初始化、文件轮转、级别热更新与清理。
+
 use std::{
     io::{IsTerminal, Write},
     path::PathBuf,
@@ -32,12 +34,14 @@ struct LogEventWriter {
 }
 
 impl Write for LogEventWriter {
+    /// 把日志字节写入底层文件。
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
         let json_raw = String::from_utf8_lossy(buf).to_string();
         let _ = LogEvent { json_raw }.emit(&self.app);
         Ok(buf.len())
     }
 
+    /// 刷新底层日志文件缓冲。
     fn flush(&mut self) -> std::io::Result<()> {
         Ok(())
     }
@@ -50,6 +54,7 @@ struct LogEventWriterFactory {
 impl MakeWriter<'_> for LogEventWriterFactory {
     type Writer = LogEventWriter;
 
+    /// 为指定日志级别创建文件写入器。
     fn make_writer(&self) -> Self::Writer {
         LogEventWriter {
             app: self.app.clone(),
@@ -62,6 +67,7 @@ static SET_LOG_LEVEL_FN: OnceLock<Box<dyn Fn(Level) -> eyre::Result<()> + Send +
     OnceLock::new();
 static GUARD: OnceLock<parking_lot::Mutex<Option<WorkerGuard>>> = OnceLock::new();
 
+/// 把业务日志级别转换为 tracing 级别。
 fn to_tracing_level(level: LogLevel) -> Level {
     match level {
         LogLevel::Trace => Level::TRACE,
@@ -79,6 +85,7 @@ fn app_targets(lib_target: &str, level: Level) -> Targets {
         .with_target("jmcomic_server", level)
 }
 
+/// 初始化 tracing：控制台、文件日志、前端日志事件和级别过滤。
 #[tracing::instrument(level = "error", skip_all)]
 pub fn init(app: &AppHandle) -> eyre::Result<()> {
     let lib_module_path = module_path!();
@@ -140,11 +147,13 @@ pub fn init(app: &AppHandle) -> eyre::Result<()> {
     Ok(())
 }
 
+/// 配置变更后重建文件日志层。
 #[tracing::instrument(level = "error", skip_all)]
 pub fn reload_file_logger() -> eyre::Result<()> {
     RELOAD_FN.get().ok_or_eyre("RELOAD_FN未初始化")?()
 }
 
+/// 热更新日志级别。
 #[tracing::instrument(level = "error", skip_all)]
 pub fn set_log_level(level: LogLevel) -> eyre::Result<()> {
     let set_level = SET_LOG_LEVEL_FN
@@ -154,6 +163,7 @@ pub fn set_log_level(level: LogLevel) -> eyre::Result<()> {
 }
 
 #[tracing::instrument(level = "error", skip_all)]
+/// 创建按天滚动的文件日志层。
 fn create_file_layer<S>(
     app: &AppHandle,
 ) -> eyre::Result<(Box<dyn Layer<S> + Send + Sync>, Option<WorkerGuard>)>
@@ -191,6 +201,7 @@ where
     Ok((Box::new(file_layer), Some(guard)))
 }
 
+/// 返回并确保日志目录存在。
 pub fn logs_dir(app: &AppHandle) -> eyre::Result<PathBuf> {
     Ok(app.paths().logs_dir.clone())
 }

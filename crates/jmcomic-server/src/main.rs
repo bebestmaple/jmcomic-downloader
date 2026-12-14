@@ -17,6 +17,7 @@ use tokio::net::TcpListener;
 use tracing::{info, warn};
 
 #[tokio::main]
+/// 启动服务端：初始化路径、数据库、路由和后台任务。
 async fn main() -> eyre::Result<()> {
     if std::env::args().nth(1).as_deref() == Some("reset-admin-password") {
         return reset_admin_password();
@@ -86,6 +87,7 @@ async fn main() -> eyre::Result<()> {
     Ok(())
 }
 
+/// 启动 JM 自动登录后台任务。
 fn spawn_jm_auto_login(app: AppHandle) {
     tokio::spawn(async move {
         let (username, password) = {
@@ -102,6 +104,7 @@ fn spawn_jm_auto_login(app: AppHandle) {
     });
 }
 
+/// 获取单实例运行锁，避免重复启动。
 fn acquire_instance_lock(paths: &AppPaths) -> eyre::Result<std::fs::File> {
     let lock_path = paths.data_dir.join(".lock");
     let file = OpenOptions::new()
@@ -119,6 +122,7 @@ fn acquire_instance_lock(paths: &AppPaths) -> eyre::Result<std::fs::File> {
     Ok(file)
 }
 
+/// 重置管理员密码并输出新密码。
 fn reset_admin_password() -> eyre::Result<()> {
     let paths = AppPaths::from_env()?;
     let db = Database::open(&paths.db_path, &paths)?;
@@ -131,6 +135,7 @@ fn reset_admin_password() -> eyre::Result<()> {
     Ok(())
 }
 
+/// 等待 Ctrl+C 或 SIGTERM 后触发优雅退出。
 async fn shutdown_signal() {
     let ctrl_c = async {
         if let Err(err) = tokio::signal::ctrl_c().await {

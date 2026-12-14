@@ -15,6 +15,7 @@ const error = ref('')
 
 const version = __APP_VERSION__
 
+/** 提交 Web 管理员登录表单。 */
 async function submit() {
   if (loading.value) return
   error.value = ''

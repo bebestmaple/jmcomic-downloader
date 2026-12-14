@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
+/// 下载图片格式；影响扩展名和编码方式。
 #[derive(Debug, Default, Copy, Clone, PartialEq, Serialize, Deserialize, Type)]
 pub enum DownloadFormat {
     #[default]
@@ -10,6 +11,7 @@ pub enum DownloadFormat {
 }
 
 impl DownloadFormat {
+    /// 返回该格式对应的文件扩展名。
     pub fn extension(self) -> &'static str {
         match self {
             DownloadFormat::Jpeg => "jpg",
@@ -18,6 +20,7 @@ impl DownloadFormat {
         }
     }
 
+    /// 转换为 `image` crate 的图片格式。
     pub fn to_image_format(self) -> image::ImageFormat {
         match self {
             DownloadFormat::Jpeg => image::ImageFormat::Jpeg,
@@ -31,11 +34,13 @@ impl DownloadFormat {
 mod tests {
     use super::*;
 
+    /// 测试用例：默认格式是 jpeg。
     #[test]
     fn 默认格式是_jpeg() {
         assert_eq!(DownloadFormat::default(), DownloadFormat::Jpeg);
     }
 
+    /// 测试用例：每种格式的扩展名与图片格式对应。
     #[test]
     fn 每种格式的扩展名与图片格式对应() {
         assert_eq!(DownloadFormat::Jpeg.extension(), "jpg");
@@ -56,6 +61,7 @@ mod tests {
         );
     }
 
+    /// 测试用例：序列化使用枚举名。
     #[test]
     fn 序列化使用枚举名() {
         let json = serde_json::to_string(&DownloadFormat::Webp).unwrap();

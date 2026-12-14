@@ -14,6 +14,7 @@ use crate::{
     utils,
 };
 
+/// 收藏夹分页结果，包含漫画列表、文件夹和总数。
 #[derive(Default, Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct GetFavoriteResult {
@@ -24,6 +25,7 @@ pub struct GetFavoriteResult {
 }
 
 impl GetFavoriteResult {
+    /// 把收藏夹响应转换为分页结果。
     #[instrument(level = "error", skip_all)]
     pub fn from_resp_data(
         app: &AppHandle,
@@ -50,6 +52,7 @@ impl GetFavoriteResult {
     }
 }
 
+/// 收藏夹中的漫画条目。
 #[derive(Default, Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct ComicInFavorite {
@@ -67,6 +70,7 @@ pub struct ComicInFavorite {
 }
 
 impl ComicInFavorite {
+    /// 把收藏夹响应转换为领域结果。
     pub fn from_resp_data(
         resp_data: ComicInFavoriteRespData,
         id_to_dir_map: &HashMap<i64, PathBuf>,
@@ -92,6 +96,7 @@ impl ComicInFavorite {
         Ok(comic)
     }
 
+    /// 根据本地目录映射标记已下载漫画。
     pub fn update_fields(&mut self, id_to_dir_map: &HashMap<i64, PathBuf>) {
         if let Some(comic_download_dir) = id_to_dir_map.get(&self.id) {
             self.comic_download_dir = comic_download_dir.clone();
@@ -108,6 +113,7 @@ mod tests {
         test_support::TestApp,
     };
 
+    /// 测试辅助：favorite resp。
     fn favorite_resp(id: &str, total: &str) -> GetFavoriteRespData {
         GetFavoriteRespData {
             list: vec![ComicInFavoriteRespData {
@@ -137,6 +143,7 @@ mod tests {
         }
     }
 
+    /// 测试用例：收藏结果解析并标记已下载。
     #[test]
     fn 收藏结果解析并标记已下载() {
         let app = TestApp::new();
@@ -157,6 +164,7 @@ mod tests {
         assert_eq!(result.list[0].latest_ep.as_deref(), Some("第2话"));
     }
 
+    /// 测试用例：未下载的收藏保持空目录。
     #[test]
     fn 未下载的收藏保持空目录() {
         let app = TestApp::new();
@@ -165,6 +173,7 @@ mod tests {
         assert!(result.list[0].comic_download_dir.as_os_str().is_empty());
     }
 
+    /// 测试用例：id 非法时报错。
     #[test]
     fn id_非法时报错() {
         let app = TestApp::new();
@@ -173,6 +182,7 @@ mod tests {
         assert!(err.to_string().contains("解析为i64失败"));
     }
 
+    /// 测试用例：total 非法时报错。
     #[test]
     fn total_非法时报错() {
         let app = TestApp::new();

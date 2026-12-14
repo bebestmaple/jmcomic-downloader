@@ -1,3 +1,5 @@
+//! PDF/CBZ 导出公共入口与按漫画串行锁。
+
 mod cbz;
 mod pdf;
 
@@ -16,6 +18,7 @@ use tracing::instrument;
 use crate::{extensions::PathIsImg, types::ChapterInfo};
 
 /// 导出互斥锁管理器，确保同一漫画的导出操作串行执行
+/// 按漫画 ID 控制的导出互斥锁。
 #[derive(Debug, Clone, Default)]
 pub struct ComicExportLock {
     /// 正在导出的漫画 ID 集合
@@ -23,6 +26,7 @@ pub struct ComicExportLock {
 }
 
 impl ComicExportLock {
+    /// 创建空的导出锁。
     pub fn new() -> Self {
         Self {
             locked_comic_ids: Arc::new(Mutex::new(HashSet::new())),
@@ -45,12 +49,14 @@ impl ComicExportLock {
     }
 }
 
+/// 导出锁守卫，离开作用域时自动释放。
 pub struct ComicExportLockGuard {
     lock: ComicExportLock,
     comic_id: i64,
 }
 
 impl Drop for ComicExportLockGuard {
+    /// 离开作用域时自动释放导出锁。
     fn drop(&mut self) {
         self.lock.release(self.comic_id);
     }
@@ -63,6 +69,7 @@ pub enum ExportFormat {
 }
 
 impl ExportFormat {
+    /// 返回导出格式对应的文件扩展名。
     pub fn extension(&self) -> &str {
         match self {
             ExportFormat::Pdf => "pdf",
@@ -101,6 +108,7 @@ fn get_downloaded_chapters_by_ids(
     skip_all,
     fields(images_dir = %images_dir.display(), must_be_common_img = must_be_common_img)
 )]
+/// 扫描章节目录中的图片并按自然顺序返回。
 fn get_image_paths(images_dir: &Path, must_be_common_img: bool) -> eyre::Result<Vec<PathBuf>> {
     let mut image_paths: Vec<PathBuf> = std::fs::read_dir(images_dir)
         .wrap_err(format!("读取目录`{}`失败", images_dir.display()))?
@@ -137,6 +145,7 @@ mod tests {
         types::{ChapterInfo, Comic},
     };
 
+    /// 测试辅助：write jpeg。
     fn write_jpeg(path: &Path) {
         let image = image::RgbImage::from_pixel(6, 4, image::Rgb([180, 40, 40]));
         image.save(path).expect("写入测试图片");
@@ -178,6 +187,7 @@ mod tests {
         app.app.events().subscribe()
     }
 
+    /// 测试辅助：drain。
     fn drain(mut receiver: tokio::sync::broadcast::Receiver<CoreEvent>) -> Vec<CoreEvent> {
         let mut events = Vec::new();
         while let Ok(event) = receiver.try_recv() {
@@ -186,6 +196,7 @@ mod tests {
         events
     }
 
+    /// 测试用例：导出锁互斥且可以重复释放。
     #[test]
     fn 导出锁互斥且可以重复释放() {
         let lock = ComicExportLock::new();
@@ -198,6 +209,7 @@ mod tests {
         lock.release(1);
     }
 
+    /// 测试用例：导出锁 guard 在 drop 时释放。
     #[test]
     fn 导出锁_guard_在_drop_时释放() {
         let lock = ComicExportLock::new();
@@ -212,12 +224,14 @@ mod tests {
         assert!(lock.try_acquire(9));
     }
 
+    /// 测试用例：导出格式扩展名。
     #[test]
     fn 导出格式扩展名() {
         assert_eq!(ExportFormat::Pdf.extension(), "pdf");
         assert_eq!(ExportFormat::Cbz.extension(), "cbz");
     }
 
+    /// 测试用例：只导出已下载章节。
     #[test]
     fn 只导出已下载章节() {
         let chapters = vec![
@@ -242,6 +256,7 @@ mod tests {
         assert_eq!(downloaded[0].chapter_id, 1);
     }
 
+    /// 测试用例：按 id 过滤已下载章节。
     #[test]
     fn 按_id_过滤已下载章节() {
         let chapters = vec![
@@ -266,6 +281,7 @@ mod tests {
         assert_eq!(selected[0].chapter_id, 1);
     }
 
+    /// 测试用例：图片路径按自然顺序排列且过滤非图片。
     #[test]
     fn 图片路径按自然顺序排列且过滤非图片() {
         let dir = tempfile::tempdir().unwrap();
@@ -287,6 +303,7 @@ mod tests {
             .all(|path| path.extension().and_then(|ext| ext.to_str()) != Some("gif")));
     }
 
+    /// 测试用例：读取不存在的图片目录报错。
     #[test]
     fn 读取不存在的图片目录报错() {
         let app = TestApp::new();
@@ -294,6 +311,7 @@ mod tests {
         assert!(err.to_string().contains("读取目录"));
     }
 
+    /// 测试用例：导出 cbz 写入 comicinfo 图片和章节状态。
     #[test]
     fn 导出_cbz_写入_comicinfo_图片和章节状态() {
         let app = TestApp::new();
@@ -341,6 +359,7 @@ mod tests {
             .any(|event| event.event == "export-cbz-event" && event.data["event"] == "End"));
     }
 
+    /// 测试用例：导出 cbz 缺少章节目录时报错并补发错误事件。
     #[test]
     fn 导出_cbz_缺少章节目录时报错并补发错误事件() {
         let app = TestApp::new();
@@ -355,6 +374,7 @@ mod tests {
             .any(|event| event.event == "export-cbz-event" && event.data["event"] == "Error"));
     }
 
+    /// 测试用例：导出 cbz 时重复导出会被锁拒绝。
     #[test]
     fn 导出_cbz_时重复导出会被锁拒绝() {
         let app = TestApp::new();
@@ -365,6 +385,7 @@ mod tests {
         app.app.get_export_lock().release(comic.id);
     }
 
+    /// 测试用例：导出 cbz 跳过模式生效。
     #[test]
     fn 导出_cbz_跳过模式生效() {
         let app = TestApp::new();
@@ -392,6 +413,7 @@ mod tests {
         );
     }
 
+    /// 测试用例：指定章节导出 cbz。
     #[test]
     fn 指定章节导出_cbz() {
         let app = TestApp::new();
@@ -401,6 +423,7 @@ mod tests {
         assert!(app.export_dir().join("测试漫画/cbz/第2话.cbz").exists());
     }
 
+    /// 测试用例：导出 pdf 生成章节文件并合并。
     #[test]
     fn 导出_pdf_生成章节文件并合并() {
         let app = TestApp::new();
@@ -426,6 +449,7 @@ mod tests {
         }
     }
 
+    /// 测试用例：导出 pdf 可以关闭合并。
     #[test]
     fn 导出_pdf_可以关闭合并() {
         let app = TestApp::new();
@@ -438,6 +462,7 @@ mod tests {
         assert!(!app.export_dir().join("测试漫画/测试漫画.pdf").exists());
     }
 
+    /// 测试用例：跳过已存在文件时仍可合并旧文件。
     #[test]
     fn 跳过已存在文件时仍可合并旧文件() {
         let app = TestApp::new();
@@ -451,6 +476,7 @@ mod tests {
         assert!(app.export_dir().join("测试漫画/测试漫画.pdf").exists());
     }
 
+    /// 测试用例：导出 pdf 缺少章节目录时报错。
     #[test]
     fn 导出_pdf_缺少章节目录时报错() {
         let app = TestApp::new();
@@ -459,6 +485,7 @@ mod tests {
         assert!(pdf(&app.app, &comic).is_err());
     }
 
+    /// 测试用例：指定章节导出 pdf 不合并。
     #[test]
     fn 指定章节导出_pdf_不合并() {
         let app = TestApp::new();
@@ -469,6 +496,7 @@ mod tests {
         assert!(!app.export_dir().join("测试漫画/测试漫画.pdf").exists());
     }
 
+    /// 测试用例：空章节列表导出直接结束。
     #[test]
     fn 空章节列表导出直接结束() {
         let app = TestApp::new();
@@ -477,6 +505,7 @@ mod tests {
         pdf(&app.app, &comic).unwrap();
     }
 
+    /// 测试用例：章节相对目录计算异常路径会报错。
     #[test]
     fn 章节相对目录计算异常路径会报错() {
         let app = TestApp::new();

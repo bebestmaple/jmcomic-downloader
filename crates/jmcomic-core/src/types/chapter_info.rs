@@ -12,6 +12,7 @@ use crate::{config::DirNameNormalization, utils};
 
 use super::Comic;
 
+/// 章节领域模型：章节 ID、标题、顺序、图片清单和本地下载/导出状态。
 #[derive(Default, Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 #[serde(default)]
@@ -39,6 +40,7 @@ impl ChapterInfo {
             order = self.order
         )
     )]
+    /// 返回章节目录名；要求章节已有下载目录。
     pub fn get_chapter_download_dir_name(&self) -> eyre::Result<String> {
         let chapter_download_dir = self
             .chapter_download_dir
@@ -66,6 +68,7 @@ impl ChapterInfo {
             order = self.order
         )
     )]
+    /// 把章节元数据写入章节目录，供扫描和恢复使用。
     pub fn save_chapter_metadata(&self) -> eyre::Result<()> {
         let mut chapter_info = self.clone();
         // 将 is_downloaded 和 chapter_download_dir 字段设置为 None，
@@ -108,6 +111,7 @@ impl ChapterInfo {
             order = self.order
         )
     )]
+    /// 返回章节相对于漫画根目录的路径，并校验没有越界。
     pub fn get_chapter_relative_dir(&self, comic: &Comic) -> eyre::Result<PathBuf> {
         let comic_download_dir = comic
             .comic_download_dir
@@ -143,6 +147,7 @@ impl ChapterInfo {
             order = fmt_params.order
         )
     )]
+    /// 按目录格式模板生成章节目录，并过滤非法字符。
     pub fn format_chapter_download_dir(
         fmt_params: &DirFmtParams,
         download_dir: &Path,
@@ -199,6 +204,7 @@ impl ChapterInfo {
             order = self.order
         )
     )]
+    /// 返回章节下载使用的临时目录路径。
     pub fn get_temp_download_dir(&self) -> eyre::Result<PathBuf> {
         let chapter_download_dir = self
             .chapter_download_dir
@@ -219,6 +225,7 @@ impl ChapterInfo {
     }
 }
 
+/// 下载目录格式渲染所需的漫画与章节字段。
 #[derive(Default, Debug, PartialEq, Clone, Serialize, Deserialize, Type)]
 pub struct DirFmtParams {
     pub comic_id: i64,
@@ -234,6 +241,7 @@ mod tests {
     use super::*;
     use crate::test_support::TestApp;
 
+    /// 测试辅助：sample chapter。
     fn sample_chapter() -> ChapterInfo {
         ChapterInfo {
             chapter_id: 11,
@@ -246,6 +254,7 @@ mod tests {
         }
     }
 
+    /// 测试用例：缺少下载目录时取目录名报错。
     #[test]
     fn 缺少下载目录时取目录名报错() {
         let chapter = sample_chapter();
@@ -253,6 +262,7 @@ mod tests {
         assert!(err.to_string().contains("chapter_download_dir"));
     }
 
+    /// 测试用例：取目录名成功。
     #[test]
     fn 取目录名成功() {
         let mut chapter = sample_chapter();
@@ -260,6 +270,7 @@ mod tests {
         assert_eq!(chapter.get_chapter_download_dir_name().unwrap(), "第1话");
     }
 
+    /// 测试用例：保存章节元数据会忽略运行时字段。
     #[test]
     fn 保存章节元数据会忽略运行时字段() {
         let app = TestApp::new();
@@ -276,12 +287,14 @@ mod tests {
         assert!(!raw.contains("isPdfExported") || raw.contains("\"isPdfExported\": true"));
     }
 
+    /// 测试用例：保存章节元数据缺少目录时失败。
     #[test]
     fn 保存章节元数据缺少目录时失败() {
         let chapter = sample_chapter();
         assert!(chapter.save_chapter_metadata().is_err());
     }
 
+    /// 测试用例：章节相对目录需要漫画目录。
     #[test]
     fn 章节相对目录需要漫画目录() {
         let chapter = sample_chapter();
@@ -297,6 +310,7 @@ mod tests {
         assert!(chapter.get_chapter_relative_dir(&comic).is_err());
     }
 
+    /// 测试用例：章节相对目录取子路径。
     #[test]
     fn 章节相对目录取子路径() {
         let comic = Comic {
@@ -311,6 +325,7 @@ mod tests {
         );
     }
 
+    /// 测试用例：章节不在漫画目录下时报错。
     #[test]
     fn 章节不在漫画目录下时报错() {
         let comic = Comic {
@@ -322,6 +337,7 @@ mod tests {
         assert!(chapter.get_chapter_relative_dir(&comic).is_err());
     }
 
+    /// 测试辅助：fmt params。
     fn fmt_params() -> DirFmtParams {
         DirFmtParams {
             comic_id: 5,
@@ -333,6 +349,7 @@ mod tests {
         }
     }
 
+    /// 测试用例：按格式生成章节目录。
     #[test]
     fn 按格式生成章节目录() {
         let dir = ChapterInfo::format_chapter_download_dir(
@@ -345,6 +362,7 @@ mod tests {
         assert_eq!(dir, Path::new("/data/downloads/作者/漫画名/第3话"));
     }
 
+    /// 测试用例：目录名会过滤非法字符并去掉末尾点。
     #[test]
     fn 目录名会过滤非法字符并去掉末尾点() {
         let mut params = fmt_params();
@@ -363,6 +381,7 @@ mod tests {
         assert!(!name.ends_with('.'));
     }
 
+    /// 测试用例：目录名支持简繁转换。
     #[test]
     fn 目录名支持简繁转换() {
         let params = fmt_params();
@@ -376,6 +395,7 @@ mod tests {
         assert_eq!(dir, Path::new("/d/漫畫名/第3話"));
     }
 
+    /// 测试用例：少于两级目录时报错。
     #[test]
     fn 少于两级目录时报错() {
         let err = ChapterInfo::format_chapter_download_dir(
@@ -397,6 +417,7 @@ mod tests {
         .is_err());
     }
 
+    /// 测试用例：未知占位符报错。
     #[test]
     fn 未知占位符报错() {
         let err = ChapterInfo::format_chapter_download_dir(
@@ -409,6 +430,7 @@ mod tests {
         assert!(err.to_string().contains("格式化目录名失败"));
     }
 
+    /// 测试用例：临时下载目录带下载中前缀。
     #[test]
     fn 临时下载目录带下载中前缀() {
         let mut chapter = sample_chapter();
@@ -419,12 +441,14 @@ mod tests {
         );
     }
 
+    /// 测试用例：临时下载目录缺少章节目录时报错。
     #[test]
     fn 临时下载目录缺少章节目录时报错() {
         let chapter = sample_chapter();
         assert!(chapter.get_temp_download_dir().is_err());
     }
 
+    /// 测试用例：反序列化时缺失字段使用默认值。
     #[test]
     fn 反序列化时缺失字段使用默认值() {
         let chapter: ChapterInfo =

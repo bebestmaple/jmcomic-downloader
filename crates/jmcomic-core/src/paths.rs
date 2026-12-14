@@ -1,8 +1,11 @@
+//! 环境变量到运行目录的映射与路径边界判断。
+
 use std::path::{Path, PathBuf};
 
 use eyre::{eyre, WrapErr};
 
 /// 服务端所有可写目录。路径只从环境变量读取，前端不能提交任意服务器路径。
+/// 应用运行所需的全部目录和文件路径。
 #[derive(Debug, Clone)]
 pub struct AppPaths {
     pub data_dir: PathBuf,
@@ -16,6 +19,7 @@ pub struct AppPaths {
 }
 
 impl AppPaths {
+    /// 从环境变量读取路径；未设置的项回退到数据目录下的默认子目录。
     pub fn from_env() -> eyre::Result<Self> {
         let default_data_dir = if cfg!(windows) {
             PathBuf::from("./data")
@@ -46,6 +50,7 @@ impl AppPaths {
         Ok(paths)
     }
 
+    /// 创建所有运行目录，供启动阶段调用。
     pub fn create_dirs(&self) -> eyre::Result<()> {
         for dir in [
             &self.data_dir,
@@ -63,19 +68,23 @@ impl AppPaths {
         Ok(())
     }
 
+    /// 判断路径是否位于下载目录内，用于文件接口边界校验。
     pub fn is_in_download_dir(&self, path: &Path) -> bool {
         path.starts_with(&self.download_dir)
     }
 
+    /// 判断路径是否位于导出目录内。
     pub fn is_in_export_dir(&self, path: &Path) -> bool {
         path.starts_with(&self.export_dir)
     }
 
+    /// 判断路径是否位于日志目录内。
     pub fn is_in_logs_dir(&self, path: &Path) -> bool {
         path.starts_with(&self.logs_dir)
     }
 }
 
+/// 读取非空环境变量并转换为路径。
 fn env_path(name: &str) -> Option<PathBuf> {
     std::env::var_os(name)
         .filter(|value| !value.is_empty())
@@ -93,6 +102,7 @@ mod tests {
     struct EnvGuard(Vec<&'static str>);
 
     impl EnvGuard {
+        /// 测试辅助：clear。
         fn clear(names: &[&'static str]) -> Self {
             for name in names {
                 std::env::remove_var(name);
@@ -102,6 +112,7 @@ mod tests {
     }
 
     impl Drop for EnvGuard {
+        /// 测试辅助：drop。
         fn drop(&mut self) {
             for name in &self.0 {
                 std::env::remove_var(name);
@@ -120,6 +131,7 @@ mod tests {
         "STATIC_DIR",
     ];
 
+    /// 测试用例：默认路径全部挂在数据目录下。
     #[test]
     fn 默认路径全部挂在数据目录下() {
         let _lock = ENV_LOCK.lock().unwrap();
@@ -140,6 +152,7 @@ mod tests {
         assert!(paths.db_path.parent().unwrap().is_dir());
     }
 
+    /// 测试用例：单项环境变量覆盖默认值且空值被忽略。
     #[test]
     fn 单项环境变量覆盖默认值且空值被忽略() {
         let _lock = ENV_LOCK.lock().unwrap();
@@ -164,6 +177,7 @@ mod tests {
         assert_eq!(paths.static_dir, temp.path().join("web"));
     }
 
+    /// 测试用例：路径无法创建时报错。
     #[test]
     fn 路径无法创建时报错() {
         let _lock = ENV_LOCK.lock().unwrap();
@@ -177,6 +191,7 @@ mod tests {
         assert!(err.to_string().contains("创建目录"));
     }
 
+    /// 测试用例：判断路径归属。
     #[test]
     fn 判断路径归属() {
         let root = Path::new("/data");
