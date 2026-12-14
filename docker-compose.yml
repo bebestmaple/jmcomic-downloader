@@ -20,6 +20,8 @@ services:
     volumes:
       # 首次启动前确保宿主机目录对 UID 1000 可写：sudo chown -R 1000:1000 ./data
       - ./data:/data
+    # 停止时给正在写入的章节留出收尾时间，避免留下 .part 文件
+    stop_grace_period: 30s
     # 避免 Docker 自身的 json-file 日志无限增长；应用文件日志的保留天数在设置页调整
     logging:
       driver: json-file

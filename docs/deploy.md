@@ -1,0 +1,297 @@
+# 部署手册
+
+面向 NAS 或个人服务器的自托管部署。单管理员、HTTP、SQLite，不需要额外的数据库、Redis 或消息队列，一个容器 + 一个数据目录即可运行。
+
+如果你只想先跑起来看效果，直接跳到「3. 准备 compose 与 .env」；第一次部署建议从头读一遍，尤其是目录权限和备份两节。
+
+## 1. 部署前确认
+
+| 项目 | 要求 | 检查命令 |
+| --- | --- | --- |
+| 架构 | `linux/amd64` 或 `linux/arm64` | `uname -m`（`x86_64` / `aarch64`） |
+| Docker | Engine 20.10+，建议 24+ | `docker version` |
+| Compose | v2 插件（`docker compose`） | `docker compose version` |
+| 端口 | 默认 `9063`，可改 | `ss -lntp \| grep 9063` |
+| 磁盘 | 下载目录 + 导出目录 + 缓存 | `df -h` |
+
+低配设备（1 核 512MB）可以跑，但阅读时开启图片转码会明显吃 CPU，建议保持默认关闭。
+
+## 2. 获取镜像
+
+镜像发布在 GitHub Container Registry：
+
+```bash
+docker pull ghcr.io/bebestmaple/jmcomic-downloader:reader
+```
+
+标签含义：
+
+| 标签 | 来源 | 用途 |
+| --- | --- | --- |
+| `latest` | 推送 `v*` 标签时的最新正式版 | 想跟稳定版就用它 |
+| `1.2.3`、`1.2` | 推送 `v*` 标签 | 固定版本，升级可控 |
+| `reader` | `reader` 分支最新提交 | 功能分支试用 |
+| `sha-a1b2c3d` | 单个提交 | 精确回滚到某次构建 |
+
+镜像同时发布 `amd64` 与 `arm64`，`docker pull` 会自动选择匹配当前机器的架构。想确认拉到的架构：
+
+```bash
+docker image inspect ghcr.io/bebestmaple/jmcomic-downloader:reader \
+  --format '{{.Architecture}}/{{.Os}}'
+```
+
+**拉取报 `denied` 或 `unauthorized`**：说明 GHCR 上的包还是私有的。两种做法，任选其一：
+
+- 在 GitHub 仓库的 `Packages` 页面把该镜像的可见性改成 `Public`，之后匿名可拉。
+- 保持私有，用带 `read:packages` 权限的 PAT 登录后再拉：
+
+```bash
+echo '<你的PAT>' | docker login ghcr.io -u <你的GitHub用户名> --password-stdin
+```
+
+**大陆网络拉不动 GHCR**：不要随便用第三方公共加速站（镜像内容不可控）。稳妥做法是自己中转一次：
+
+```bash
+# 在能访问 GHCR 的机器上
+docker pull ghcr.io/bebestmaple/jmcomic-downloader:reader
+docker save ghcr.io/bebestmaple/jmcomic-downloader:reader -o jmcomic-reader.tar
+# 拷到 NAS 后
+docker load -i jmcomic-reader.tar
+```
+
+或者把镜像 `docker tag` 到你自己的 Harbor / Nexus / 私有 registry 再推上去，NAS 从内网仓库拉。
+
+## 3. 准备 compose 与 .env
+
+新建一个部署目录，例如 `/srv/jmcomic`，在里面放两个文件。
+
+`compose.yaml`：
+
+```yaml
+services:
+  jmcomic:
+    image: ghcr.io/bebestmaple/jmcomic-downloader:reader
+    container_name: jmcomic-downloader
+    restart: unless-stopped
+    ports:
+      # 左边是宿主机端口，想换端口改这里（同时改下面的 PORT）
+      - "9063:9063"
+    environment:
+      ADMIN_USERNAME: ${ADMIN_USERNAME}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD}
+      PORT: "9063"
+      TZ: Asia/Shanghai
+    volumes:
+      # 配置、数据库、日志、阅读缓存都在这一个目录里
+      - ./data:/data
+    # 停止时给正在写入的章节留出收尾时间
+    stop_grace_period: 30s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+```
+
+`.env`：
+
+```dotenv
+ADMIN_USERNAME=admin
+ADMIN_PASSWORD=换成一个足够长的密码
+```
+
+`ADMIN_PASSWORD` 至少 8 位（服务端强制），建议 12 位以上，不要用站内其他站点的同款密码。
+
+容器内进程以 UID 1000 运行，数据目录必须对 1000 可写：
+
+```bash
+sudo mkdir -p /srv/jmcomic/data
+sudo chown -R 1000:1000 /srv/jmcomic/data
+```
+
+群晖、威联通上如果 `1000` 已经被系统占用或你希望用别的用户，可以在 compose 里加 `user: "1026:100"`（换成你自己的 `id -u`:`id -g`），但目录属主也要跟着改；两者不一致会直接报「Permission denied」并退出。
+
+## 4. 首次启动
+
+```bash
+cd /srv/jmcomic
+docker compose config      # 先确认变量都替换成功
+docker compose up -d
+docker compose logs -f --tail 100
+```
+
+正常日志里会出现两行关键信息：
+
+```
+已初始化管理员账号  username=admin
+JMComic Web 服务已启动  addr=0.0.0.0:9063
+```
+
+浏览器打开 `http://<服务器IP>:9063`，用 `.env` 里的账号登录。
+
+首次启动做了这些事，都属于预期行为：
+
+- 在 `data/db/jmcomic.db` 建库、建表；在 `data/secrets/jm.key` 生成配置加密密钥。
+- 用 `ADMIN_USERNAME` / `ADMIN_PASSWORD` 创建唯一管理员（Argon2id 哈希）。**数据库里已有管理员后这两个变量会被忽略**，可以从 `.env` 删掉。
+- 执行一次启动清理：清理上次中断留下的 `.part` 文件、0 字节图片、超期的孤儿临时目录。
+- 把上次退出时还在运行的下载任务恢复为继续下载；导出任务标记为中断，需要你重新发起。
+
+健康检查：
+
+```bash
+curl -s http://127.0.0.1:9063/health
+# {"status":"ok","version":"reader-a1b2c3d","uptimeSeconds":12}
+```
+
+`version` 是构建时注入的，能直接对上镜像标签，反馈问题时带上它。
+
+## 5. 数据目录与环境变量
+
+容器内默认布局：
+
+| 路径 | 用途 | 覆盖变量 |
+| --- | --- | --- |
+| `/data/downloads` | 漫画下载目录 | `DOWNLOAD_DIR` |
+| `/data/exports` | CBZ/PDF 导出目录 | `EXPORT_DIR` |
+| `/data/tmp` | 临时文件、临时 ZIP | `TEMP_DIR` |
+| `/data/logs` | 文件日志（默认只输出到 stdout） | `LOG_DIR` |
+| `/data/db/jmcomic.db` | SQLite 数据库 | `DB_PATH` |
+| `/data/secrets/jm.key` | 配置加密密钥 | `SECRETS_DIR` |
+| `/data/cache/reader-images` | 阅读解压/转码缓存，可随时删 | — |
+
+常用变量：
+
+| 变量 | 默认值 | 说明 |
+| --- | --- | --- |
+| `ADMIN_USERNAME` / `ADMIN_PASSWORD` | 无 | 仅首次初始化需要，之后忽略 |
+| `PORT` | `9063` | 监听端口 |
+| `SERVER_ADDR` | 空 | 完整监听地址，优先级高于 `PORT`，如 `0.0.0.0:8080` |
+| `JM_SECRET_KEY` | 无 | Base64 的 32 字节密钥；不设置则自动生成 `jm.key` |
+| `COOKIE_SECURE` | `false` | 走 HTTPS 反代时设为 `true` |
+| `TZ` | 镜像内为 `Asia/Shanghai` | 影响日志时间与定时任务 |
+
+已经把漫画下载在别的盘上时，单独挂一个卷即可：
+
+```yaml
+    volumes:
+      - ./data:/data
+      - /volume1/media/comics:/data/downloads
+      - /volume1/media/exports:/data/exports
+```
+
+桌面版的下载目录可以直接这样挂进来：服务会扫描 `元数据.json` / `章节元数据.json` 识别已有漫画，不需要迁移数据库。挂载必须是可写，因为下载、导出、清理都要写这个目录。
+
+## 6. 反向代理（可选）
+
+内网直连 HTTP 就够了。需要公网访问时，在外层用 Nginx/Caddy 终止 TLS，并设置 `COOKIE_SECURE=true`。
+
+```nginx
+server {
+    listen 443 ssl;
+    server_name comic.example.com;
+    # ssl_certificate / ssl_certificate_key 自行配置
+
+    client_max_body_size 32m;
+
+    location / {
+        proxy_pass http://127.0.0.1:9063;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        # SSE 进度推送必须关闭缓冲，否则页面要等到连接结束才更新
+        proxy_buffering off;
+        proxy_cache off;
+        proxy_read_timeout 3600s;
+    }
+}
+```
+
+下载 PDF/CBZ 是流式响应，反向代理的读超时不要设得太短；`proxy_buffering off` 对阅读图片也更友好。
+
+## 7. 升级与回滚
+
+升级前先备份（见下一节），然后：
+
+```bash
+cd /srv/jmcomic
+docker compose pull
+docker compose up -d
+docker compose logs -f --tail 50
+```
+
+想精确控制版本，就把 compose 里的 `:reader` 换成 `:sha-a1b2c3d` 或 `:1.2.3`。回滚同理：改回旧标签，`docker compose up -d`。
+
+数据库升级由服务自动完成，升级前会在 `data/db/` 旁生成 `jmcomic-backup-*.db` 快照（保留最近 3 份）。跨大版本降级不保证兼容，回滚镜像时请同时恢复对应备份。
+
+## 8. 备份与恢复
+
+需要备份的只有数据目录，重点是三样：
+
+- `data/db/jmcomic.db`（配置、用户、会话、任务、阅读进度）
+- `data/secrets/jm.key`（JM 账号密码的加密密钥）
+- `data/downloads`、`data/exports`（漫画本体）
+
+在线备份数据库有两条路：
+
+1. 登录后在「设置 → 服务端设置」点「下载数据库备份」，后端用 `VACUUM INTO` 生成一致性快照，包含尚未落盘的 WAL 数据。
+2. 停机复制整个 `data`：`docker compose stop && tar czf backup.tgz data && docker compose start`。
+
+如果直接热拷贝文件，WAL 模式下要同时复制 `jmcomic.db`、`jmcomic.db-wal`、`jmcomic.db-shm` 三个文件，否则可能拿到不一致的状态。
+
+恢复：停容器 → 把备份放回原位 → 保持属主为 UID 1000 → 启动。**`jm.key` 丢了不会影响登录，但已保存的 JM 账号密码解不开**，需要在设置页重新登录一次 JM。
+
+SQLite 不要放在 NFS/SMB 上，网络文件系统的锁语义会让数据库损坏；下载目录放网络盘只是慢，数据库放网络盘会出事。
+
+## 9. 低配设备调优
+
+在「设置 → 阅读器」里调整，改完立即生效，不需要重启：
+
+- 关闭「阅读时转码」（默认关）。开启后服务端要解码再编码，双核 NAS 会明显卡顿。
+- Webtoon 预取页数默认 8；2 核或 2GB 内存以下设备首次打开会自动降到 4，可再手动降到 2–4。
+- 阅读缓存默认保留 24 小时、上限 512MB；磁盘紧张时把上限调到 128–256MB，或设为 `0` 不限制但记得定期清。
+- 导出 PDF/CBZ 是 CPU + 磁盘密集操作，低配设备上一次只导出一本。
+
+日常维护默认每 24 小时跑一次，启动时也会跑一次；它会清理超期导出、临时 ZIP、日志和阅读缓存，不需要额外配置 cron。
+
+## 10. 忘记密码
+
+```bash
+docker compose exec -e ADMIN_PASSWORD='新密码' jmcomic \
+  jmcomic-server reset-admin-password
+```
+
+用户名不是 `admin` 时再传一个 `-e ADMIN_USERNAME=你的用户名`。重置后所有已登录会话立即失效。
+
+## 11. 常见问题
+
+| 现象 | 原因 | 处理 |
+| --- | --- | --- |
+| 容器启动即退出，日志提示 `首次启动必须提供 ADMIN_PASSWORD` | 数据库里没有管理员，又没给环境变量 | 在 `.env` 补 `ADMIN_USERNAME` / `ADMIN_PASSWORD` |
+| `Permission denied` / `Read-only file system` | 数据目录属主不是 UID 1000 | `sudo chown -R 1000:1000 ./data`，或 compose 里指定 `user:` |
+| 页面 404 或白屏 | 镜像里没有前端产物 | 用官方镜像；自己构建时确认 `pnpm build` 成功 |
+| 登录成功后立刻掉线 | `COOKIE_SECURE=true` 但走的是 HTTP | 改回 `false`，或补上 HTTPS |
+| `docker pull` 报 `no matching manifest` | 架构不匹配（如 32 位 ARM） | 本项目只发 amd64/arm64；32 位 ARM 需自行构建 |
+| 端口被占用 | 宿主机已有服务 | 改 `.env` 的 `PORT` 和 compose 的端口映射，两处保持一致 |
+| 日志时间差 8 小时 | 容器时区 | 设置 `TZ=Asia/Shanghai` |
+| 下载一直失败 | 站点不可达或被限流 | 检查容器出口网络；在设置页确认 JM 登录状态 |
+| 阅读很卡、CPU 打满 | 开启了图片转码 | 关闭转码，或降低预取页数 |
+| 磁盘持续增长 | 导出文件/阅读缓存堆积 | 设置页开启导出自动清理（`0` 表示不清理），或手动清 `data/cache/reader-images` |
+
+看日志：`docker compose logs -f --tail 200`。需要长期留存时在设置页打开文件日志，并设置保留天数（默认 30 天）。
+
+## 12. 部署验收清单
+
+跑完下面这些，基本可以确认部署可用：
+
+- [ ] `curl /health` 返回 `status: ok`，`version` 与镜像标签对得上
+- [ ] 用管理员账号登录成功，刷新页面仍保持登录
+- [ ] 搜索能返回结果，收藏夹能打开
+- [ ] 下载 1 话，进度条实时更新（SSE 正常），文件落到 `data/downloads`
+- [ ] 暂停再继续、失败重试可用
+- [ ] 导出 CBZ，能从浏览器下载；导出目录出现文件
+- [ ] 阅读器能打开刚下载的章节，翻页、Webtoon、手机手势正常
+- [ ] 关闭浏览器重进，「继续阅读」回到上次页码
+- [ ] 重启容器，未完成的下载任务自动续跑
+- [ ] 设置页能下载数据库备份，文件可打开
