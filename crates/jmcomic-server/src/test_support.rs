@@ -250,3 +250,44 @@ pub fn test_paths(root: &std::path::Path) -> AppPaths {
         static_dir: root.join("static"),
     }
 }
+
+/// 为路由测试写入一本最小漫画（封面 + 一个已下载章节），返回漫画对象。
+pub fn seed_comic_for_routes(server: &TestServer, id: i64) -> jmcomic_core::types::Comic {
+    use jmcomic_core::types::{ChapterInfo, Comic};
+
+    let comic_dir = server.download_dir().join(format!("路由测试漫画{id}"));
+    std::fs::create_dir_all(&comic_dir).unwrap();
+    let image = image::RgbImage::from_pixel(2, 2, image::Rgb([1, 2, 3]));
+    let mut bytes = Vec::new();
+    image::DynamicImage::ImageRgb8(image)
+        .write_to(
+            &mut std::io::Cursor::new(&mut bytes),
+            image::ImageFormat::Jpeg,
+        )
+        .unwrap();
+    std::fs::write(comic_dir.join("cover.jpg"), &bytes).unwrap();
+    let chapter_dir = comic_dir.join("第1话");
+    std::fs::create_dir_all(&chapter_dir).unwrap();
+    std::fs::write(chapter_dir.join("1.jpg"), &bytes).unwrap();
+
+    let mut comic = Comic {
+        id,
+        name: format!("路由测试漫画{id}"),
+        comic_download_dir: Some(comic_dir.clone()),
+        ..Default::default()
+    };
+    comic.chapter_infos.push(ChapterInfo {
+        chapter_id: 1,
+        chapter_title: "第1话".to_string(),
+        order: 1,
+        is_downloaded: Some(true),
+        chapter_download_dir: Some(chapter_dir),
+        ..Default::default()
+    });
+    std::fs::write(
+        comic_dir.join("元数据.json"),
+        serde_json::to_string(&comic).unwrap(),
+    )
+    .unwrap();
+    comic
+}
