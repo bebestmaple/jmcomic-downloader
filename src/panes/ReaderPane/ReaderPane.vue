@@ -52,6 +52,8 @@ const settingsShowing = ref(false)
 const isFullscreen = ref(false)
 const webtoonScrollRef = ref<HTMLElement>()
 const pagedScrollRef = ref<HTMLElement>()
+const readerRootRef = ref<HTMLElement>()
+const progressOverride = ref<{ page: number; completed: boolean }>()
 
 let loadSeq = 0
 let saveTimer: number | undefined
@@ -61,6 +63,8 @@ let preloadImages: HTMLImageElement[] = []
 let touchStartX = 0
 let touchStartY = 0
 let touchActive = false
+let previousBodyOverflow = ''
+let webtoonPageElements: HTMLElement[] = []
 
 const session = computed(() => store.readerSession)
 const comic = computed(() => session.value?.comic)
@@ -156,9 +160,11 @@ watch(
   async (mode) => {
     if (mode === 'webtoon') {
       await nextTick()
+      refreshWebtoonPageElements()
       scrollToPage(page.value)
     } else {
       await nextTick()
+      webtoonPageElements = []
       pagedScrollRef.value?.scrollTo({ top: 0 })
     }
   },
@@ -197,6 +203,10 @@ function setPage(value: number, options: { scroll?: boolean; save?: boolean } = 
   if (next === page.value && !options.scroll) {
     return
   }
+  if (error.value.startsWith('第 ')) {
+    error.value = ''
+  }
+  progressOverride.value = undefined
   page.value = next
   zoom.value = 1
   store.updateReaderPage(next)
@@ -226,13 +236,16 @@ async function persistProgress(completed?: boolean) {
   if (activeSession === undefined || pages.value.length === 0) {
     return
   }
+  const override = progressOverride.value
+  const targetPage = completed === true ? pages.value.length : (override?.page ?? page.value)
+  const targetCompleted = completed ?? override?.completed ?? page.value >= pages.value.length
   try {
     await commands.saveReadingProgress(
       activeSession.comic.id,
       activeSession.chapterId,
-      page.value,
+      targetPage,
       pages.value.length,
-      completed ?? page.value >= pages.value.length,
+      targetCompleted,
     )
   } catch (reason) {
     console.warn('保存阅读进度失败', reason)
@@ -247,14 +260,21 @@ async function flushProgress(completed?: boolean) {
   await persistProgress(completed)
 }
 
+function refreshWebtoonPageElements() {
+  webtoonPageElements = Array.from(webtoonScrollRef.value?.querySelectorAll<HTMLElement>('[data-page]') ?? [])
+}
+
 function scrollToPage(target: number) {
   if (settings.mode === 'webtoon' && webtoonScrollRef.value !== undefined) {
     programmaticScroll = true
-    const element = webtoonScrollRef.value.querySelector(`[data-page="${target}"]`)
+    if (webtoonPageElements.length === 0) {
+      refreshWebtoonPageElements()
+    }
+    const element = webtoonPageElements[target - 1]
     element?.scrollIntoView({ block: 'start' })
     window.setTimeout(() => {
       programmaticScroll = false
-    }, 100)
+    }, 50)
   } else {
     pagedScrollRef.value?.scrollTo({ top: 0 })
   }
@@ -285,14 +305,23 @@ function onWebtoonScroll() {
     if (container === undefined) {
       return
     }
+    if (webtoonPageElements.length === 0) {
+      refreshWebtoonPageElements()
+    }
     const containerTop = container.getBoundingClientRect().top
     let visiblePage = 1
-    for (const element of container.querySelectorAll<HTMLElement>('[data-page]')) {
+    // 页面位置随滚动单调递增，用二分查找代替逐页遍历，长章节滚动时避免每帧 O(n) 布局查询。
+    let low = 0
+    let high = webtoonPageElements.length - 1
+    while (low <= high) {
+      const middle = (low + high) >> 1
+      const element = webtoonPageElements[middle]
       const top = element.getBoundingClientRect().top - containerTop
       if (top <= 72) {
         visiblePage = Number(element.dataset.page ?? visiblePage)
+        low = middle + 1
       } else {
-        break
+        high = middle - 1
       }
     }
     if (visiblePage !== page.value) {
@@ -311,10 +340,14 @@ async function loadChapter(chapterId: number, targetPage?: number) {
   const requestId = ++loadSeq
   loading.value = true
   error.value = ''
+  progressOverride.value = undefined
   pages.value = []
   try {
-    const pageList = await commands.getReaderPages(activeSession.comic.id, chapterId)
-    const progress = await commands.getReadingProgress(activeSession.comic.id, chapterId).catch(() => null)
+    // 页面清单和阅读进度互不依赖，并发请求减少一次往返等待。
+    const [pageList, progress] = await Promise.all([
+      commands.getReaderPages(activeSession.comic.id, chapterId),
+      commands.getReadingProgress(activeSession.comic.id, chapterId).catch(() => null),
+    ])
     if (requestId !== loadSeq) {
       return
     }
@@ -329,6 +362,7 @@ async function loadChapter(chapterId: number, targetPage?: number) {
     activeSession.page = page.value
     store.updateReaderPage(page.value)
     await nextTick()
+    refreshWebtoonPageElements()
     scrollToPage(page.value)
     preloadAdjacent()
     if (progress === null || progress.page === 0) {
@@ -406,6 +440,8 @@ async function markRead() {
       pages.value.length,
       true,
     )
+    // 用户显式标记后，关闭阅读器时不能被“当前页自动完成”逻辑覆盖。
+    progressOverride.value = { page: pages.value.length, completed: true }
     message.success('已标记本话为已读')
   } catch (reason) {
     message.error(reason instanceof Error ? reason.message : '标记失败')
@@ -419,6 +455,8 @@ async function markUnread() {
   }
   try {
     await commands.saveReadingProgress(activeSession.comic.id, activeSession.chapterId, 0, pages.value.length, false)
+    // 保持 page=0 的未读状态，避免关闭阅读器时把当前最后一页重新写成已读。
+    progressOverride.value = { page: 0, completed: false }
     message.success('已标记本话为未读')
   } catch (reason) {
     message.error(reason instanceof Error ? reason.message : '标记失败')
@@ -435,7 +473,7 @@ function onSliderChange(value: number | number[]) {
 function isInteractiveTarget(target: EventTarget | null): boolean {
   return (
     target instanceof HTMLElement &&
-    target.closest('button, a, input, textarea, select, [contenteditable="true"]') !== null
+    target.closest('button, a, input, textarea, select, [role="slider"], [contenteditable="true"]') !== null
   )
 }
 
@@ -478,7 +516,10 @@ function onTouchCancel() {
 }
 
 function onImageError(item: PageInfo) {
-  if (item.page === page.value && error.value === '') {
+  if (error.value !== '') {
+    return
+  }
+  if (settings.mode === 'webtoon' || visiblePages.value.some((pageInfo) => pageInfo.page === item.page)) {
     error.value = `第 ${item.page} 页加载失败`
   }
 }
@@ -488,7 +529,8 @@ async function toggleFullscreen() {
     if (document.fullscreenElement !== null) {
       await document.exitFullscreen()
     } else {
-      await document.documentElement.requestFullscreen()
+      const target = readerRootRef.value ?? document.documentElement
+      await target.requestFullscreen()
     }
   } catch {
     message.warning('当前浏览器不支持全屏，可使用浏览器自身的全屏功能')
@@ -507,15 +549,30 @@ function isEditableTarget(target: EventTarget | null): boolean {
 }
 
 function onKeydown(event: KeyboardEvent) {
-  if (isEditableTarget(event.target)) {
-    return
-  }
   if (event.key === 'Escape') {
     if (settingsShowing.value) {
       settingsShowing.value = false
-    } else {
-      void closeReader()
+      return
     }
+    // Esc 在浏览器里首先用于退出全屏，不能同时把阅读器也关掉。
+    if (document.fullscreenElement !== null) {
+      event.preventDefault()
+      void document.exitFullscreen()
+      return
+    }
+    void closeReader()
+    return
+  }
+  if (isEditableTarget(event.target) || event.ctrlKey || event.metaKey || event.altKey) {
+    return
+  }
+  if ((event.key === ' ' || event.key === 'Enter') && isInteractiveTarget(event.target)) {
+    return
+  }
+  if (
+    event.target instanceof HTMLElement &&
+    event.target.closest('[role="slider"], [role="combobox"], [role="listbox"]') !== null
+  ) {
     return
   }
   if (event.key === 'f' || event.key === 'F') {
@@ -561,6 +618,10 @@ onMounted(async () => {
   window.addEventListener('keydown', onKeydown)
   window.addEventListener('pagehide', onPageHide)
   document.addEventListener('fullscreenchange', onFullscreenChange)
+  previousBodyOverflow = document.body.style.overflow
+  document.body.style.overflow = 'hidden'
+  await nextTick()
+  readerRootRef.value?.focus()
   const activeSession = store.readerSession
   if (activeSession === undefined) {
     store.closeReader()
@@ -577,6 +638,7 @@ onBeforeUnmount(() => {
   window.removeEventListener('keydown', onKeydown)
   window.removeEventListener('pagehide', onPageHide)
   document.removeEventListener('fullscreenchange', onFullscreenChange)
+  document.body.style.overflow = previousBodyOverflow
   if (saveTimer !== undefined) {
     window.clearTimeout(saveTimer)
   }
@@ -587,11 +649,18 @@ onBeforeUnmount(() => {
     image.src = ''
   }
   preloadImages = []
+  webtoonPageElements = []
 })
 </script>
 
 <template>
-  <div class="fixed inset-0 z-[120] flex flex-col bg-[#08090d] text-white" role="dialog" aria-modal="true">
+  <div
+    ref="readerRootRef"
+    tabindex="-1"
+    class="fixed inset-0 z-[120] flex flex-col bg-[#08090d] text-white outline-none"
+    role="dialog"
+    aria-modal="true"
+    :aria-label="comic === undefined ? '阅读器' : `阅读 ${comic.name}`">
     <header
       class="flex h-14 shrink-0 items-center gap-2 border-b border-white/10 bg-black/55 px-3 backdrop-blur md:px-5">
       <button type="button" class="reader-bar-button shrink-0" aria-label="退出阅读" @click="closeReader">
@@ -639,7 +708,7 @@ onBeforeUnmount(() => {
       @touchstart.passive="onTouchStart"
       @touchend.passive="onTouchEnd"
       @touchcancel.passive="onTouchCancel">
-      <div v-if="settings.mode === 'paged'" ref="pagedScrollRef" class="h-full w-full overflow-auto">
+      <div v-if="settings.mode === 'paged'" ref="pagedScrollRef" class="h-full w-full overflow-auto overscroll-contain">
         <div class="flex h-full min-h-full w-full items-center justify-center p-2 md:p-4">
           <div
             class="reader-stage flex h-full w-full items-center justify-center gap-0"
@@ -662,15 +731,15 @@ onBeforeUnmount(() => {
       <div
         v-else
         ref="webtoonScrollRef"
-        class="h-full w-full overflow-auto overscroll-contain scroll-smooth"
+        class="h-full w-full overflow-auto overscroll-contain"
         @scroll.passive="onWebtoonScroll">
         <div class="mx-auto flex w-full max-w-[900px] flex-col items-center px-2 py-2 md:px-4">
-          <div v-for="item in pages" :key="item.page" :data-page="item.page" class="w-full">
+          <div v-for="item in pages" :key="item.page" :data-page="item.page" class="webtoon-page w-full">
             <img
               :src="item.url"
               :alt="`第 ${item.page} 页`"
               class="block h-auto w-full select-none"
-              :loading="item.page <= page + 2 ? 'eager' : 'lazy'"
+              :loading="item.page <= 2 || Math.abs(item.page - page) <= 2 ? 'eager' : 'lazy'"
               decoding="async"
               draggable="false"
               @error="onImageError(item)" />
@@ -764,7 +833,7 @@ onBeforeUnmount(() => {
 
     <div v-if="settingsShowing" class="absolute inset-0 z-30 bg-black/35" @click.self="settingsShowing = false">
       <section
-        class="absolute right-2 top-16 w-[min(92vw,330px)] rounded-2xl border border-white/10 bg-[#151820] p-4 text-white shadow-2xl md:right-4">
+        class="absolute right-2 top-16 max-h-[calc(100vh-5rem)] w-[min(92vw,330px)] overflow-y-auto overscroll-contain rounded-2xl border border-white/10 bg-[#151820] p-4 text-white shadow-2xl md:right-4">
         <div class="mb-4 flex items-center justify-between">
           <h2 class="text-[14px] font-700">阅读设置</h2>
           <button
@@ -799,7 +868,7 @@ onBeforeUnmount(() => {
           <div class="flex items-center justify-between rounded-xl bg-white/5 px-3 py-2">
             <div>
               <div class="text-[12px] text-white/80">双页模式</div>
-              <div class="mt-0.5 text-[10px] text-white/35">第一页和最后一页保持单页</div>
+              <div class="mt-0.5 text-[10px] text-white/35">第一页单页，奇数尾页并入双页</div>
             </div>
             <n-switch v-model:value="settings.doublePage" size="small" :disabled="settings.mode === 'webtoon'" />
           </div>
@@ -877,5 +946,11 @@ onBeforeUnmount(() => {
 
 .reader-stage {
   will-change: zoom;
+}
+
+/* 长章节只在接近视口时渲染；预估高度保证跳转到已保存页码时仍有可滚动空间。 */
+.webtoon-page {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 1200px;
 }
 </style>
