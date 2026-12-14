@@ -2,7 +2,7 @@
 import { computed, nextTick, ref } from 'vue'
 import { Comic, ContinueReadingItem, commands } from '../../../bindings.ts'
 import { useStore } from '../../../store.ts'
-import { PhBookOpen, PhFilePdf, PhFileZip } from '@phosphor-icons/vue'
+import { PhFilePdf, PhFileZip } from '@phosphor-icons/vue'
 import { NButton, NCheckbox, NIcon, useMessage } from 'naive-ui'
 
 const store = useStore()
@@ -22,11 +22,15 @@ const coverFailed = ref(false)
 const authorText = computed(() => props.comic.author.join(' / ') || '未知')
 const downloadedCount = computed(
   () =>
-    props.comic.chapterInfos.filter(
-      (chapter) => chapter.chapterDownloadDir != null || chapter.isCbzExported === true,
-    ).length,
+    props.comic.chapterInfos.filter((chapter) => chapter.chapterDownloadDir != null || chapter.isCbzExported === true)
+      .length,
 )
-const tags = computed(() => props.comic.tags.slice(0, 2))
+const tags = computed(() => props.comic.tags.slice(0, 3))
+const readableTitle = computed(
+  () =>
+    `可阅读 ${downloadedCount.value} / ${props.comic.chapterInfos.length} 章` +
+    (tags.value.length > 0 ? ` · ${tags.value.join(' · ')}` : ''),
+)
 const coverSrc = computed(() =>
   coverFailed.value
     ? `https://cdn-msp2.jmapiproxy2.cc/media/albums/${props.comic.id}_3x4.jpg`
@@ -48,9 +52,7 @@ const readingChapter = computed(() => {
     return readingContinue.value
   }
   const first = props.comic.chapterInfos
-    .filter(
-      (chapter) => chapter.chapterDownloadDir != null || chapter.isCbzExported === true,
-    )
+    .filter((chapter) => chapter.chapterDownloadDir != null || chapter.isCbzExported === true)
     .slice()
     .sort((left, right) => left.order - right.order)[0]
   return first === undefined
@@ -102,8 +104,8 @@ async function exportComic(kind: 'cbz' | 'pdf') {
     class="group relative flex flex-col overflow-hidden rounded-2xl border border-[#e9edf2] bg-white shadow-[0_1px_2px_rgba(15,23,42,0.03)] transition duration-200 hover:-translate-y-0.5 hover:border-[#fed7aa] hover:shadow-[0_14px_30px_-18px_rgba(249,115,22,0.35)]"
     @contextmenu="handleContextMenu(comic)">
     <n-checkbox
-      size="large"
-      class="absolute left-2 top-2 z-10 rounded-lg bg-white/85 p-1 shadow-sm backdrop-blur"
+      size="small"
+      class="absolute left-1.5 top-1.5 z-10 rounded-md bg-white/85 p-1 shadow-sm backdrop-blur"
       :checked="checkboxChecked(comic)"
       @click.stop="handleCheckboxClick(comic)" />
 
@@ -117,56 +119,48 @@ async function exportComic(kind: 'cbz' | 'pdf') {
         decoding="async"
         referrerpolicy="no-referrer"
         @error="coverFailed = true" />
-      <div class="pointer-events-none absolute inset-x-0 bottom-0 h-16 bg-gradient-to-t from-black/55 to-transparent" />
+      <div class="pointer-events-none absolute inset-x-0 bottom-0 h-14 bg-gradient-to-t from-black/55 to-transparent" />
       <span
-        class="absolute bottom-2 left-2 rounded-md bg-black/35 px-1.5 py-0.5 text-[10px] font-500 text-white/90 backdrop-blur-sm">
+        class="absolute bottom-1.5 left-1.5 rounded-md bg-black/35 px-1.5 py-0.5 text-[10px] font-500 text-white/90 backdrop-blur-sm">
         {{ comic.chapterInfos.length }} 章
       </span>
       <span
-        class="absolute bottom-2 right-2 rounded-md bg-emerald-500/95 px-1.5 py-0.5 text-[10px] font-700 text-white">
+        class="absolute right-1.5 top-1.5 rounded-md bg-emerald-500/95 px-1.5 py-0.5 text-[10px] font-700 text-white">
         已下载
       </span>
     </button>
 
-    <div class="flex min-h-[94px] flex-1 flex-col gap-1.5 p-3">
+    <div class="flex min-h-[76px] flex-1 flex-col gap-1 p-2.5">
       <button
         type="button"
-        class="line-clamp-2 min-h-[2.5rem] border-0 bg-transparent p-0 text-left text-[13px] font-600 leading-5 text-[#1e293b] transition hover:text-[#ea580c]"
+        class="line-clamp-2 min-h-[2.25rem] border-0 bg-transparent p-0 text-left text-[12px] font-600 leading-[18px] text-[#1e293b] transition hover:text-[#ea580c]"
         :title="comic.name"
         @click="pickComic">
         {{ comic.name }}
       </button>
       <div class="line-clamp-1 text-[11px] text-[#8a94a6]">作者：{{ authorText }}</div>
 
-      <div class="mt-auto flex items-center gap-2 pt-1">
-        <div class="min-w-0 flex-1">
-          <div class="text-[10px] text-[#9aa4b2]">
-            可阅读 {{ downloadedCount }} / {{ comic.chapterInfos.length }} 章
-          </div>
-          <div v-if="tags.length > 0" class="mt-0.5 line-clamp-1 text-[10px] text-[#b0b8c4]">
-            {{ tags.join(' · ') }}
-          </div>
-        </div>
+      <div class="mt-auto flex items-center gap-1 pt-1">
+        <span class="min-w-0 flex-1 truncate text-[10px] text-[#9aa4b2]" :title="readableTitle">
+          可阅读 {{ downloadedCount }} / {{ comic.chapterInfos.length }}
+        </span>
         <n-button
-          size="small"
+          size="tiny"
           type="primary"
           secondary
           class="shrink-0"
           :disabled="readingChapter === undefined"
           @click.stop="startReading">
-          <template #icon>
-            <n-icon :size="16"><PhBookOpen /></n-icon>
-          </template>
           {{ readingLabel }}
         </n-button>
-        <n-button quaternary circle size="small" :disabled="exporting" title="导出 CBZ" @click="exportComic('cbz')">
+        <n-button quaternary circle size="tiny" :disabled="exporting" title="导出 CBZ" @click="exportComic('cbz')">
           <template #icon>
-            <n-icon :size="18"><PhFileZip /></n-icon>
+            <n-icon :size="15"><PhFileZip /></n-icon>
           </template>
         </n-button>
-        <n-button quaternary circle size="small" :disabled="exporting" title="导出 PDF" @click="exportComic('pdf')">
+        <n-button quaternary circle size="tiny" :disabled="exporting" title="导出 PDF" @click="exportComic('pdf')">
           <template #icon>
-            <n-icon :size="18"><PhFilePdf /></n-icon>
+            <n-icon :size="15"><PhFilePdf /></n-icon>
           </template>
         </n-button>
       </div>

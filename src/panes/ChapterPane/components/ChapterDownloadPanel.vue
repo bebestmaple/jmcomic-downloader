@@ -20,7 +20,8 @@ const chapterPaneMode = defineModel<ChapterPaneMode>('chapterPaneMode', { requir
 
 const selectionOptions: PartialSelectionOptions = {
   selectables: '.selectable',
-  features: { deselectOnBlur: true },
+  // 触摸设备上不启用拖拽选区，避免拦截手势导致页面无法滑动
+  features: { deselectOnBlur: true, touch: false },
   boundaries: '.chapter-download-pane-selection-container',
 }
 

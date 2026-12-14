@@ -13,7 +13,9 @@ const message = useMessage()
 
 const selectionOptions: PartialSelectionOptions = {
   selectables: '.selectable',
-  features: { deselectOnBlur: true },
+  // touch 关掉：库默认会在触摸设备上 preventDefault 拦截手势，导致整页无法滑动。
+  // 手机上用卡片复选框和工具栏的“全选本页”完成批量选择。
+  features: { deselectOnBlur: true, touch: false },
   boundaries: '.downloaded-pane-selection-container',
 }
 const selectedIds = ref<Set<number>>(new Set())
@@ -168,6 +170,20 @@ function handleContextMenu(comic: Comic) {
   selectedIds.value.add(comic.id)
 }
 
+// 触摸设备没有右键菜单，用工具栏按钮补齐批量选择入口。
+function selectAllOnPage() {
+  currentPageComics.value.forEach((comic) => {
+    selectedIds.value.add(comic.id)
+    checkedIds.value.add(comic.id)
+  })
+}
+
+function clearChecked() {
+  checkedIds.value.clear()
+  selectedIds.value.clear()
+  selectionAreaRef.value?.selection?.clearSelection()
+}
+
 async function exportComics(kind: 'cbz' | 'pdf') {
   if (checkedIds.value.size === 0 || exporting.value) {
     return
@@ -282,7 +298,12 @@ function useDropdown() {
           </span>
         </div>
 
-        <n-input v-model:value="query" size="small" clearable placeholder="搜索标题、作者或标签" class="w-full sm:w-[220px]">
+        <n-input
+          v-model:value="query"
+          size="small"
+          clearable
+          placeholder="搜索标题、作者或标签"
+          class="w-full sm:w-[220px]">
           <template #prefix>
             <n-icon :size="16" class="text-[#94a3b8]"><PhMagnifyingGlass /></n-icon>
           </template>
@@ -295,6 +316,10 @@ function useDropdown() {
           <span class="font-600 text-[#334155]">{{ checkedCount }}</span>
           本
         </span>
+        <n-button size="small" quaternary :disabled="currentPageComics.length === 0" @click="selectAllOnPage">
+          全选本页
+        </n-button>
+        <n-button size="small" quaternary :disabled="checkedCount === 0" @click="clearChecked">清空</n-button>
         <n-button
           type="primary"
           secondary
@@ -314,7 +339,9 @@ function useDropdown() {
           导出 PDF
         </n-button>
       </div>
-      <div class="mt-2 px-1 text-[11px] text-[#9aa4b2]">拖拽框选或右键批量选择，导出按钮只作用于当前页的勾选项。</div>
+      <div class="mt-2 px-1 text-[11px] text-[#9aa4b2]">
+        桌面可拖拽框选或右键批量选择；导出按钮只作用于当前页的勾选项。
+      </div>
     </div>
 
     <div v-if="store.continueReading.length > 0 && query === ''" class="shrink-0 px-4 pb-3 lg:px-6">
@@ -368,9 +395,7 @@ function useDropdown() {
       <div v-else-if="filteredComics.length === 0" class="flex min-h-[42vh] items-center justify-center">
         <n-empty :description="query === '' ? '本地还没有已下载的漫画' : '没有匹配的漫画'">
           <template #extra>
-            <n-button v-if="query !== ''" size="small" type="primary" secondary @click="query = ''">
-              清除搜索
-            </n-button>
+            <n-button v-if="query !== ''" size="small" type="primary" secondary @click="query = ''">清除搜索</n-button>
             <n-button v-else size="small" type="primary" secondary @click="store.currentTabName = 'search'">
               去搜索漫画
             </n-button>
@@ -380,7 +405,7 @@ function useDropdown() {
 
       <div
         v-else
-        class="downloaded-pane-selection-container grid select-none grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4"
+        class="downloaded-pane-selection-container grid select-none grid-cols-2 gap-3 sm:grid-cols-3 sm:gap-4 xl:grid-cols-4 2xl:grid-cols-5"
         @contextmenu="showDropdown">
         <DownloadedComicCard
           v-for="comic in currentPageComics"

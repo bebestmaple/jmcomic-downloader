@@ -19,7 +19,8 @@ const store = useStore()
 
 const selectionOptions: PartialSelectionOptions = {
   selectables: '.selectable',
-  features: { deselectOnBlur: true },
+  // 触摸设备上不启用拖拽选区，避免拦截手势导致页面无法滑动
+  features: { deselectOnBlur: true, touch: false },
   boundaries: '.uncompleted-progresses-selection-container',
 }
 const selectionAreaRef = useTemplateRef('selectionAreaRef')
