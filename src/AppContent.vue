@@ -10,7 +10,7 @@ import ChapterPane from './panes/ChapterPane/ChapterPane.vue'
 import ProgressesPane from './panes/ProgressesPane/ProgressesPane.vue'
 import FavoritePane from './panes/FavoritePane.vue'
 import AboutDialog from './dialogs/AboutDialog.vue'
-import { PhCaretDown, PhDownloadSimple, PhGearSix, PhList, PhUser } from '@phosphor-icons/vue'
+import { PhCaretDown, PhDownloadSimple, PhGearSix, PhList } from '@phosphor-icons/vue'
 import DownloadedPane from './panes/DownloadedPane/DownloadedPane.vue'
 import { useStore } from './store.ts'
 import LogDialog from './dialogs/LogDialog.vue'
@@ -20,6 +20,7 @@ import AppNav from './components/AppNav.vue'
 import DownloadEventsBridge from './components/DownloadEventsBridge.vue'
 import ReaderPane from './panes/ReaderPane/ReaderPane.vue'
 import type { CurrentTabName } from './types.ts'
+import { logout } from './auth.ts'
 
 const store = useStore()
 const message = useMessage()
@@ -105,23 +106,27 @@ const pageMeta = computed<{ title: string; subtitle: string }>(() => {
 })
 
 const userMenuOptions = computed<DropdownOption[]>(() => {
-  if (store.userProfile === undefined) {
-    return [
-      { label: '登录 JM', key: 'login' },
-      { type: 'divider', key: 'divider-1' },
-      { label: '运行日志', key: 'logs' },
-      { label: '关于', key: 'about' },
-    ]
-  }
-  return [
-    { label: `JM：${store.userProfile.username}`, key: 'profile', disabled: true },
-    { type: 'divider', key: 'divider-1' },
-    { label: '运行日志', key: 'logs' },
-    { label: '关于', key: 'about' },
-    { type: 'divider', key: 'divider-2' },
-    { label: '退出登录', key: 'logout' },
+  const options: DropdownOption[] = [
+    // 当前登录的是 Web 管理员，JM 账号只是下载用的上游凭据，两者分开显示避免混淆。
+    {
+      label: store.sessionUser !== undefined ? `账号：${store.sessionUser.username}` : '未登录',
+      key: 'account',
+      disabled: true,
+    },
+    { type: 'divider', key: 'divider-account' },
   ]
+  if (store.userProfile !== undefined) {
+    options.push({ label: `JM：${store.userProfile.username}`, key: 'profile', disabled: true })
+  } else {
+    options.push({ label: '登录 JM', key: 'login' })
+  }
+  options.push({ label: '运行日志', key: 'logs' }, { label: '关于', key: 'about' })
+  options.push({ type: 'divider', key: 'divider-logout' })
+  options.push({ label: '退出登录', key: 'logout' })
+  return options
 })
+
+const accountInitial = computed(() => (store.sessionUser?.username ?? '?').slice(0, 1).toUpperCase())
 
 function handleUserMenu(key: string | number) {
   switch (key) {
@@ -147,11 +152,6 @@ function selectTab(tab: CurrentTabName) {
 
 function openLoginDialog() {
   loginDialogShowing.value = true
-}
-
-async function logout() {
-  await commands.authLogout()
-  window.dispatchEvent(new CustomEvent('jm:auth-required'))
 }
 
 onMounted(async () => {
@@ -226,7 +226,8 @@ onUnmounted(() => {
         <n-dropdown trigger="click" :options="userMenuOptions" @select="handleUserMenu">
           <button
             type="button"
-            class="flex h-10 items-center gap-2 rounded-xl border-0 bg-transparent px-1.5 text-left transition hover:bg-[#f7f9fb] sm:px-2">
+            class="flex h-10 items-center gap-2 rounded-xl border-0 bg-transparent px-1.5 text-left transition hover:bg-[#f7f9fb] sm:px-2"
+            title="账号菜单">
             <n-avatar
               v-if="store.userProfile !== undefined"
               round
@@ -235,11 +236,11 @@ onUnmounted(() => {
               fallback-src="https://cdn-msp.18comic.vip/templates/frontend/airav/img/title-png/more-ms-jm.webp?v=2" />
             <span
               v-else
-              class="flex h-[30px] w-[30px] items-center justify-center rounded-full bg-[#fff1e6] text-[#f97316]">
-              <n-icon :size="18"><PhUser /></n-icon>
+              class="flex h-[30px] w-[30px] items-center justify-center rounded-full bg-[#fff1e6] text-[12px] font-700 text-[#f97316]">
+              {{ accountInitial }}
             </span>
             <span class="hidden max-w-[110px] truncate text-[12px] font-600 text-[#334155] md:block">
-              {{ store.userProfile?.username ?? '未登录 JM' }}
+              {{ store.sessionUser?.username ?? '未登录' }}
             </span>
             <n-icon :size="14" class="text-[#94a3b8]"><PhCaretDown /></n-icon>
           </button>

@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import { ref } from 'vue'
 import { commands } from './bindings.ts'
+import type { CurrentUser } from './bindings.ts'
 import { NAlert, NButton, NForm, NFormItem, NIcon, NInput, useMessage } from 'naive-ui'
 import { PhLockKey, PhUser } from '@phosphor-icons/vue'
 import appIcon from './assets/icon.png'
 
-const emit = defineEmits<{ loggedIn: [] }>()
+const emit = defineEmits<{ loggedIn: [user: CurrentUser] }>()
 const message = useMessage()
 const username = ref('')
 const password = ref('')
@@ -23,9 +24,9 @@ async function submit() {
   }
   loading.value = true
   try {
-    await commands.authLogin(username.value.trim(), password.value)
+    const user = await commands.authLogin(username.value.trim(), password.value)
     message.success('登录成功')
-    emit('loggedIn')
+    emit('loggedIn', user)
   } catch (e) {
     error.value = e instanceof Error ? e.message : '登录失败，请稍后重试'
   } finally {

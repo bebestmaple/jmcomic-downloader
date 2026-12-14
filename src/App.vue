@@ -3,6 +3,7 @@ import { onMounted, onUnmounted, ref } from 'vue'
 import AppContent from './AppContent.vue'
 import LoginView from './LoginView.vue'
 import { commands } from './bindings.ts'
+import { useStore } from './store.ts'
 import appIcon from './assets/icon.png'
 import {
   GlobalThemeOverrides,
@@ -42,6 +43,7 @@ const themeOverrides: GlobalThemeOverrides = {
   },
 }
 
+const store = useStore()
 const checking = ref(true)
 const authenticated = ref(false)
 
@@ -49,15 +51,24 @@ async function checkAuth() {
   try {
     const me = await commands.authMe()
     authenticated.value = me !== null
+    store.sessionUser = me ?? undefined
   } catch {
     authenticated.value = false
+    store.sessionUser = undefined
   } finally {
     checking.value = false
   }
 }
 
+function onLoggedIn(user: { id: number; username: string }) {
+  store.sessionUser = user
+  authenticated.value = true
+}
+
+// 服务端会话失效（退出登录、密码被重置、Token 过期）时统一回到登录页。
 function onAuthRequired() {
   authenticated.value = false
+  store.sessionUser = undefined
 }
 
 onMounted(() => {
@@ -81,7 +92,7 @@ onUnmounted(() => {
               <span class="text-xs text-[#94a3b8]">正在确认登录状态…</span>
             </div>
           </div>
-          <login-view v-else-if="!authenticated" @logged-in="authenticated = true" />
+          <login-view v-else-if="!authenticated" @logged-in="onLoggedIn" />
           <app-content v-else />
         </n-message-provider>
       </n-notification-provider>

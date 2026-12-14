@@ -1,6 +1,15 @@
 import { defineStore } from 'pinia'
 import { CurrentTabName, ProgressData, ProgressesPaneTabName } from './types.ts'
-import { Comic, Config, ContinueReadingItem, GetFavoriteResult, GetUserProfileRespData, GetWeeklyResult, SearchResult } from './bindings.ts'
+import {
+  Comic,
+  Config,
+  ContinueReadingItem,
+  CurrentUser,
+  GetFavoriteResult,
+  GetUserProfileRespData,
+  GetWeeklyResult,
+  SearchResult,
+} from './bindings.ts'
 import { ref } from 'vue'
 
 export type ReaderSession = {
@@ -12,6 +21,8 @@ export type ReaderSession = {
 
 export const useStore = defineStore('store', () => {
   const config = ref<Config>()
+  // 当前登录 Web 的管理员账号，用于账号菜单展示与退出登录
+  const sessionUser = ref<CurrentUser>()
   const userProfile = ref<GetUserProfileRespData>()
   const pickedComic = ref<Comic>()
   const currentTabName = ref<CurrentTabName>('search')
@@ -47,9 +58,7 @@ export const useStore = defineStore('store', () => {
 
   function openReader(comic: Comic, chapterId: number, page = 1): boolean {
     const chapter = comic.chapterInfos.find((item) => item.chapterId === chapterId)
-    const readable =
-      chapter !== undefined &&
-      (chapter.chapterDownloadDir != null || chapter.isCbzExported === true)
+    const readable = chapter !== undefined && (chapter.chapterDownloadDir != null || chapter.isCbzExported === true)
     if (!readable) {
       return false
     }
@@ -79,6 +88,7 @@ export const useStore = defineStore('store', () => {
 
   return {
     config,
+    sessionUser,
     userProfile,
     pickedComic,
     currentTabName,

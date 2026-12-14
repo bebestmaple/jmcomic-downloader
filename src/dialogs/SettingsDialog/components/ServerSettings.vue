@@ -2,6 +2,7 @@
 import { ref } from 'vue'
 import { useStore } from '../../../store.ts'
 import { commands } from '../../../bindings.ts'
+import { logout } from '../../../auth.ts'
 import { NButton, NInput, NInputGroup, NInputGroupLabel, NInputNumber, NTooltip, useMessage } from 'naive-ui'
 
 const store = useStore()
@@ -42,6 +43,11 @@ async function changePassword() {
 // 数据库备份由后端用 VACUUM INTO 生成一致性快照，浏览器直接下载，10 分钟后自动清理。
 function downloadDatabaseBackup() {
   window.open('/api/v1/admin/backup', '_blank')
+}
+
+async function logoutSession() {
+  store.settingsDialogShowing = false
+  await logout()
 }
 </script>
 
@@ -161,13 +167,19 @@ function downloadDatabaseBackup() {
     </div>
 
     <div class="mt-2">
-      <n-button size="small" type="primary" secondary @click="downloadDatabaseBackup">
-        下载数据库备份
-      </n-button>
+      <n-button size="small" type="primary" secondary @click="downloadDatabaseBackup">下载数据库备份</n-button>
     </div>
     <div class="text-xs text-gray-500">
       备份包含配置、账号、会话和任务记录，不包含漫画与导出文件；恢复时请连同 secrets/jm.key 一起保存。
     </div>
     <div class="text-xs text-gray-500">下载目录、导出目录和数据库路径由部署时的环境变量决定，Web 页面不可修改。</div>
+
+    <div class="mt-4 border-t border-gray-200 pt-3 dark:border-gray-700">
+      <div class="mb-2 font-medium">登录状态</div>
+      <div class="flex flex-wrap items-center gap-2">
+        <n-button size="small" @click="logoutSession">退出登录</n-button>
+        <span class="text-xs text-gray-500">退出后当前浏览器需要重新输入账号密码，其他设备不受影响。</span>
+      </div>
+    </div>
   </div>
 </template>
