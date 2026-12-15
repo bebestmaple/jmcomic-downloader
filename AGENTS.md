@@ -73,6 +73,8 @@
 - 质量目标是 99% 覆盖率；新增或修改逻辑必须补测试，不要以“历史代码没测”为理由跳过。前端纯逻辑用 `pnpm test`（Vitest），后端用 `cargo test --workspace`。
 - 明确不做：多用户、文件浏览、桌面端、元数据入库、内置 HTTPS、AVIF 服务端编码。
 - 更新检查只回答“站点有没有新章节”，绝不能顺手创建下载任务（那是 `POST /api/v1/downloaded/update` 的行为）；频率由 `comicUpdateCheckMinIntervalHours` / `BatchSize` / `DelaySec` / `CooldownMinutes` 控制，默认不自动跑（`AutoHours=0`）。
+- “更新库存”和“检查更新”都会逐本请求站点，二者必须共用 `JobKind::SiteScan` 互斥；新增库存类后台任务时也要占用它，否则会同时打两轮请求。
+- 检查失败会写进 `comic_update_status.error`，前端必须单独显示“检查失败”，不能落回“已是最新”的外观。
 
 ### 已知坑
 

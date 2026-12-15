@@ -146,6 +146,15 @@ pub async fn trigger_manual_check(
         ));
     };
 
+    // 与“更新库存”互斥：两者都逐本访问站点，同时跑等于把请求量翻倍。
+    let Some(scan_guard) = state.background.try_acquire(JobKind::SiteScan) else {
+        return Err(AppError::new(
+            axum::http::StatusCode::CONFLICT,
+            "job_running",
+            "另一个库存任务正在运行（更新库存或检查更新），请稍后再试",
+        ));
+    };
+
     let (delay_sec, interval_sec, batch_size, cooldown_sec) = {
         let config = state.app.config_ref().read();
         (
@@ -209,6 +218,7 @@ pub async fn trigger_manual_check(
     let state = state.clone();
     tokio::spawn(async move {
         let _guard = guard;
+        let _scan_guard = scan_guard;
         run_check(state, selected, skipped, delay_sec).await;
     });
     Ok(())

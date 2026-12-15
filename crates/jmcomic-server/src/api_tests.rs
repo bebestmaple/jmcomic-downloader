@@ -433,6 +433,54 @@ async fn 更新检查受冷却保护且可强制触发() {
 }
 
 #[tokio::test]
+/// 集成测试：更新库存与检查更新共用站点扫描开关，不能同时运行。
+async fn 更新库存与检查更新互斥() {
+    let server = TestServer::new();
+    let cookie = server.login_cookie().await;
+
+    // 占住站点扫描开关，模拟已有一个库存类任务在跑。
+    let scan = server
+        .state()
+        .background
+        .try_acquire(crate::state::JobKind::SiteScan)
+        .expect("首次占位应当成功");
+
+    let check = server
+        .json(
+            "POST",
+            "/api/v1/downloaded/check-updates?force=true",
+            &cookie,
+            serde_json::json!({}),
+        )
+        .await;
+    assert_eq!(check.status, StatusCode::CONFLICT);
+    assert_eq!(check.json()["error"]["code"], "job_running");
+
+    let update = server
+        .json(
+            "POST",
+            "/api/v1/downloaded/update",
+            &cookie,
+            serde_json::json!({}),
+        )
+        .await;
+    assert_eq!(update.status, StatusCode::CONFLICT);
+    assert_eq!(update.json()["error"]["code"], "job_running");
+
+    // 释放后检查可以正常排队执行（空库存会立刻结束）。
+    drop(scan);
+    let ok = server
+        .json(
+            "POST",
+            "/api/v1/downloaded/check-updates?force=true",
+            &cookie,
+            serde_json::json!({}),
+        )
+        .await;
+    assert_eq!(ok.status, StatusCode::ACCEPTED);
+}
+
+#[tokio::test]
 /// 集成测试：更新检查接口需要登录。
 async fn 更新检查接口需要登录() {
     let server = TestServer::new();

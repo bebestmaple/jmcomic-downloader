@@ -43,6 +43,8 @@ pub struct BackgroundJobs {
     download_all_favorites: AtomicBool,
     update_downloaded_comics: AtomicBool,
     check_comic_updates: AtomicBool,
+    // “更新库存”和“检查更新”都会逐本访问上游站点，用同一个开关互斥，避免同时打两轮请求。
+    site_scan: AtomicBool,
 }
 
 /// 后台任务类型。
@@ -54,6 +56,8 @@ pub enum JobKind {
     UpdateDownloadedComics,
     /// 检查已下载漫画更新任务。
     CheckComicUpdates,
+    /// 逐本访问上游站点的库存类任务（更新库存、检查更新）共用。
+    SiteScan,
 }
 
 impl BackgroundJobs {
@@ -63,6 +67,7 @@ impl BackgroundJobs {
             JobKind::DownloadAllFavorites => &self.download_all_favorites,
             JobKind::UpdateDownloadedComics => &self.update_downloaded_comics,
             JobKind::CheckComicUpdates => &self.check_comic_updates,
+            JobKind::SiteScan => &self.site_scan,
         }
     }
 
@@ -112,5 +117,15 @@ mod tests {
         // 前一个任务结束后可以再次占位。
         drop(first);
         assert!(jobs.try_acquire(JobKind::DownloadAllFavorites).is_some());
+    }
+
+    /// 测试辅助：站点扫描开关同样只能被一个任务占用。
+    #[test]
+    fn site_scan_cannot_run_twice() {
+        let jobs = Arc::new(BackgroundJobs::default());
+        let scan = jobs.try_acquire(JobKind::SiteScan).expect("首次占位应当成功");
+        assert!(jobs.try_acquire(JobKind::SiteScan).is_none());
+        drop(scan);
+        assert!(jobs.try_acquire(JobKind::SiteScan).is_some());
     }
 }

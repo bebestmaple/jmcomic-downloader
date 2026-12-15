@@ -743,6 +743,17 @@ pub async fn update_downloaded_comics(State(state): State<ServerState>) -> ApiRe
             "更新库存任务正在运行，请等待完成",
         ));
     };
+    // 检查更新同样会逐本访问站点，两个库存类任务必须错开，避免短时间双倍请求。
+    let Some(scan_guard) = state
+        .background
+        .try_acquire(crate::state::JobKind::SiteScan)
+    else {
+        return Err(AppError::new(
+            StatusCode::CONFLICT,
+            "job_running",
+            "另一个库存任务正在运行（更新库存或检查更新），请稍后再试",
+        ));
+    };
     let config = state.app.config_ref().read().clone();
     let app = state.app.clone();
     let downloaded = tokio::task::spawn_blocking(move || get_downloaded_comics_inner(&app))
@@ -755,6 +766,7 @@ pub async fn update_downloaded_comics(State(state): State<ServerState>) -> ApiRe
     tokio::spawn(
         async move {
             let _guard = guard;
+            let _scan_guard = scan_guard;
             for (index, downloaded_comic) in downloaded.into_iter().enumerate() {
                 let comic_title = downloaded_comic.name.clone();
                 let comic_id = downloaded_comic.id;
