@@ -87,6 +87,8 @@ static CHAPTER_CACHE: OnceLock<RwLock<HashMap<ChapterCacheKey, ChapterCacheEntry
 static TRANSCODE_LIMITER: OnceLock<Semaphore> = OnceLock::new();
 /// 归档解压同样会读磁盘、解压和写缓存；Webtoon 预取会同时发起多页请求，低配 NAS 上必须限流。
 static ARCHIVE_LIMITER: OnceLock<Semaphore> = OnceLock::new();
+/// 书架首屏可能同时请求几十张封面；缩略图生成也要限流，避免低配 NAS 瞬间解码过多图片。
+static COVER_THUMBNAIL_LIMITER: OnceLock<Semaphore> = OnceLock::new();
 /// 导出目录扫描缓存：用户改过 `dir_fmt` 后旧归档的层级和文件名都会变，按配置反推会落空。
 static EXPORT_SCAN_CACHE: OnceLock<RwLock<HashMap<PathBuf, ExportScanEntry>>> = OnceLock::new();
 /// 扫描导出目录的最大深度，覆盖 `cbz/<卷>/<章节>.cbz` 这类分层结构即可，不做全盘递归。
@@ -347,9 +349,20 @@ pub async fn cover(
         let version = source_version(&metadata);
         let cache_dir = state.paths.data_dir.join(READER_CACHE_DIR);
         let cache_path = cache_dir.join(format!("cover-{comic_id}-{version}-w{width}.jpg"));
+        let max_pixels = state
+            .app
+            .config_ref()
+            .read()
+            .reader_image_max_pixels_megapixels;
         let source = path.clone();
+        let permit = COVER_THUMBNAIL_LIMITER
+            .get_or_init(|| Semaphore::new(transcode_max_concurrency().min(2)))
+            .acquire()
+            .await
+            .map_err(|_| AppError::internal("封面缩略图并发控制已关闭"))?;
         let thumbnail = tokio::task::spawn_blocking(move || {
-            ensure_cover_thumbnail(&source, &cache_path, width)
+            let _permit = permit;
+            ensure_cover_thumbnail(&source, &cache_path, width, max_pixels)
         })
         .await
         .map_err(AppError::internal)?;
@@ -370,12 +383,28 @@ pub async fn cover(
     serve_plain_image(path, headers).await
 }
 
-/// 生成并缓存封面缩略图；源图本身不比目标宽时返回 `None`，继续使用原图。
-fn ensure_cover_thumbnail(source: &Path, cache_path: &Path, width: u32) -> Option<PathBuf> {
+/// 生成并缓存封面缩略图；源图本身不比目标宽或超过像素上限时返回 `None`，继续使用原图。
+fn ensure_cover_thumbnail(
+    source: &Path,
+    cache_path: &Path,
+    width: u32,
+    max_pixels_megapixels: u64,
+) -> Option<PathBuf> {
     if cache_path.is_file() {
         return Some(cache_path.to_path_buf());
     }
     let source_len = std::fs::metadata(source).ok()?.len();
+    // 先只读尺寸，避免解压超大图片把低配设备的内存打满。
+    let dimensions = image::ImageReader::open(source)
+        .ok()?
+        .with_guessed_format()
+        .ok()?
+        .into_dimensions()
+        .ok()?;
+    let max_pixels = max_pixels_megapixels.saturating_mul(1_000_000);
+    if u64::from(dimensions.0).saturating_mul(u64::from(dimensions.1)) > max_pixels {
+        return None;
+    }
     let image = image::ImageReader::open(source)
         .ok()?
         .with_guessed_format()
@@ -2179,7 +2208,7 @@ mod tests {
         let cache_path = root.join("cache").join("cover.jpg");
 
         let thumbnail =
-            ensure_cover_thumbnail(&source_path, &cache_path, 200).expect("大封面应生成缩略图");
+            ensure_cover_thumbnail(&source_path, &cache_path, 200, 48).expect("大封面应生成缩略图");
         assert!(thumbnail.is_file());
         let dimensions = image::ImageReader::open(&thumbnail)
             .unwrap()
@@ -2188,10 +2217,13 @@ mod tests {
         assert_eq!(dimensions.0, 200);
         assert_eq!(dimensions.1, 300);
 
+        // 像素上限为 0 时拒绝解码，防止超大封面拖垮低配设备。
+        assert!(ensure_cover_thumbnail(&source_path, &root.join("too-big.jpg"), 200, 0).is_none());
+
         // 第二次直接命中缓存；即使源文件被删除也不应重新编码。
         std::fs::remove_file(&source_path).unwrap();
         assert_eq!(
-            ensure_cover_thumbnail(&source_path, &cache_path, 200),
+            ensure_cover_thumbnail(&source_path, &cache_path, 200, 48),
             Some(thumbnail)
         );
 
@@ -2199,7 +2231,9 @@ mod tests {
         image::RgbImage::from_pixel(8, 6, image::Rgb([1, 2, 3]))
             .save(&small_path)
             .unwrap();
-        assert!(ensure_cover_thumbnail(&small_path, &root.join("small-cache.jpg"), 320).is_none());
+        assert!(
+            ensure_cover_thumbnail(&small_path, &root.join("small-cache.jpg"), 320, 48).is_none()
+        );
 
         std::fs::remove_dir_all(root).unwrap();
     }
