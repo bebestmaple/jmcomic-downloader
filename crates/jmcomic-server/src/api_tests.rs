@@ -448,10 +448,13 @@ async fn 阅读进度保存与继续阅读() {
 
     let response = server.get("/api/v1/reading/continue", &cookie).await;
     assert_eq!(response.status, StatusCode::OK);
-    let items = response.json();
-    assert_eq!(items.as_array().unwrap().len(), 1);
+    let page = response.json();
+    let items = page["items"].as_array().unwrap();
+    assert_eq!(items.len(), 1);
     assert_eq!(items[0]["chapterId"], 31);
     assert!(items[0]["coverUrl"].as_str().unwrap().contains("cover"));
+    assert_eq!(page["hasMore"], false);
+    assert!(page.get("nextCursor").is_none());
 
     let response = server
         .json(
@@ -464,7 +467,8 @@ async fn 阅读进度保存与继续阅读() {
     assert_eq!(response.json()["completed"], true);
 
     let response = server.get("/api/v1/reading/continue", &cookie).await;
-    assert_eq!(response.json().as_array().unwrap().len(), 0);
+    assert_eq!(response.json()["items"].as_array().unwrap().len(), 0);
+    assert_eq!(response.json()["hasMore"], false);
 
     let response = server
         .json(
@@ -487,8 +491,8 @@ async fn 阅读进度保存与继续阅读() {
 }
 
 #[tokio::test]
-/// 集成测试：继续阅读按 limit/offset 分页，超出范围返回空页。
-async fn 继续阅读支持偏移分页() {
+/// 集成测试：继续阅读按游标分页，走到末尾返回空页。
+async fn 继续阅读支持游标分页() {
     let server = TestServer::new();
     let cookie = server.login_cookie().await;
     seed_comic(&server, 781, &[41]);
@@ -510,33 +514,57 @@ async fn 继续阅读支持偏移分页() {
         assert_eq!(response.status, StatusCode::OK);
     }
 
+    // 正好取完全部记录时不返回游标，避免前端多显示一次“加载更多”。
     let response = server
-        .get("/api/v1/reading/continue?limit=1&offset=0", &cookie)
+        .get("/api/v1/reading/continue?limit=2", &cookie)
         .await;
     assert_eq!(response.status, StatusCode::OK);
-    let first = response.json();
-    assert_eq!(first.as_array().unwrap().len(), 1);
+    let all_page = response.json();
+    assert_eq!(all_page["items"].as_array().unwrap().len(), 2);
+    assert_eq!(all_page["hasMore"], false);
+    assert!(all_page.get("nextCursor").is_none());
 
     let response = server
-        .get("/api/v1/reading/continue?limit=1&offset=1", &cookie)
+        .get("/api/v1/reading/continue?limit=1", &cookie)
         .await;
     assert_eq!(response.status, StatusCode::OK);
-    let second = response.json();
-    assert_eq!(second.as_array().unwrap().len(), 1);
+    let first_page = response.json();
+    let first = first_page["items"].as_array().unwrap();
+    assert_eq!(first.len(), 1);
+    assert_eq!(first_page["hasMore"], true);
+    let cursor = first_page["nextCursor"].as_str().unwrap().to_string();
+
+    let response = server
+        .get(
+            &format!("/api/v1/reading/continue?limit=1&cursor={cursor}"),
+            &cookie,
+        )
+        .await;
+    assert_eq!(response.status, StatusCode::OK);
+    let second_page = response.json();
+    let second = second_page["items"].as_array().unwrap();
+    assert_eq!(second.len(), 1);
     assert_ne!(first[0]["comicId"], second[0]["comicId"]);
+    assert_eq!(second_page["hasMore"], false);
+    assert!(second_page.get("nextCursor").is_none());
 
-    // 越界偏移返回空数组，前端据此停止“加载更多”。
+    // 游标落到所有记录之后时返回空页，前端据此停止“加载更多”。
     let response = server
-        .get("/api/v1/reading/continue?limit=1&offset=9", &cookie)
+        .get("/api/v1/reading/continue?limit=1&cursor=1:1", &cookie)
         .await;
-    assert_eq!(response.json().as_array().unwrap().len(), 0);
+    assert_eq!(response.json()["items"].as_array().unwrap().len(), 0);
+    assert_eq!(response.json()["hasMore"], false);
 
-    // 非法 limit/offset 会被服务端兜底，不出现 500。
+    // 非法 limit 会被服务端兜底；非法游标返回 400，不静默回第一页。
     let response = server
-        .get("/api/v1/reading/continue?limit=0&offset=-1", &cookie)
+        .get("/api/v1/reading/continue?limit=0", &cookie)
         .await;
     assert_eq!(response.status, StatusCode::OK);
-    assert_eq!(response.json().as_array().unwrap().len(), 1);
+    assert_eq!(response.json()["items"].as_array().unwrap().len(), 1);
+    let response = server
+        .get("/api/v1/reading/continue?cursor=bad", &cookie)
+        .await;
+    assert_eq!(response.status, StatusCode::BAD_REQUEST);
 }
 
 #[tokio::test]

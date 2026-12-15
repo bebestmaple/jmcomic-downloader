@@ -249,8 +249,8 @@ pub struct ContinueQuery {
     /// 单页数量限制。
     pub limit: i64,
     #[serde(default)]
-    /// 分页偏移量，从 0 开始。
-    pub offset: i64,
+    /// 上一页返回的游标；为空表示从第一页开始。
+    pub cursor: Option<String>,
 }
 
 /// 前端页面清单里的版本号。命中时允许浏览器长期缓存；参数不匹配则只短暂缓存。
@@ -290,6 +290,20 @@ pub struct ContinueReadingItem {
     pub page_count: i64,
     /// 更新时间。
     pub updated_at: i64,
+}
+
+/// 继续阅读分页结果。
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ContinueReadingPage {
+    /// 当前页条目。
+    pub items: Vec<ContinueReadingItem>,
+    /// 是否还有下一页。判断依据是数据库候选行是否取满一页，
+    /// 因此即使本页有条目因文件缺失被过滤，也不会提前结束。
+    pub has_more: bool,
+    /// 下一页游标；没有下一页时为空。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_cursor: Option<String>,
 }
 
 /// 本地封面。只允许下载目录内、由元数据定位到的 `cover.jpg`。
@@ -453,22 +467,43 @@ pub async fn save_progress(
     Ok(Json(progress.into()))
 }
 
-/// 返回最近阅读的漫画和章节，供书架分页加载。
+/// 返回最近阅读的漫画和章节，供书架游标分页加载。
 pub async fn continue_reading(
     State(state): State<ServerState>,
     axum::extract::Extension(user): axum::extract::Extension<CurrentUser>,
     Query(query): Query<ContinueQuery>,
-) -> ApiResult<Json<Vec<ContinueReadingItem>>> {
-    // 单页最多 100 本，书架默认每页 50 本；更大范围通过 offset 逐页加载，
+) -> ApiResult<Json<ContinueReadingPage>> {
+    // 单页最多 100 本，书架默认每页 50 本；更多记录通过游标继续取，
     // 避免低配设备一次性读取并渲染整个阅读历史。
     let limit = query.limit.clamp(1, 100);
-    let offset = query.offset.max(0);
-    let rows = state
+    let cursor = query
+        .cursor
+        .as_deref()
+        .filter(|raw| !raw.is_empty())
+        .map(parse_continue_cursor)
+        .transpose()?;
+    // 多取一条候选记录，用于准确判断是否还有下一页；返回给前端的仍只有一页。
+    let candidate_limit = (limit + 1).min(101);
+    let mut rows = state
         .db
-        .recent_reading_progress(user.id, limit, offset)
+        .recent_reading_progress(user.id, candidate_limit, cursor)
         .map_err(AppError::internal)?;
+    let has_more = rows.len() as i64 > limit;
+    if has_more {
+        rows.truncate(limit as usize);
+    }
+    let next_cursor = has_more
+        .then(|| {
+            rows.last()
+                .map(|row| encode_continue_cursor(row.updated_at, row.comic_id))
+        })
+        .flatten();
     if rows.is_empty() {
-        return Ok(Json(Vec::new()));
+        return Ok(Json(ContinueReadingPage {
+            items: Vec::new(),
+            has_more: false,
+            next_cursor: None,
+        }));
     }
 
     let app = state.app.clone();
@@ -476,7 +511,33 @@ pub async fn continue_reading(
         tokio::task::spawn_blocking(move || build_continue_items(&app, rows, limit as usize))
             .await
             .map_err(AppError::internal)??;
-    Ok(Json(items))
+    Ok(Json(ContinueReadingPage {
+        items,
+        has_more,
+        next_cursor,
+    }))
+}
+
+/// 把阅读记录位置编码成不透明游标。保持简单：时间戳和漫画 ID 都是数字。
+fn encode_continue_cursor(updated_at: i64, comic_id: i64) -> String {
+    format!("{updated_at}:{comic_id}")
+}
+
+/// 解析书架游标，非法格式返回 400，而不是静默回到第一页。
+fn parse_continue_cursor(raw: &str) -> Result<(i64, i64), AppError> {
+    let (updated_at, comic_id) = raw
+        .split_once(':')
+        .ok_or_else(|| AppError::bad_request("书架分页游标格式无效"))?;
+    let updated_at = updated_at
+        .parse::<i64>()
+        .map_err(|_| AppError::bad_request("书架分页游标格式无效"))?;
+    let comic_id = comic_id
+        .parse::<i64>()
+        .map_err(|_| AppError::bad_request("书架分页游标格式无效"))?;
+    if updated_at <= 0 || comic_id <= 0 {
+        return Err(AppError::bad_request("书架分页游标格式无效"));
+    }
+    Ok((updated_at, comic_id))
 }
 
 /// 把阅读进度行转换为继续阅读条目。

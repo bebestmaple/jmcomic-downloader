@@ -112,11 +112,11 @@ Dockerfile 使用 BuildKit 缓存 Cargo 依赖和 pnpm 包；需要 Docker 23+�
 - 归档解压限制单页 256MB、单归档 1 万条目，并按 CPU 核数限制并发；缓存键包含归档 mtime、大小、条目下标、CRC 和文件名，归档被替换后不会串页。
 - 接口只接受漫画/章节 ID，章节目录和封面会校验必须位于 `DOWNLOAD_DIR` 内，归档会校验位于 `DOWNLOAD_DIR` 或 `EXPORT_DIR` 内，并跳过符号链接文件。
 
-继续阅读按 `limit`/`offset` 分页返回，并在返回前用真实文件确认章节仍可读（目录里有图片或归档仍存在），归档被移动或删除后不会再出现在列表里。
+继续阅读按游标分页返回（`items`/`hasMore`/`nextCursor`），并在返回前用真实文件确认章节仍可读（目录里有图片或归档仍存在），归档被移动或删除后不会再出现在列表里。
 
 导出文件按章节下载目录名命名。用户后来改过 `DIR_FMT` 或目录名规范化时，按当前配置反推的路径会落空；这时会在该漫画的导出目录里做一次最大 4 层、30 秒缓存的有界扫描，按章节 ID、旧目录名、当前配置还原名和章节标题（含简繁两种写法）匹配同名 CBZ/ZIP。扫描只覆盖导出目录，不会越出 `DOWNLOAD_DIR` / `EXPORT_DIR`。
 
-阅读进度接口为 `GET/PUT /api/v1/reading/progress`，继续阅读为 `GET /api/v1/reading/continue?limit=50&offset=0`，单页最多 100 本，书架默认每页 50 本，点击页面底部的“加载更多”继续取下一页。
+阅读进度接口为 `GET/PUT /api/v1/reading/progress`，继续阅读为 `GET /api/v1/reading/continue?limit=50`，下一页把响应里的 `nextCursor` 原样传回；单页最多 100 本，书架默认每页 50 本，点击页面底部的“加载更多”继续取下一页。游标基于 `(updated_at, comic_id)`，阅读进度在两页之间更新也不会漏项。
 
 阅读图片转码默认关闭，开启后由服务端根据浏览器 `Accept` 选择格式，并在 `DATA_DIR/cache/reader-images` 缓存转换结果：
 

@@ -425,16 +425,18 @@ impl Database {
 
     /// 返回最近未读完的记录，供“继续阅读”使用。同一本漫画只取最近阅读的一话。
     ///
-    /// `limit` 是单页候选行数，`offset` 用于书架分页；两者都在这里兜底，避免
-    /// 上层传入负数或一次拉取过多记录。
+    /// `limit` 是单页候选行数；`cursor` 是上一页最后一条候选记录的
+    /// `(updated_at, comic_id)`，用于游标分页。相比 offset，阅读进度在两页之间
+    /// 更新时不会把后续记录整体挪位，也不会因此漏掉漫画。
     pub fn recent_reading_progress(
         &self,
         user_id: i64,
         limit: i64,
-        offset: i64,
+        cursor: Option<(i64, i64)>,
     ) -> eyre::Result<Vec<ReadingProgressRow>> {
-        let limit = limit.clamp(1, 100);
-        let offset = offset.max(0);
+        // 调用方会多取一行判断是否还有下一页，因此这里允许 101。
+        let limit = limit.clamp(1, 101);
+        let (cursor_updated_at, cursor_comic_id) = cursor.unwrap_or((0, 0));
         let conn = self.lock()?;
         let mut stmt = conn.prepare(
             "SELECT comic_id, chapter_id, page, page_count, completed, updated_at
@@ -448,10 +450,14 @@ impl Database {
                 WHERE user_id = ?1 AND completed = 0 AND page > 0
              )
              WHERE row_num = 1
+               AND (?3 = 0 OR updated_at < ?3 OR (updated_at = ?3 AND comic_id < ?4))
              ORDER BY updated_at DESC, comic_id DESC
-             LIMIT ?2 OFFSET ?3",
+             LIMIT ?2",
         )?;
-        let rows = stmt.query_map(params![user_id, limit, offset], reading_progress_from_row)?;
+        let rows = stmt.query_map(
+            params![user_id, limit, cursor_updated_at, cursor_comic_id],
+            reading_progress_from_row,
+        )?;
         Ok(rows.collect::<Result<Vec<_>, _>>()?)
     }
 
@@ -1015,27 +1021,27 @@ mod tests {
             (3, 10, false)
         );
 
-        let recent = db.recent_reading_progress(user_id, 5, 0).unwrap();
+        let recent = db.recent_reading_progress(user_id, 5, None).unwrap();
         assert_eq!(recent.len(), 1);
         assert_eq!(recent[0].chapter_id, 200);
 
         // 同一本漫画有多话未读完时，只返回最近阅读的一话，避免“继续阅读”被同一本漫画占满。
         db.save_reading_progress(user_id, 100, 201, 2, 10, false)
             .unwrap();
-        let recent = db.recent_reading_progress(user_id, 5, 0).unwrap();
+        let recent = db.recent_reading_progress(user_id, 5, None).unwrap();
         assert_eq!(recent.len(), 1);
         assert_eq!(recent[0].chapter_id, 201);
 
         // 已读完的记录不再出现在“继续阅读”，但同一本漫画其他未读完的章节仍可继续。
         db.save_reading_progress(user_id, 100, 200, 10, 10, true)
             .unwrap();
-        let recent = db.recent_reading_progress(user_id, 5, 0).unwrap();
+        let recent = db.recent_reading_progress(user_id, 5, None).unwrap();
         assert_eq!(recent.len(), 1);
         assert_eq!(recent[0].chapter_id, 201);
         db.save_reading_progress(user_id, 100, 201, 10, 10, true)
             .unwrap();
         assert!(db
-            .recent_reading_progress(user_id, 5, 0)
+            .recent_reading_progress(user_id, 5, None)
             .unwrap()
             .is_empty());
 
@@ -1220,16 +1226,19 @@ mod coverage_tests {
             .unwrap();
         db.save_reading_progress(user_id, 3, 4, 0, 10, false)
             .unwrap();
-        let rows = db.recent_reading_progress(user_id, 12, 0).unwrap();
+        let rows = db.recent_reading_progress(user_id, 12, None).unwrap();
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].chapter_id, 2);
-        assert_eq!(db.recent_reading_progress(user_id, 0, 0).unwrap().len(), 1);
-        assert_eq!(db.recent_reading_progress(999, 12, 0).unwrap().len(), 0);
+        assert_eq!(
+            db.recent_reading_progress(user_id, 0, None).unwrap().len(),
+            1
+        );
+        assert_eq!(db.recent_reading_progress(999, 12, None).unwrap().len(), 0);
     }
 
-    /// 测试用例：阅读进度支持偏移分页，且页与页之间不重复、不遗漏。
+    /// 测试用例：阅读进度支持游标分页，且页与页之间不重复、不遗漏。
     #[test]
-    fn 阅读进度支持偏移分页() {
+    fn 阅读进度支持游标分页() {
         let (_dir, db) = open_db();
         let user_id = db.create_user("admin", "hash").unwrap();
         for comic_id in 1..=5 {
@@ -1237,12 +1246,19 @@ mod coverage_tests {
                 .unwrap();
         }
 
-        let first = db.recent_reading_progress(user_id, 2, 0).unwrap();
-        let second = db.recent_reading_progress(user_id, 2, 2).unwrap();
-        let third = db.recent_reading_progress(user_id, 2, 4).unwrap();
+        let first = db.recent_reading_progress(user_id, 2, None).unwrap();
+        let first_cursor = first.last().map(|row| (row.updated_at, row.comic_id));
+        let second = db
+            .recent_reading_progress(user_id, 2, first_cursor)
+            .unwrap();
+        let second_cursor = second.last().map(|row| (row.updated_at, row.comic_id));
+        let third = db
+            .recent_reading_progress(user_id, 2, second_cursor)
+            .unwrap();
         assert_eq!(first.len(), 2);
         assert_eq!(second.len(), 2);
         assert_eq!(third.len(), 1);
+        assert!(second_cursor.is_some());
 
         let mut comic_ids: Vec<i64> = first
             .iter()
@@ -1253,12 +1269,16 @@ mod coverage_tests {
         comic_ids.sort_unstable();
         assert_eq!(comic_ids, vec![1, 2, 3, 4, 5]);
 
-        // 偏移量超出范围时返回空列表；负数按 0 处理。
+        // 游标走到末尾后返回空列表；limit 为 0 时仍按 1 条兜底。
+        let last_cursor = third.last().map(|row| (row.updated_at, row.comic_id));
         assert!(db
-            .recent_reading_progress(user_id, 2, 99)
+            .recent_reading_progress(user_id, 2, last_cursor)
             .unwrap()
             .is_empty());
-        assert_eq!(db.recent_reading_progress(user_id, 2, -1).unwrap().len(), 2);
+        assert_eq!(
+            db.recent_reading_progress(user_id, 0, None).unwrap().len(),
+            1
+        );
     }
 
     /// 测试用例：导出任务状态流转与清理。

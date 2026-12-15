@@ -210,9 +210,9 @@ async getReadingProgress(comicId: number, chapterId: number) : Promise<ReadingPr
 async saveReadingProgress(comicId: number, chapterId: number, page: number, pageCount: number, completed?: boolean) : Promise<ReadingProgress> {
     return await TAURI_INVOKE("save_reading_progress", { comicId, chapterId, page, pageCount, completed });
 },
-/** 获取最近阅读列表，支持分页。 */
-async getContinueReading(limit = 12, offset = 0) : Promise<ContinueReadingItem[]> {
-    return await TAURI_INVOKE("get_continue_reading", { limit, offset });
+/** 获取最近阅读列表，使用游标分页。 */
+async getContinueReading(limit = 12, cursor?: string) : Promise<ContinueReadingPage> {
+    return await TAURI_INVOKE("get_continue_reading", { limit, cursor });
 },
 /** 把整本漫画导出为 CBZ。 */
 async exportCbz(comic: Comic) : Promise<Result<null, CommandError>> {
@@ -494,6 +494,8 @@ export type PageList = { pages: PageInfo[]; pageCount: number; source: "director
 export type ReadingProgress = { comicId: number; chapterId: number; page: number; pageCount: number; completed: boolean; updatedAt: number }
 /** 继续阅读条目。 */
 export type ContinueReadingItem = { comicId: number; comicName: string; coverUrl: string; chapterId: number; chapterTitle: string; page: number; pageCount: number; updatedAt: number }
+/** 继续阅读分页结果。 */
+export type ContinueReadingPage = { items: ContinueReadingItem[]; hasMore: boolean; nextCursor?: string }
 
 /** Web API runtime **/
 
@@ -540,7 +542,7 @@ function commandSpec(command: string, args: any): RequestSpec {
     case "get_reader_pages": return { method: "GET", path: `/api/v1/library/comics/${a.comicId}/chapters/${a.chapterId}/pages` }
     case "get_reading_progress": return { method: "GET", path: "/api/v1/reading/progress", query: { comicId: a.comicId, chapterId: a.chapterId } }
     case "save_reading_progress": return { method: "PUT", path: "/api/v1/reading/progress", body: { comicId: a.comicId, chapterId: a.chapterId, page: a.page, pageCount: a.pageCount, completed: a.completed } }
-    case "get_continue_reading": return { method: "GET", path: "/api/v1/reading/continue", query: { limit: a.limit, offset: a.offset } }
+    case "get_continue_reading": return { method: "GET", path: "/api/v1/reading/continue", query: { limit: a.limit, cursor: a.cursor } }
     case "export_cbz": return { method: "POST", path: "/api/v1/exports/cbz", body: { comic: a.comic } }
     case "export_pdf": return { method: "POST", path: "/api/v1/exports/pdf", body: { comic: a.comic } }
     case "export_cbz_chapters": return { method: "POST", path: "/api/v1/exports/cbz/chapters", body: { comic: a.comic, chapterIds: a.chapterIds } }

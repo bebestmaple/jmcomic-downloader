@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
-import { ContinueReadingItem, commands } from '../bindings.ts'
+import { ContinueReadingItem, ContinueReadingPage, commands } from '../bindings.ts'
+import { appendContinueItems } from './bookshelfPagination.ts'
 import { useStore } from '../store.ts'
 import { NButton, NEmpty, NSpin, useMessage } from 'naive-ui'
 import { PhArrowClockwise, PhBookOpenText } from '@phosphor-icons/vue'
@@ -14,18 +15,44 @@ const PAGE_SIZE = 50
 const loading = ref(false)
 const loadingMore = ref(false)
 const hasMore = ref(false)
+const nextCursor = ref<string>()
 const openingId = ref<number>()
 
 /** 书架只展示未读完的记录，按最近阅读时间倒序。 */
 const items = computed(() => store.continueReading)
 
+/** 连续遇到被过滤的空页时最多自动再取几页，避免一次点击发出过多请求。 */
+const MAX_EMPTY_PAGE_ATTEMPTS = 5
+
+/**
+ * 取一页书架数据。
+ *
+ * 服务端返回的 `hasMore` 基于数据库候选行，可能整页记录都因文件缺失被过滤。
+ * 遇到空页但还有下一页时自动继续，最多重试固定次数。
+ */
+async function fetchContinuePage(cursor?: string): Promise<ContinueReadingPage> {
+  let page = await commands.getContinueReading(PAGE_SIZE, cursor)
+  for (
+    let attempt = 0;
+    attempt < MAX_EMPTY_PAGE_ATTEMPTS &&
+    page.items.length === 0 &&
+    page.hasMore &&
+    page.nextCursor !== undefined;
+    attempt += 1
+  ) {
+    page = await commands.getContinueReading(PAGE_SIZE, page.nextCursor)
+  }
+  return page
+}
+
 /** 加载书架第一页。 */
 async function loadBookshelf() {
   loading.value = true
   try {
-    const page = await commands.getContinueReading(PAGE_SIZE, 0)
-    store.continueReading = page
-    hasMore.value = page.length === PAGE_SIZE
+    const page = await fetchContinuePage()
+    store.continueReading = page.items
+    nextCursor.value = page.nextCursor
+    hasMore.value = page.hasMore && page.nextCursor !== undefined
   } catch (error) {
     message.error(error instanceof Error ? error.message : '读取书架失败')
   } finally {
@@ -33,27 +60,17 @@ async function loadBookshelf() {
   }
 }
 
-/** 追加下一页；返回空页或不足一页时说明已经到底。 */
+/** 按游标追加下一页；游标由服务端返回，避免 offset 在进度更新后漂移。 */
 async function loadMore() {
-  if (loadingMore.value || !hasMore.value) {
+  if (loadingMore.value || !hasMore.value || nextCursor.value === undefined) {
     return
   }
   loadingMore.value = true
   try {
-    const page = await commands.getContinueReading(PAGE_SIZE, store.continueReading.length)
-    if (page.length === 0) {
-      hasMore.value = false
-      return
-    }
-    const existing = new Set(store.continueReading.map((item) => `${item.comicId}-${item.chapterId}`))
-    for (const item of page) {
-      const key = `${item.comicId}-${item.chapterId}`
-      if (!existing.has(key)) {
-        existing.add(key)
-        store.continueReading.push(item)
-      }
-    }
-    hasMore.value = page.length === PAGE_SIZE
+    const page = await fetchContinuePage(nextCursor.value)
+    store.continueReading = appendContinueItems(store.continueReading, page.items)
+    nextCursor.value = page.nextCursor
+    hasMore.value = page.hasMore && page.nextCursor !== undefined
   } catch (error) {
     message.error(error instanceof Error ? error.message : '加载更多失败')
   } finally {

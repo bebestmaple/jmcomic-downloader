@@ -94,7 +94,7 @@ async function loadDownloadedComics() {
 /** 加载继续阅读列表。 */
 async function loadContinueReading() {
   try {
-    store.continueReading = await commands.getContinueReading(8)
+    store.continueReading = (await commands.getContinueReading(8)).items
   } catch {
     // 继续阅读是辅助入口，失败时不影响库存列表。
   }
