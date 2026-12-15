@@ -198,6 +198,10 @@ async syncFavoriteFolder() : Promise<Result<null, CommandError>> {
 async getDownloadedComics() : Promise<Comic[]> {
     return await TAURI_INVOKE("get_downloaded_comics");
 },
+/** 获取单本本地漫画；书架续读用它避免扫描整个库存。 */
+async getLibraryComic(comicId: number) : Promise<Comic> {
+    return await TAURI_INVOKE("get_library_comic", { comicId });
+},
 /** 获取章节阅读页清单。 */
 async getReaderPages(comicId: number, chapterId: number) : Promise<PageList> {
     return await TAURI_INVOKE("get_reader_pages", { comicId, chapterId });
@@ -539,6 +543,7 @@ function commandSpec(command: string, args: any): RequestSpec {
     case "update_downloaded_comics": return { method: "POST", path: "/api/v1/downloaded/update" }
     case "sync_favorite_folder": return { method: "POST", path: "/api/v1/jm/favorites/sync" }
     case "get_downloaded_comics": return { method: "GET", path: "/api/v1/downloaded" }
+    case "get_library_comic": return { method: "GET", path: `/api/v1/library/comics/${a.comicId}` }
     case "get_reader_pages": return { method: "GET", path: `/api/v1/library/comics/${a.comicId}/chapters/${a.chapterId}/pages` }
     case "get_reading_progress": return { method: "GET", path: "/api/v1/reading/progress", query: { comicId: a.comicId, chapterId: a.chapterId } }
     case "save_reading_progress": return { method: "PUT", path: "/api/v1/reading/progress", body: { comicId: a.comicId, chapterId: a.chapterId, page: a.page, pageCount: a.pageCount, completed: a.completed } }

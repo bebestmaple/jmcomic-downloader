@@ -355,6 +355,15 @@ async fn 库存接口读取本地元数据() {
     assert_eq!(json.as_array().unwrap().len(), 1);
     assert_eq!(json[0]["id"], 777);
     assert_eq!(json[0]["isDownloaded"], true);
+
+    // 书架续读只需要单本漫画，不应为了打开阅读器扫描整个库存。
+    let single = server.get("/api/v1/library/comics/777", &cookie).await;
+    assert_eq!(single.status, StatusCode::OK);
+    assert_eq!(single.json()["id"], 777);
+    assert_eq!(single.json()["chapterInfos"].as_array().unwrap().len(), 2);
+
+    let missing = server.get("/api/v1/library/comics/999", &cookie).await;
+    assert_eq!(missing.status, StatusCode::NOT_FOUND);
 }
 
 #[tokio::test]

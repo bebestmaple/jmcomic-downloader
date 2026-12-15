@@ -78,13 +78,6 @@ async function loadMore() {
   }
 }
 
-/** 确保库存已加载，避免从书架直接进入时找不到漫画。 */
-async function ensureDownloadedComics() {
-  if (store.downloadedComics.length === 0) {
-    store.downloadedComics = await commands.getDownloadedComics()
-  }
-}
-
 /** 从书架打开阅读器并续读。 */
 async function openItem(item: ContinueReadingItem) {
   if (openingId.value !== undefined) {
@@ -92,16 +85,15 @@ async function openItem(item: ContinueReadingItem) {
   }
   openingId.value = item.comicId
   try {
-    await ensureDownloadedComics()
+    // 库存已经加载过时直接复用；否则只取这一本，避免冷启动时扫描整个下载目录。
     let comic = store.downloadedComics.find((candidate) => candidate.id === item.comicId)
     if (comic === undefined) {
-      // 库存可能是在这次阅读之后才加载的，缺失时强制重扫一次。
-      store.downloadedComics = await commands.getDownloadedComics()
-      comic = store.downloadedComics.find((candidate) => candidate.id === item.comicId)
-    }
-    if (comic === undefined) {
-      message.warning('这本漫画已不在本地库存中')
-      return
+      try {
+        comic = await commands.getLibraryComic(item.comicId)
+      } catch {
+        message.warning('这本漫画已不在本地库存中')
+        return
+      }
     }
     if (!store.openReader(comic, item.chapterId, item.page)) {
       message.warning('这一话尚未下载或导出')

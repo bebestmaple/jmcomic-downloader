@@ -306,6 +306,18 @@ pub struct ContinueReadingPage {
     pub next_cursor: Option<String>,
 }
 
+/// 按 ID 读取单本本地漫画。书架续读只需要这一本，避免为了打开阅读器扫描整个库存。
+pub async fn comic(
+    State(state): State<ServerState>,
+    AxumPath(comic_id): AxumPath<i64>,
+) -> ApiResult<Json<Comic>> {
+    let app = state.app.clone();
+    let comic = tokio::task::spawn_blocking(move || load_comic_sync(&app, comic_id))
+        .await
+        .map_err(AppError::internal)??;
+    Ok(Json(comic))
+}
+
 /// 本地封面。只允许下载目录内、由元数据定位到的 `cover.jpg`。
 pub async fn cover(
     State(state): State<ServerState>,
