@@ -484,3 +484,186 @@ mod tests {
         assert_eq!(status.latest_chapter_title.as_deref(), Some("第3话"));
     }
 }
+#[cfg(test)]
+mod mock_site_tests {
+    use std::time::Duration;
+
+    use jmcomic_core::{
+        responses::{GetComicRespData, SeriesRespData},
+        test_support::comic_json,
+        types::Comic,
+    };
+    use serde_json::json;
+
+    use super::*;
+    use crate::{
+        state::JobKind,
+        test_support::{seed_comic_for_routes, MockServer},
+    };
+
+    /// 构造指定漫画的详情响应。
+    fn album(comic_id: i64, chapters: &[i64]) -> serde_json::Value {
+        let mut data = GetComicRespData::default();
+        data.id = comic_id;
+        data.name = format!("桩漫画{comic_id}");
+        data.series = chapters
+            .iter()
+            .enumerate()
+            .map(|(index, id)| SeriesRespData {
+                id: id.to_string(),
+                name: format!("第{}话", index + 1),
+                sort: (index + 1).to_string(),
+            })
+            .collect();
+        serde_json::to_value(data).unwrap()
+    }
+
+    /// 等待更新检查结果达到预期条数。
+    async fn wait_statuses(mock: &MockServer, expected: usize) -> Vec<crate::db::ComicUpdateStatus> {
+        for _ in 0..200 {
+            let statuses = mock.server.db.update_status_all().unwrap_or_default();
+            if statuses.len() >= expected {
+                return statuses;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("等待更新检查结果超时");
+    }
+
+    #[tokio::test]
+    async fn manual_check_records_updates_and_errors() {
+        let mock = MockServer::new();
+        let state = mock.state();
+        // 一本有新增章节，一本上游请求失败。
+        seed_comic_for_routes(&mock.server, 101);
+        seed_comic_for_routes(&mock.server, 102);
+        mock.site.set_data_for_query_id("/album", 101, album(101, &[1, 2]));
+        mock.site
+            .set_status("/album", 400, r#"{"code":400,"data":""}"#);
+
+        trigger_manual_check(&state, true).await.expect("触发检查");
+        let statuses = wait_statuses(&mock, 2).await;
+        let updated = statuses
+            .iter()
+            .find(|status| status.comic_id == 101)
+            .expect("有更新的记录");
+        assert!(updated.has_update);
+        assert_eq!(updated.missing_chapters, 1);
+        let failed = statuses
+            .iter()
+            .find(|status| status.comic_id == 102)
+            .expect("失败的记录");
+        assert!(failed.error.is_some());
+        assert!(!failed.has_update);
+    }
+
+    #[tokio::test]
+    async fn manual_check_enforces_cooldown_conflict_and_force() {
+        let mock = MockServer::new();
+        let state = mock.state();
+        seed_comic_for_routes(&mock.server, 111);
+        mock.site.set_data_for_query_id("/album", 111, album(111, &[1]));
+
+        // 占住任务名额时直接冲突。
+        let guard = state
+            .background
+            .try_acquire(JobKind::CheckComicUpdates)
+            .expect("占位成功");
+        let busy = trigger_manual_check(&state, true).await.expect_err("应当冲突");
+        assert_eq!(busy.code, "job_running");
+        drop(guard);
+
+        // 库存任务正在跑时也不允许同时检查。
+        let scan = state
+            .background
+            .try_acquire(JobKind::SiteScan)
+            .expect("占位成功");
+        let busy = trigger_manual_check(&state, true).await.expect_err("应当冲突");
+        assert_eq!(busy.code, "job_running");
+        drop(scan);
+
+        trigger_manual_check(&state, true).await.expect("强制检查");
+        wait_statuses(&mock, 1).await;
+        // 冷却期内非强制检查被拒绝，force 可以绕过。
+        let cooldown = trigger_manual_check(&state, false)
+            .await
+            .expect_err("冷却未到");
+        assert_eq!(cooldown.code, "check_cooldown");
+        trigger_manual_check(&state, true)
+            .await
+            .expect("force 忽略冷却");
+    }
+
+    #[tokio::test]
+    async fn auto_check_respects_interval_and_audits_skips() {
+        let mock = MockServer::new();
+        let state = mock.state();
+        seed_comic_for_routes(&mock.server, 121);
+        mock.site.set_data_for_query_id("/album", 121, album(121, &[1]));
+
+        // 默认 0 小时：直接返回，不触发任何检查。
+        auto_check_if_due(&state).await;
+        assert!(mock.server.db.update_status_all().unwrap().is_empty());
+
+        let mut config = state.app.config_ref().read().clone();
+        config.comic_update_check_auto_hours = 1;
+        state.app.replace_config(config);
+
+        auto_check_if_due(&state).await;
+        wait_statuses(&mock, 1).await;
+        let checked_at = state
+            .db
+            .app_state_get(AUTO_CHECK_STATE_KEY)
+            .unwrap()
+            .expect("记录检查时间");
+
+        // 刚检查过，间隔未到不再触发。
+        let before = mock.site.count("/album");
+        auto_check_if_due(&state).await;
+        assert_eq!(mock.site.count("/album"), before);
+
+        // 把上次检查时间改到很久以前，并占住任务名额，验证审计记录只写一次。
+        state
+            .db
+            .app_state_set(AUTO_CHECK_STATE_KEY, "1")
+            .unwrap();
+        let guard = state
+            .background
+            .try_acquire(JobKind::CheckComicUpdates)
+            .expect("占位成功");
+        auto_check_if_due(&state).await;
+        let audited = state
+            .db
+            .app_state_get(AUTO_CHECK_AUDIT_KEY)
+            .unwrap()
+            .expect("写入审计时间");
+        auto_check_if_due(&state).await;
+        assert_eq!(
+            state.db.app_state_get(AUTO_CHECK_AUDIT_KEY).unwrap(),
+            Some(audited)
+        );
+        drop(guard);
+        assert!(checked_at.parse::<i64>().is_ok());
+
+        // 后台定时器可以直接挂到当前运行时上。
+        spawn_auto_check(state.clone());
+    }
+
+    #[test]
+    fn build_status_marks_update_when_chapters_missing() {
+        let summary = UpdateSummary {
+            remote_chapters: 3,
+            local_chapters: 1,
+            missing_chapters: 2,
+            latest_chapter_title: Some("第3话".to_string()),
+        };
+        let status = build_status(9, 100, &summary, None);
+        assert!(status.has_update);
+        assert_eq!(status.missing_chapters, 2);
+        assert_eq!(status.latest_chapter_title.as_deref(), Some("第3话"));
+
+        let unchanged = build_status(9, 100, &summary, Some("boom".to_string()));
+        assert!(unchanged.has_update);
+        assert_eq!(unchanged.error.as_deref(), Some("boom"));
+    }
+}

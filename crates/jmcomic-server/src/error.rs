@@ -142,4 +142,48 @@ mod tests {
         assert_eq!(error.code, "operation_failed");
         assert_eq!(error.message, "读取章节页面失败");
     }
+
+    /// 测试用例：常用构造器返回对应的状态码与错误码。
+    #[test]
+    fn 常用构造器返回对应状态码() {
+        assert_eq!(AppError::bad_request("参数错误").status, StatusCode::BAD_REQUEST);
+        assert_eq!(AppError::bad_request("参数错误").code, "bad_request");
+        assert_eq!(
+            AppError::unauthorized("请先登录").status,
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(AppError::not_found("不存在").code, "not_found");
+        assert_eq!(AppError::forbidden("禁止访问").status, StatusCode::FORBIDDEN);
+        let internal = AppError::internal("数据库炸了");
+        assert_eq!(internal.status, StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(internal.message, "服务端内部错误");
+    }
+
+    /// 测试用例：错误响应是统一的 JSON 结构。
+    #[tokio::test]
+    async fn 错误响应是统一_json_结构() {
+        let response = AppError::not_found("漫画不存在").into_response();
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        let body = axum::body::to_bytes(response.into_body(), 4096)
+            .await
+            .unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(json["error"]["code"], "not_found");
+        assert_eq!(json["error"]["message"], "漫画不存在");
+    }
+
+    /// 测试用例：eyre、SQLite 与 JSON 错误都会转成 500。
+    #[test]
+    fn 底层错误统一转换为内部错误() {
+        let eyre_error = AppError::from(eyre::eyre!("底层失败"));
+        assert_eq!(eyre_error.status, StatusCode::INTERNAL_SERVER_ERROR);
+
+        let sqlite_error = AppError::from(rusqlite::Error::InvalidQuery);
+        assert_eq!(sqlite_error.code, "internal_error");
+
+        let json_error = AppError::from(
+            serde_json::from_str::<serde_json::Value>("not json").unwrap_err(),
+        );
+        assert_eq!(json_error.status, StatusCode::INTERNAL_SERVER_ERROR);
+    }
 }

@@ -9,6 +9,8 @@ description = "JMComic downloader core business library"
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# 仅测试夹具使用：镜像里不会带上临时目录工具。
+tempfile = { version = "3", optional = true }
 yaserde = { version = "0.12.0", features = ["yaserde_derive"] }
 specta = { version = "2.0.0-rc", features = ["derive", "serde_json"] }
 
@@ -38,5 +40,10 @@ strfmt = "0.2.4"
 indexmap = "2.10.0"
 zhconv = "0.3.2"
 
+[features]
+# 让服务端集成测试也能复用本地 JM 桩服务与图片域名改写能力。
+test-support = ["dep:tempfile"]
+
 [dev-dependencies]
+# 本 crate 自身的测试直接用临时目录；服务端通过 test-support 特性复用。
 tempfile = "3"

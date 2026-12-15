@@ -327,9 +327,8 @@ impl DownloadManager {
     pub fn delete_download_task(&self, chapter_id: i64) -> eyre::Result<()> {
         let mut tasks = self.download_tasks.write();
         if let Some(task) = tasks.remove(&chapter_id) {
-            task.delete_sender
-                .send(())
-                .wrap_err(format!("通知章节ID为`{chapter_id}`的下载任务删除失败"))?;
+            // 已经结束的任务接收端已释放，发送失败说明无需再通知，不能当成删除失败。
+            let _ = task.delete_sender.send(());
         }
         // 已完成/失败的历史任务可能只在数据库里，不在内存任务表中；
         // 删除接口仍需把这类记录清掉。
@@ -337,5 +336,199 @@ impl DownloadManager {
             .delete_persisted_task(chapter_id)
             .wrap_err("删除持久化下载任务失败")?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod e2e_tests {
+    use super::*;
+    use crate::test_support::{comic_json, MockEnv};
+    use std::path::Path;
+    use std::time::Duration;
+
+    /// 由 JSON 构造漫画模型，和真实库存扫描结果保持一致。
+    fn comic(id: i64, name: &str, chapters: &[i64]) -> Comic {
+        serde_json::from_str(&comic_json(id, name, chapters)).expect("构造漫画模型")
+    }
+
+    /// 轮询等待任务进入终态，避免依赖固定 sleep 造成偶发失败。
+    async fn wait_final_state(task: &Arc<DownloadTask>) -> DownloadTaskState {
+        for _ in 0..600 {
+            let state = *task.state_sender.borrow();
+            if matches!(
+                state,
+                DownloadTaskState::Completed | DownloadTaskState::Failed
+            ) {
+                return state;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("任务在 30 秒内没有结束");
+    }
+
+    /// 统计目录内的图片文件数量。
+    fn image_count(dir: &Path) -> usize {
+        std::fs::read_dir(dir)
+            .map(|entries| {
+                entries
+                    .filter_map(Result::ok)
+                    .filter(|entry| {
+                        entry.path().is_file()
+                            && entry.path().extension().is_some_and(|ext| {
+                                matches!(ext.to_str(), Some("jpg" | "jpeg" | "webp" | "gif"))
+                            })
+                    })
+                    .count()
+            })
+            .unwrap_or(0)
+    }
+
+    #[test]
+    fn downloads_chapter_end_to_end() {
+        let env = MockEnv::new();
+        env.app.block_on(async {
+            let manager = env.app.app.download_manager_ref();
+            let target = comic(11, "测试漫画", &[101]);
+            manager
+                .create_download_task(target, 101)
+                .expect("创建下载任务");
+            let task = manager
+                .download_tasks
+                .read()
+                .get(&101)
+                .cloned()
+                .expect("任务已登记");
+
+            assert_eq!(wait_final_state(&task).await, DownloadTaskState::Completed);
+            let dir = task
+                .chapter_info
+                .chapter_download_dir
+                .clone()
+                .expect("章节目录已写入");
+            assert!(dir.is_dir(), "章节目录应当存在: {dir:?}");
+            // 2 张 webp + 1 张 gif；说明.txt 不是图片，会被过滤掉。
+            assert_eq!(image_count(&dir), 3);
+            let leftover = std::fs::read_dir(&dir)
+                .expect("读取章节目录")
+                .filter_map(Result::ok)
+                .any(|entry| entry.path().to_string_lossy().ends_with(".part"));
+            assert!(!leftover, "不应残留 .part 临时文件");
+            // 章节元数据用于前端识别已下载章节。
+            assert!(dir.join("章节元数据.json").is_file());
+        });
+    }
+
+    #[test]
+    fn downloads_cover_when_enabled() {
+        let env = MockEnv::new();
+        env.app.block_on(async {
+            let mut config = env.app.app.get_config().read().clone();
+            config.should_download_cover = true;
+            env.app.app.replace_config(config);
+
+            let manager = env.app.app.download_manager_ref();
+            manager
+                .create_download_task(comic(12, "带封面", &[111]), 111)
+                .expect("创建下载任务");
+            let task = manager
+                .download_tasks
+                .read()
+                .get(&111)
+                .cloned()
+                .expect("任务已登记");
+            assert_eq!(wait_final_state(&task).await, DownloadTaskState::Completed);
+            let comic_dir = task
+                .comic
+                .comic_download_dir
+                .clone()
+                .expect("漫画目录已写入");
+            assert!(comic_dir.join("cover.jpg").is_file(), "封面应当落盘");
+        });
+    }
+
+    #[test]
+    fn image_failure_marks_task_failed() {
+        let env = MockEnv::new();
+        env.app.block_on(async {
+            let site = &env.site;
+            site.set_images(&["0001.webp"]);
+            site.set_status("/media/photos/121/0001.webp", 500, "boom");
+            let manager = env.app.app.download_manager_ref();
+            manager
+                .create_download_task(comic(13, "失败漫画", &[121]), 121)
+                .expect("创建下载任务");
+            let task = manager
+                .download_tasks
+                .read()
+                .get(&121)
+                .cloned()
+                .expect("任务已登记");
+            assert_eq!(wait_final_state(&task).await, DownloadTaskState::Failed);
+            // 重试两次后仍然失败，正式目录不会被创建。
+            let dir = task
+                .chapter_info
+                .chapter_download_dir
+                .clone()
+                .expect("章节目录已写入");
+            assert!(!dir.is_dir(), "失败时不应留下正式章节目录");
+        });
+    }
+
+    #[test]
+    fn manager_controls_tasks_and_concurrency() {
+        let env = MockEnv::new();
+        env.app.block_on(async {
+            let manager = env.app.app.download_manager_ref();
+            let batch = comic(14, "批量漫画", &[131, 132]);
+            manager
+                .create_download_tasks(batch, &[131, 132, 999])
+                .expect("批量创建任务");
+            // 已存在的章节再次创建会被跳过而不是报错。
+            manager
+                .create_download_tasks(comic(14, "批量漫画", &[131]), &[131])
+                .expect("重复创建被跳过");
+            assert!(manager.download_tasks.read().contains_key(&131));
+
+            // 下载线程会并发改状态，这里只验证控制接口本身可用。
+            manager.pause_download_task(131).expect("暂停任务");
+            manager.resume_download_task(131).expect("恢复任务");
+
+            // 单章节接口遇到已存在的任务要报错。
+            assert!(manager
+                .create_download_task(comic(14, "批量漫画", &[131]), 131)
+                .is_err());
+            manager.delete_download_task(131).expect("删除任务");
+            assert!(!manager.download_tasks.read().contains_key(&131));
+
+            // 不存在任务的暂停/恢复/删除都应当报错或安全返回。
+            assert!(manager.pause_download_task(9999).is_err());
+            assert!(manager.resume_download_task(9999).is_err());
+            manager.delete_download_task(9999).expect("删除不存在的任务");
+
+            manager.update_concurrency(2, 3);
+            assert_eq!(manager.chapter_sem().available_permits(), 2);
+            assert_eq!(manager.img_sem().available_permits(), 3);
+            // 相同上限不会重建信号量。
+            let before = Arc::as_ptr(&manager.chapter_sem());
+            manager.update_concurrency(2, 3);
+            assert_eq!(before, Arc::as_ptr(&manager.chapter_sem()));
+
+            let lock = manager.cover_lock(14);
+            assert!(Arc::ptr_eq(&lock, &manager.cover_lock(14)));
+            assert!(!Arc::ptr_eq(&lock, &manager.cover_lock(15)));
+        });
+    }
+
+    #[test]
+    fn restore_tasks_without_store_returns_zero() {
+        let env = MockEnv::new();
+        assert_eq!(
+            env.app
+                .app
+                .download_manager_ref()
+                .restore_tasks()
+                .expect("恢复任务"),
+            0
+        );
     }
 }

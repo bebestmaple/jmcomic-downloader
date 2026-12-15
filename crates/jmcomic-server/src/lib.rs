@@ -4,6 +4,7 @@
 #![deny(missing_docs)]
 
 pub mod auth;
+pub mod bootstrap;
 pub mod config_service;
 pub mod db;
 pub mod error;

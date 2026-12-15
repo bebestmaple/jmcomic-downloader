@@ -1468,6 +1468,9 @@ fn _assert_event_traits() {
 }
 
 #[cfg(test)]
+mod mock_tests;
+
+#[cfg(test)]
 mod tests {
     use axum::extract::Query;
     use http::Uri;

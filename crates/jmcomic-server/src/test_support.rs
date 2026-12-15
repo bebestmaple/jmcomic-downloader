@@ -8,7 +8,13 @@ use axum::{
     Router,
 };
 use http_body_util::BodyExt;
-use jmcomic_core::{paths::AppPaths, AppHandle};
+use jmcomic_core::{
+    config::{ApiDomainMode, Config},
+    paths::AppPaths,
+    test_support::MockJmSite,
+    types::ProxyMode,
+    AppHandle,
+};
 use tempfile::TempDir;
 use tower::ServiceExt;
 
@@ -179,6 +185,17 @@ impl TestServer {
         }
     }
 
+    /// 只读取状态码与响应头，不消费响应体（用于不会结束的 SSE 流）。
+    pub async fn send_head(&self, request: Request<Body>) -> (StatusCode, axum::http::HeaderMap) {
+        let response = self
+            .router
+            .clone()
+            .oneshot(request)
+            .await
+            .expect("路由不应直接失败");
+        (response.status(), response.headers().clone())
+    }
+
     /// 带会话 Cookie 的 GET。
     pub async fn get(&self, path: &str, cookie: &str) -> TestResponse {
         self.send(
@@ -208,6 +225,51 @@ impl TestServer {
                 .unwrap(),
         )
         .await
+    }
+}
+
+/// 指向本地 JM 桩服务的测试服务。
+pub struct MockServer {
+    /// 配置好自定义 API 域名的测试服务。
+    pub server: TestServer,
+    /// 上游桩服务。
+    pub site: MockJmSite,
+}
+
+impl std::ops::Deref for MockServer {
+    type Target = TestServer;
+
+    /// 直接访问底层测试服务。
+    fn deref(&self) -> &Self::Target {
+        &self.server
+    }
+}
+
+impl MockServer {
+    /// 创建指向桩服务的测试服务，下载间隔全部置零以便快速收敛。
+    pub fn new() -> Self {
+        let site = MockJmSite::start();
+        let base = site.base_url();
+        let server = TestServer::with_config(move |config: &mut Config| {
+            config.api_domain_mode = ApiDomainMode::Custom;
+            config.custom_api_domain = base.clone();
+
+            config.proxy_mode = ProxyMode::NoProxy;
+            config.chapter_download_interval_sec = 0;
+            config.img_download_interval_sec = 0;
+            config.download_all_favorites_interval_sec = 0;
+            config.update_downloaded_comics_interval_sec = 0;
+            config.comic_update_check_delay_sec = 0;
+            config.should_download_cover = false;
+        });
+        Self { server, site }
+    }
+}
+
+impl Default for MockServer {
+    /// 使用默认桩服务创建测试服务。
+    fn default() -> Self {
+        Self::new()
     }
 }
 
@@ -289,14 +351,17 @@ pub fn seed_comic_for_routes(server: &TestServer, id: i64) -> jmcomic_core::type
         comic_download_dir: Some(comic_dir.clone()),
         ..Default::default()
     };
-    comic.chapter_infos.push(ChapterInfo {
+    let chapter = ChapterInfo {
         chapter_id: 1,
         chapter_title: "第1话".to_string(),
         order: 1,
         is_downloaded: Some(true),
         chapter_download_dir: Some(chapter_dir),
         ..Default::default()
-    });
+    };
+    // 章节元数据决定扫描结果，缺了它 /api/v1/downloaded 之类的接口会认为章节没下载。
+    chapter.save_chapter_metadata().unwrap();
+    comic.chapter_infos.push(chapter);
     std::fs::write(
         comic_dir.join("元数据.json"),
         serde_json::to_string(&comic).unwrap(),

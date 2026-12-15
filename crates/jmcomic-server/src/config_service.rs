@@ -202,9 +202,15 @@ fn set_private_permissions(_path: &PathBuf) -> eyre::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::ConfigService;
+    use std::sync::Mutex;
+
+    use super::{ConfigCipher, ConfigService};
     use crate::db::Database;
+    use base64::{engine::general_purpose::STANDARD, Engine as _};
     use jmcomic_core::paths::AppPaths;
+
+    /// `JM_SECRET_KEY` 是进程级环境变量，用它做断言的用例必须串行执行。
+    static ENV_LOCK: Mutex<()> = Mutex::new(());
 
     /// 测试辅助：temporary paths。
     fn temporary_paths() -> AppPaths {
@@ -250,6 +256,80 @@ mod tests {
         let cleared = service.load().unwrap();
         assert!(cleared.username.is_empty());
         assert!(cleared.password.is_empty());
+
+        // 空密码表示“只记录用户名”，不会写入加密密文。
+        let cleared = service.save_credentials("jm-user", "").unwrap();
+        assert!(cleared.password.is_empty());
+        assert!(service.load().unwrap().password.is_empty());
+
+        let _ = std::fs::remove_dir_all(&paths.data_dir);
+    }
+
+    /// 测试用例：密文损坏时清空密码而不是阻塞启动。
+    #[test]
+    fn 密码解密失败时清空密码() {
+        let paths = temporary_paths();
+        let db = Database::open(&paths.db_path, &paths).unwrap();
+        let cipher = ConfigCipher::load_or_create(&paths.secrets_dir).unwrap();
+        let service = ConfigService::new(db.clone(), paths.clone(), cipher);
+        let mut config = service.load().unwrap();
+        config.password = format!("{}broken", super::ENC_PREFIX);
+        db.save_config_json(&config.to_json().unwrap()).unwrap();
+
+        let loaded = service.load().unwrap();
+        assert!(loaded.password.is_empty());
+        let _ = std::fs::remove_dir_all(&paths.data_dir);
+    }
+
+    /// 测试用例：密钥来自环境变量时支持合法与非法输入。
+    #[test]
+    fn 密钥支持环境变量并校验格式() {
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+        let paths = temporary_paths();
+
+        std::env::set_var("JM_SECRET_KEY", STANDARD.encode([7_u8; 32]));
+        let cipher = ConfigCipher::load_or_create(&paths.secrets_dir).unwrap();
+        let encrypted = cipher.encrypt("密码").unwrap();
+        assert_eq!(cipher.decrypt(&encrypted).unwrap(), "密码");
+
+        std::env::set_var("JM_SECRET_KEY", "!!!不是Base64!!!");
+        assert!(ConfigCipher::load_or_create(&paths.secrets_dir).is_err());
+
+        std::env::set_var("JM_SECRET_KEY", STANDARD.encode([7_u8; 8]));
+        assert!(ConfigCipher::load_or_create(&paths.secrets_dir).is_err());
+        std::env::remove_var("JM_SECRET_KEY");
+
+        // 密钥文件损坏或长度不对时给出明确错误。
+        std::fs::write(paths.secrets_dir.join("jm.key"), "!!!").unwrap();
+        assert!(ConfigCipher::load_or_create(&paths.secrets_dir).is_err());
+        std::fs::write(paths.secrets_dir.join("jm.key"), STANDARD.encode([1_u8; 5])).unwrap();
+        assert!(ConfigCipher::load_or_create(&paths.secrets_dir).is_err());
+
+        let _ = std::fs::remove_dir_all(&paths.data_dir);
+    }
+
+    /// 测试用例：解密覆盖无前缀、非法 Base64、长度不足与密文被篡改。
+    #[test]
+    fn 解密覆盖各类畸形密文() {
+        let paths = temporary_paths();
+        let cipher = ConfigCipher::load_or_create(&paths.secrets_dir).unwrap();
+
+        assert!(cipher.decrypt("明文密码").is_err());
+        assert!(cipher.decrypt(&format!("{}!!!", super::ENC_PREFIX)).is_err());
+        assert!(cipher
+            .decrypt(&format!("{}{}", super::ENC_PREFIX, STANDARD.encode([0_u8; 4])))
+            .is_err());
+
+        let encrypted = cipher.encrypt("原始密码").unwrap();
+        // 解码后翻转密文字节再编码，格式合法但 GCM 校验一定失败。
+        let payload = encrypted.strip_prefix(super::ENC_PREFIX).unwrap();
+        let mut bytes = STANDARD.decode(payload).unwrap();
+        let last = bytes.len() - 1;
+        bytes[last] ^= 0xFF;
+        let tampered = format!("{}{}", super::ENC_PREFIX, STANDARD.encode(bytes));
+        let error = cipher.decrypt(&tampered).unwrap_err().to_string();
+        assert!(error.contains("JM_SECRET_KEY"), "{error}");
+
         let _ = std::fs::remove_dir_all(&paths.data_dir);
     }
 }

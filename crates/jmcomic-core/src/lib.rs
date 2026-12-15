@@ -24,7 +24,7 @@ pub mod paths;
 /// JM 上游接口的原始响应结构。
 pub mod responses;
 pub mod task;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub mod test_support;
 /// 领域类型与前后端共享数据结构。
 pub mod types;

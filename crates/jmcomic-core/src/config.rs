@@ -256,15 +256,19 @@ impl Config {
             self.dir_fmt = "{comic_title}/{chapter_title}".to_string();
         }
         if self.api_domain_mode == ApiDomainMode::Custom {
-            // 用户经常直接粘贴完整 URL，这里只保留主机名部分，避免请求路径被拼成 URL。
-            let domain = self.custom_api_domain.trim();
-            let domain = domain
-                .strip_prefix("https://")
-                .or_else(|| domain.strip_prefix("http://"))
-                .unwrap_or(domain);
-            let domain = domain.trim_end_matches('/');
-            self.custom_api_domain = domain.to_string();
-            if self.custom_api_domain.is_empty() {
+            // 用户经常直接粘贴完整 URL。保留协议（自建 http 反代需要它），
+            // 只取 origin 部分，避免把用户粘贴的路径拼到接口路径前面。
+            let raw = self.custom_api_domain.trim().to_string();
+            let (scheme, rest) = if let Some(rest) = raw.strip_prefix("https://").map(str::to_string) {
+                ("https://", rest)
+            } else if let Some(rest) = raw.strip_prefix("http://").map(str::to_string) {
+                ("http://", rest)
+            } else {
+                ("", raw.clone())
+            };
+            let host = rest.split('/').next().unwrap_or("").trim().to_string();
+            self.custom_api_domain = format!("{scheme}{host}");
+            if host.is_empty() {
                 self.api_domain_mode = ApiDomainMode::Domain2;
                 self.custom_api_domain = API_DOMAIN_2.to_string();
             }
@@ -565,8 +569,20 @@ mod tests {
 
         config.normalize();
 
-        assert_eq!(config.custom_api_domain, "api.example.test");
-        assert_eq!(config.get_api_domains(), vec!["api.example.test"]);
+        // 保留协议，丢弃末尾斜杠。
+        assert_eq!(config.custom_api_domain, "https://api.example.test");
+        assert_eq!(config.get_api_domains(), vec!["https://api.example.test"]);
+
+        // 自建 http 反代与粘贴带路径的 URL：只保留 origin。
+        for (raw, expected) in [
+            ("http://127.0.0.1:8080", "http://127.0.0.1:8080"),
+            ("https://mirror.example.test/api/v1/", "https://mirror.example.test"),
+            ("mirror.example.test", "mirror.example.test"),
+        ] {
+            config.custom_api_domain = raw.to_string();
+            config.normalize();
+            assert_eq!(config.custom_api_domain, expected);
+        }
     }
 
     /// 测试辅助：normalize falls back when custom domain is empty。

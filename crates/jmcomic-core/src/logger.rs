@@ -249,3 +249,91 @@ pub fn prune_file_logs(dir: &std::path::Path, retention_days: u64) -> eyre::Resu
     }
     Ok(removed)
 }
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        fs,
+        sync::OnceLock,
+        time::{Duration, SystemTime},
+    };
+
+    use tracing::Level;
+
+    use super::{
+        app_targets, init, prune_file_logs, reload_file_logger, set_log_level, to_tracing_level,
+    };
+    use crate::{test_support::TestApp, types::LogLevel};
+
+    /// 全局 subscriber 只能安装一次，多个用例共享同一次初始化。
+    fn init_once() -> &'static TestApp {
+        static INIT: OnceLock<TestApp> = OnceLock::new();
+        INIT.get_or_init(|| {
+            let test_app = TestApp::with_config(|config| {
+                config.enable_file_logger = true;
+                config.log_level = LogLevel::Debug;
+            });
+            init(&test_app.app).expect("初始化日志");
+            test_app
+        })
+    }
+
+    /// 测试用例：日志级别映射覆盖全部枚举值。
+    #[test]
+    fn 日志级别映射覆盖全部枚举值() {
+        assert_eq!(to_tracing_level(LogLevel::Trace), Level::TRACE);
+        assert_eq!(to_tracing_level(LogLevel::Debug), Level::DEBUG);
+        assert_eq!(to_tracing_level(LogLevel::Info), Level::INFO);
+        assert_eq!(to_tracing_level(LogLevel::Warn), Level::WARN);
+        assert_eq!(to_tracing_level(LogLevel::Error), Level::ERROR);
+    }
+
+    /// 测试用例：目标过滤器只放行本项目与 HTTP 服务端。
+    #[test]
+    fn 目标过滤器只放行本项目与服务端() {
+        let targets = app_targets("jmcomic_core", Level::DEBUG);
+        assert!(targets.would_enable("jmcomic_core", &Level::DEBUG));
+        assert!(targets.would_enable("jmcomic_server", &Level::DEBUG));
+        assert!(!targets.would_enable("hyper", &Level::DEBUG));
+    }
+
+    /// 测试用例：初始化后可以热更新级别、重建文件日志并写事件日志。
+    #[test]
+    fn 初始化后可热更新与重建文件日志() {
+        let test_app = init_once();
+        tracing::info!("初始化后的日志会同时进入文件、控制台与事件总线");
+        set_log_level(LogLevel::Warn).expect("热更新日志级别");
+        tracing::warn!(answer = 42, "警告级别日志");
+        reload_file_logger().expect("重建文件日志");
+        set_log_level(LogLevel::Debug).expect("恢复调试级别");
+        assert!(super::logs_dir(&test_app.app).is_ok());
+    }
+
+    /// 测试用例：超过保留天数的文件日志会被清理，保留期为零时直接跳过。
+    #[test]
+    fn 清理过期文件日志() {
+        let dir = std::env::temp_dir().join(format!("jmcomic-logs-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        assert_eq!(prune_file_logs(&dir.join("不存在"), 7).unwrap(), 0);
+        assert_eq!(prune_file_logs(&dir, 0).unwrap(), 0);
+
+        let old = dir.join("jmcomic.old.log");
+        let fresh = dir.join("jmcomic.new.log");
+        fs::write(&old, "old").unwrap();
+        fs::write(&fresh, "new").unwrap();
+        let stale = SystemTime::now() - Duration::from_secs(10 * 86_400);
+        let file = fs::OpenOptions::new().write(true).open(&old).unwrap();
+        file.set_times(fs::FileTimes::new().set_modified(stale))
+            .unwrap();
+        drop(file);
+        fs::create_dir_all(dir.join("子目录")).unwrap();
+
+        assert_eq!(prune_file_logs(&dir, 7).unwrap(), 1);
+        assert!(!old.exists());
+        assert!(fresh.exists());
+        assert!(dir.join("子目录").exists());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+}

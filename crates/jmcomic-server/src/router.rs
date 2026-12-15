@@ -295,6 +295,46 @@ mod tests {
     use axum::{body::Body, http::header, http::HeaderValue, response::Response};
 
     use super::{apply_security_headers, listen_addr, DEFAULT_PORT};
+    use crate::test_support::TestServer;
+
+    /// 测试用例：SPA 回退、静态资源缓存策略与 API 404 各自生效。
+    #[tokio::test]
+    async fn 静态资源缓存策略与接口_404() {
+        let server = TestServer::new();
+        let static_dir = &server.paths.static_dir;
+        std::fs::create_dir_all(static_dir.join("assets")).unwrap();
+        std::fs::write(static_dir.join("index.html"), "<html>spa</html>").unwrap();
+        std::fs::write(static_dir.join("assets/app.js"), "console.log(1)").unwrap();
+
+        let index = server.get("/", "").await;
+        assert_eq!(index.status, axum::http::StatusCode::OK);
+        assert_eq!(index.header("cache-control").as_deref(), Some("no-cache"));
+        assert!(index.text().contains("spa"));
+
+        let deep_link = server.get("/comics/123", "").await;
+        assert_eq!(deep_link.status, axum::http::StatusCode::OK);
+        assert_eq!(deep_link.header("cache-control").as_deref(), Some("no-cache"));
+
+        let asset = server.get("/assets/app.js", "").await;
+        assert_eq!(asset.status, axum::http::StatusCode::OK);
+        assert_eq!(
+            asset.header("cache-control").as_deref(),
+            Some("public, max-age=31536000, immutable")
+        );
+
+        let missing_api = server.get("/api/v1/不存在", "").await;
+        assert_eq!(missing_api.status, axum::http::StatusCode::NOT_FOUND);
+        assert_eq!(missing_api.json()["error"]["code"], "not_found");
+    }
+
+    /// 测试用例：静态目录缺失时仍返回普通 404，而不是 panic 或 500。
+    #[tokio::test]
+    async fn 静态目录缺失返回_404() {
+        let server = TestServer::new();
+        std::fs::remove_dir_all(&server.paths.static_dir).unwrap();
+        let response = server.get("/", "").await;
+        assert_eq!(response.status, axum::http::StatusCode::NOT_FOUND);
+    }
 
     /// 测试辅助：default port is uncommon。
     #[test]

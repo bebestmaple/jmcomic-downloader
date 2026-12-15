@@ -486,7 +486,201 @@ pub async fn get_comic(app: AppHandle, aid: i64) -> eyre::Result<Comic> {
 
 #[cfg(test)]
 mod tests {
-    use super::{natural_sort_key, write_file_atomically};
+    use std::{
+        fs,
+        path::Path,
+        process,
+        sync::Arc,
+        time::Duration,
+    };
+
+    use super::{
+        create_id_to_dir_map, filename_filter, find_metadata_paths, get_scanned_comic_chapters,
+        invalidate_comic_chapter_cache, invalidate_id_to_dir_map_cache, natural_sort_key,
+        scan_comic_chapters, update_scanned_comic_chapter, write_file_atomically,
+    };
+    use crate::test_support::TestApp;
+
+    /// 测试用例：非法字符会被替换，首尾空白与句点会被裁剪。
+    #[test]
+    fn filename_filter_替换非法字符并裁剪首尾() {
+        assert_eq!(
+            filename_filter(r#"  a/b\c:d*e?f"g<h>i|j\n.  "#),
+            "a b c：d⭐e？f'g《h》i丨j n"
+        );
+        assert_eq!(filename_filter("..."), "");
+    }
+
+    /// 测试用例：缺少父目录、非法文件名与写入失败都返回错误且不留下临时文件。
+    #[test]
+    fn atomic_write_覆盖各类失败分支() {
+        let error = write_file_atomically(Path::new("/"), "x").unwrap_err();
+        assert!(error.to_string().contains("没有父目录"));
+
+        let missing = std::env::temp_dir().join("jmcomic-missing-parent").join("a.json");
+        let _ = fs::remove_dir_all(missing.parent().unwrap());
+        let error = write_file_atomically(&missing, "x").unwrap_err();
+        assert!(error.to_string().contains("原子写入"));
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStrExt;
+            let dir = std::env::temp_dir().join(format!("jmcomic-non-utf8-{}", process::id()));
+            fs::create_dir_all(&dir).unwrap();
+            let name = std::ffi::OsStr::from_bytes(b"bad-\xff.json");
+            let path = dir.join(name);
+            let error = write_file_atomically(&path, "x").unwrap_err();
+            assert!(error.to_string().contains("不是有效 UTF-8"));
+            fs::remove_dir_all(&dir).unwrap();
+        }
+    }
+
+    /// 测试用例：全零数字片段按 0 参与排序。
+    #[test]
+    fn natural_sort_把纯零片段当作零() {
+        let mut names = vec!["000.jpg", "1.jpg", "00.jpg"];
+        names.sort_by_cached_key(|name| natural_sort_key(name));
+        assert_eq!(names, vec!["000.jpg", "00.jpg", "1.jpg"]);
+    }
+
+    /// 测试用例：根目录带元数据时仍继续扫描子目录。
+    #[test]
+    fn find_metadata_paths_根目录带元数据时继续向下扫描() {
+        let dir = std::env::temp_dir().join(format!("jmcomic-find-meta-{}", process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("子目录")).unwrap();
+        fs::write(dir.join("元数据.json"), "{}").unwrap();
+        fs::write(dir.join("子目录/元数据.json"), "{}").unwrap();
+
+        let paths = find_metadata_paths(&dir, "元数据.json");
+        assert_eq!(paths.len(), 2);
+
+        // 不存在的目录直接返回空列表，不会报错。
+        assert!(find_metadata_paths(&dir.join("不存在"), "元数据.json").is_empty());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// 测试用例：下载目录缺失时映射为空，元数据损坏时报错。
+    #[test]
+    fn create_id_to_dir_map_处理缺失目录与损坏元数据() {
+        let test_app = TestApp::new();
+        let map = create_id_to_dir_map(&test_app.app).unwrap();
+        assert!(map.is_empty());
+
+        let comic_dir = test_app.download_dir().join("1 - 漫画");
+        fs::create_dir_all(&comic_dir).unwrap();
+        fs::write(comic_dir.join("元数据.json"), "not json").unwrap();
+        assert!(create_id_to_dir_map(&test_app.app).is_err());
+    }
+
+    /// 测试用例：扫描缓存可命中、可失效，也会在过期后重新扫描。
+    #[test]
+    fn create_id_to_dir_map_缓存命中失效与过期() {
+        let test_app = TestApp::with_config(|config| {
+            config.dir_scan_cache_ttl_sec = 1;
+        });
+        let comic_dir = test_app.download_dir().join("2 - 缓存漫画");
+        fs::create_dir_all(&comic_dir).unwrap();
+        fs::write(
+            comic_dir.join("元数据.json"),
+            r#"{"id":2,"name":"缓存漫画"}"#,
+        )
+        .unwrap();
+
+        let first = create_id_to_dir_map(&test_app.app).unwrap();
+        assert!(first.contains_key(&2));
+
+        // 删除元数据后仍能命中缓存，说明走的是缓存分支。
+        fs::remove_file(comic_dir.join("元数据.json")).unwrap();
+        let cached = create_id_to_dir_map(&test_app.app).unwrap();
+        assert!(Arc::ptr_eq(&first, &cached));
+
+        invalidate_id_to_dir_map_cache();
+        let refreshed = create_id_to_dir_map(&test_app.app).unwrap();
+        assert!(refreshed.is_empty());
+
+        // 缓存过期后重新扫描，看不到已删除的元数据。
+        fs::write(
+            comic_dir.join("元数据.json"),
+            r#"{"id":2,"name":"缓存漫画"}"#,
+        )
+        .unwrap();
+        invalidate_id_to_dir_map_cache();
+        assert!(create_id_to_dir_map(&test_app.app).unwrap().contains_key(&2));
+        std::thread::sleep(Duration::from_millis(1100));
+        fs::remove_file(comic_dir.join("元数据.json")).unwrap();
+        assert!(create_id_to_dir_map(&test_app.app).unwrap().is_empty());
+    }
+
+    /// 测试用例：章节扫描能识别导出状态，缓存可增量更新与失效。
+    #[test]
+    fn 章节扫描与缓存增量更新() {
+        invalidate_comic_chapter_cache();
+        let dir = std::env::temp_dir().join(format!("jmcomic-chapters-{}", process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let chapter_dir = dir.join("第1话");
+        fs::create_dir_all(&chapter_dir).unwrap();
+        fs::write(
+            chapter_dir.join("章节元数据.json"),
+            r#"{"chapterId":11,"chapterTitle":"第1话","isPdfExported":true}"#,
+        )
+        .unwrap();
+
+        let scanned = get_scanned_comic_chapters(&dir, 0).unwrap();
+        assert!(scanned.get(&11).unwrap().is_pdf_exported);
+        assert!(!scanned.get(&11).unwrap().is_cbz_exported);
+
+        // 缓存命中：删除文件后仍返回旧结果。
+        let cached = get_scanned_comic_chapters(&dir, 30).unwrap();
+        assert_eq!(cached.len(), 1);
+        fs::remove_file(chapter_dir.join("章节元数据.json")).unwrap();
+        assert_eq!(get_scanned_comic_chapters(&dir, 30).unwrap().len(), 1);
+
+        // 增量更新只影响已缓存的漫画目录。
+        let chapter_two = dir.join("第2话");
+        fs::create_dir_all(&chapter_two).unwrap();
+        update_scanned_comic_chapter(12, &chapter_two, false, true);
+        let updated = get_scanned_comic_chapters(&dir, 30).unwrap();
+        assert!(updated.get(&12).unwrap().is_cbz_exported);
+
+        // 目录不在缓存里时不会写入。
+        let outside = std::env::temp_dir().join(format!("jmcomic-outside-{}", process::id()));
+        update_scanned_comic_chapter(13, &outside, false, false);
+        assert!(get_scanned_comic_chapters(&dir, 30).unwrap().get(&13).is_none());
+
+        // 不存在或损坏的目录行为可预期。
+        assert!(get_scanned_comic_chapters(&dir.join("不存在"), 0)
+            .unwrap()
+            .is_empty());
+        fs::write(chapter_two.join("章节元数据.json"), "not json").unwrap();
+        assert!(scan_comic_chapters(&dir).is_err());
+
+        invalidate_comic_chapter_cache();
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// 测试用例：缓存条目超过上限时淘汰最旧的一本漫画。
+    #[test]
+    fn 章节扫描缓存超过上限会淘汰最旧条目() {
+        invalidate_comic_chapter_cache();
+        let root = std::env::temp_dir().join(format!("jmcomic-chapters-evict-{}", process::id()));
+        let _ = fs::remove_dir_all(&root);
+        for index in 0..=16 {
+            let comic_dir = root.join(format!("漫画{index}"));
+            let chapter_dir = comic_dir.join("第1话");
+            fs::create_dir_all(&chapter_dir).unwrap();
+            fs::write(
+                chapter_dir.join("章节元数据.json"),
+                format!(r#"{{"chapterId":{index}}}"#),
+            )
+            .unwrap();
+            assert!(get_scanned_comic_chapters(&comic_dir, 60).is_ok());
+        }
+        // 最旧的一本已被淘汰，重新扫描仍然可用。
+        assert!(get_scanned_comic_chapters(&root.join("漫画0"), 60).is_ok());
+        invalidate_comic_chapter_cache();
+        fs::remove_dir_all(&root).unwrap();
+    }
 
     /// 测试辅助：natural sort orders numbers by value。
     #[test]
