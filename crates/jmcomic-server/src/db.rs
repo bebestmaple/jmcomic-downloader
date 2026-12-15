@@ -828,6 +828,9 @@ fn migrate(conn: &Connection) -> eyre::Result<()> {
         );
         CREATE INDEX IF NOT EXISTS idx_reading_progress_recent
             ON reading_progress(user_id, updated_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_reading_progress_unread
+            ON reading_progress(user_id, updated_at DESC, comic_id DESC)
+            WHERE completed = 0 AND page > 0;
 
         CREATE TABLE IF NOT EXISTS download_tasks (
             chapter_id INTEGER PRIMARY KEY,
@@ -1234,6 +1237,22 @@ mod coverage_tests {
             1
         );
         assert_eq!(db.recent_reading_progress(999, 12, None).unwrap().len(), 0);
+    }
+
+    /// 测试用例：阅读进度表包含书架查询使用的未读部分索引。
+    #[test]
+    fn 阅读进度表包含未读部分索引() {
+        let (_dir, db) = open_db();
+        let conn = db.lock().unwrap();
+        let mut stmt = conn
+            .prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND name = ?1")
+            .unwrap();
+        let names: Vec<String> = stmt
+            .query_map(["idx_reading_progress_unread"], |row| row.get(0))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        assert_eq!(names, vec!["idx_reading_progress_unread"]);
     }
 
     /// 测试用例：阅读进度支持游标分页，且页与页之间不重复、不遗漏。
