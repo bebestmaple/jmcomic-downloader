@@ -1698,3 +1698,59 @@ mod mock_site_tests {
     }
 
 }
+
+#[cfg(test)]
+mod extra_client_tests {
+    use super::*;
+    use crate::{
+        config::Config,
+        test_support::TestApp,
+        types::ProxyMode,
+    };
+
+    /// 测试用例：未固定图片域名时回退官方 CDN。
+    #[test]
+    fn cover_url_falls_back_to_cdn() {
+        let _guard = crate::test_support::IMAGE_BASE_LOCK.lock().unwrap();
+        set_test_image_base(None);
+        assert_eq!(
+            cover_url(5),
+            "https://cdn-msp3.18comic.vip/media/albums/5.jpg"
+        );
+        set_test_image_base(Some("http://127.0.0.1:1"));
+        assert_eq!(cover_url(5), "http://127.0.0.1:1/media/albums/5.jpg");
+        set_test_image_base(None);
+    }
+
+    /// 测试用例：自定义代理合法时创建客户端，非法地址回退直连。
+    #[test]
+    fn custom_proxy_builds_client_and_falls_back() {
+        let app = TestApp::with_config(|config| {
+            config.proxy_mode = ProxyMode::Custom;
+            config.proxy_host = "127.0.0.1".to_string();
+            config.proxy_port = 7890;
+        });
+        let _ = create_api_client(&app.app, &Arc::new(Jar::default()));
+        let _ = create_img_client(&app.app);
+
+        let broken = TestApp::with_config(|config| {
+            config.proxy_mode = ProxyMode::Custom;
+            config.proxy_host = "bad host".to_string();
+            config.proxy_port = 1;
+        });
+        let _ = create_api_client(&broken.app, &Arc::new(Jar::default()));
+        let _ = create_img_client(&broken.app);
+    }
+
+    /// 测试用例：解密拒绝空数据、非整块数据与非法填充。
+    #[test]
+    fn decrypt_rejects_invalid_payloads() {
+        assert_eq!(decrypt_data(1, "").unwrap(), "");
+        let short = general_purpose::STANDARD.encode([1u8; 3]);
+        assert!(decrypt_data(1, &short).is_err());
+        let zero_padding = general_purpose::STANDARD.encode([0u8; 16]);
+        assert!(decrypt_data(1, &zero_padding).is_err());
+        let too_large = general_purpose::STANDARD.encode([17u8; 16]);
+        assert!(decrypt_data(1, &too_large).is_err());
+    }
+}

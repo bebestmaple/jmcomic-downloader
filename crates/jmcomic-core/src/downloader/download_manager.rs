@@ -531,4 +531,23 @@ mod e2e_tests {
             0
         );
     }
+    #[test]
+    fn single_create_replaces_finished_task() {
+        let env = MockEnv::new();
+        env.app.block_on(async {
+            let manager = env.app.app.download_manager_ref();
+            manager
+                .create_download_task(comic(15, "单本替换", &[141]), 141)
+                .expect("创建任务");
+            let task = manager.download_tasks.read().get(&141).cloned().expect("登记");
+            assert_eq!(wait_final_state(&task).await, DownloadTaskState::Completed);
+
+            // 已结束的任务允许重新创建，旧任务会被移除并替换。
+            manager
+                .create_download_task(comic(15, "单本替换", &[141]), 141)
+                .expect("替换已完成任务");
+            assert!(manager.download_tasks.read().contains_key(&141));
+        });
+    }
+
 }

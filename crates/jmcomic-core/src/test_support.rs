@@ -112,7 +112,7 @@ impl TestApp {
 }
 
 /// 图片 CDN 是进程级改写，用到桩服务的用例需要串行持有这把锁。
-static IMAGE_BASE_LOCK: Mutex<()> = Mutex::new(());
+pub(crate) static IMAGE_BASE_LOCK: Mutex<()> = Mutex::new(());
 
 /// 图片 CDN 指向桩服务期间的守卫，释放时恢复默认域名。
 pub struct ImageBaseGuard {

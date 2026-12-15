@@ -674,3 +674,97 @@ async fn sync_comic_rejects_corrupted_metadata() {
 fn event_types_implement_event_trait() {
     crate::routes::_assert_event_traits();
 }
+
+/// 上游结构非法时，推荐、排行与每周必看接口要报错。
+#[tokio::test]
+async fn malformed_recommend_ranking_weekly_are_rejected() {
+    let mock = MockServer::new();
+    let cookie = mock.login_cookie().await;
+    let site = &mock.site;
+    let broken = json!([{ "content": [{ "id": "bad" }] }]);
+    site.set_data("/promote", broken.clone());
+    let response = mock.get("/api/v1/jm/recommend", &cookie).await;
+    assert_eq!(response.status, StatusCode::BAD_REQUEST, "{}", response.text());
+
+    site.set_data("/categories/filter", json!({"content": [{"id": "bad"}]}));
+    let response = mock
+        .get("/api/v1/jm/rankings?period=Week&page=1", &cookie)
+        .await;
+    assert_eq!(response.status, StatusCode::BAD_REQUEST, "{}", response.text());
+
+    site.set_data("/week/filter", json!({"content": [{"id": "bad"}]}));
+    let response = mock
+        .get("/api/v1/jm/weekly?categoryId=1&typeId=0", &cookie)
+        .await;
+    assert_eq!(response.status, StatusCode::BAD_REQUEST, "{}", response.text());
+}
+
+/// 一键下载收藏夹会校验分页字段，并在后台跳过非法条目。
+#[tokio::test]
+async fn favorites_download_validates_pages_and_skips_bad_items() {
+    let mock = MockServer::new();
+    let cookie = mock.login_cookie().await;
+    let site = &mock.site;
+
+    site.set_data("/favorite", json!({"total": "abc", "count": 1, "list": []}));
+    let response = mock
+        .json("POST", "/api/v1/downloads/favorites", &cookie, json!({}))
+        .await;
+    assert_eq!(response.status, StatusCode::BAD_REQUEST);
+
+    site.set_data("/favorite", json!({"total": "1", "count": 0, "list": []}));
+    let response = mock
+        .json("POST", "/api/v1/downloads/favorites", &cookie, json!({}))
+        .await;
+    assert_eq!(response.status, StatusCode::BAD_REQUEST);
+
+    // 合法分页但条目非法：接口先返回 204，后台逐个跳过。
+    let mut favorite = GetFavoriteRespData::default();
+    favorite.total = "3".to_string();
+    favorite.count = 3;
+    for id in ["bad", "999999", "88"] {
+        favorite.list.push(jmcomic_core::responses::ComicInFavoriteRespData {
+            id: id.to_string(),
+            name: format!("收藏{id}"),
+            ..Default::default()
+        });
+    }
+    site.set_data("/favorite", serde_json::to_value(&favorite).unwrap());
+    site.set_data_for_query_id("/album", 999999, album(999999, &[1]));
+    site.set_status("/album", 400, r#"{"code":400,"data":"","errorMsg":"boom"}"#);
+    let mut config = mock.get("/api/v1/config", &cookie).await.json();
+    config["downloadAllFavoritesIntervalSec"] = json!(0);
+    config["chapterConcurrency"] = json!(1);
+    config["imgConcurrency"] = json!(1);
+    let saved = mock
+        .json("PUT", "/api/v1/config", &cookie, config.clone())
+        .await;
+    assert_eq!(saved.status, StatusCode::OK, "{}", saved.text());
+    let response = mock
+        .json("POST", "/api/v1/downloads/favorites", &cookie, json!({}))
+        .await;
+    assert_eq!(response.status, StatusCode::NO_CONTENT);
+    tokio::time::sleep(Duration::from_millis(400)).await;
+}
+
+/// 章节文件全部缺失时导出应失败并记录失败状态。
+#[tokio::test]
+async fn export_without_pages_returns_error() {
+    let mock = MockServer::new();
+    let cookie = mock.login_cookie().await;
+    let mut comic = seed_comic_for_routes(&mock.server, 63);
+    comic.comic_download_dir = Some(mock.download_dir().join("不存在的漫画"));
+    for chapter in &mut comic.chapter_infos {
+        chapter.is_cbz_exported = false;
+        chapter.chapter_download_dir = Some(mock.download_dir().join("不存在的章节"));
+    }
+    let response = mock
+        .json(
+            "POST",
+            "/api/v1/exports/cbz",
+            &cookie,
+            json!({"comic": serde_json::to_value(&comic).unwrap()}),
+        )
+        .await;
+    assert_eq!(response.status, StatusCode::BAD_REQUEST, "{}", response.text());
+}

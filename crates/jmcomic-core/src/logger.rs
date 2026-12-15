@@ -336,4 +336,26 @@ mod tests {
         assert!(dir.join("子目录").exists());
         fs::remove_dir_all(&dir).unwrap();
     }
+    /// 测试用例：禁用文件日志时使用 sink 层，写入器 flush 为无操作。
+    #[test]
+    fn sink层与写入器刷新() {
+        use crate::extensions::AppHandleExt;
+        let test_app = init_once();
+        let mut config = test_app.app.get_config().read().clone();
+        config.enable_file_logger = false;
+        test_app.app.replace_config(config);
+        let (_layer, guard) = super::create_file_layer::<tracing_subscriber::Registry>(
+            &test_app.app,
+        )
+        .expect("创建 sink 层");
+        assert!(guard.is_none());
+
+        let mut writer = super::LogEventWriter {
+            app: test_app.app.clone(),
+        };
+        use std::io::Write as _;
+        assert_eq!(writer.write(b"{\"message\":\"x\"}").unwrap(), 15);
+        writer.flush().unwrap();
+    }
+
 }

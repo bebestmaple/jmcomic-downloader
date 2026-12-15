@@ -403,4 +403,17 @@ mod tests {
             Some("no-store")
         );
     }
+    /// 测试用例：监听地址解析读取环境变量。
+    #[test]
+    fn resolve_listen_addr_reads_env() {
+        static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _lock = ENV_LOCK.lock().unwrap();
+        std::env::set_var("SERVER_ADDR", "127.0.0.1:1234");
+        std::env::set_var("PORT", "9999");
+        assert_eq!(super::resolve_listen_addr().unwrap(), "127.0.0.1:1234");
+        std::env::remove_var("SERVER_ADDR");
+        assert_eq!(super::resolve_listen_addr().unwrap(), "0.0.0.0:9999");
+        std::env::remove_var("PORT");
+    }
+
 }

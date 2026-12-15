@@ -839,4 +839,67 @@ mod coverage_tests {
         headers.insert("x-forwarded-for", " , ".parse().unwrap());
         assert_eq!(super::login_source(&headers), "10.0.0.9");
     }
+    /// 测试用例：限流表按时间窗口与锁定时间清理。
+    #[test]
+    fn 限流表清理过期记录() {
+        let throttle = LoginThrottle::default();
+        let now = now_unix();
+        throttle.record_failure("old", now - LOGIN_WINDOW_SECONDS - 1);
+        throttle.record_failure("fresh", now);
+        throttle.prune(now);
+        let attempts = throttle.attempts.lock().unwrap();
+        assert!(!attempts.contains_key("old"));
+        assert!(attempts.contains_key("fresh"));
+    }
+
+    /// 测试用例：登录来源优先级与空值回退。
+    #[test]
+    fn 登录来源处理空头() {
+        let mut headers = HeaderMap::new();
+        headers.insert("x-real-ip", "  ".parse().unwrap());
+        assert_eq!(login_source(&headers), "direct");
+        headers.insert("x-real-ip", " 1.2.3.4 ".parse().unwrap());
+        assert_eq!(login_source(&headers), "1.2.3.4");
+    }
+
+    /// 测试用例：COOKIE_SECURE 环境变量控制安全 Cookie。
+    #[test]
+    fn 安全cookie由环境变量控制() {
+        let _lock = ENV_LOCK.lock().unwrap();
+        std::env::set_var("COOKIE_SECURE", "true");
+        let (_dir, auth) = service();
+        assert!(auth.cookie_secure);
+        std::env::set_var("COOKIE_SECURE", "0");
+        let (_dir2, auth2) = service();
+        assert!(!auth2.cookie_secure);
+        std::env::remove_var("COOKIE_SECURE");
+    }
+
+    /// 测试用例：已有管理员时设置密码环境变量只提示不覆盖；空密码视为未设置。
+    #[test]
+    fn 引导流程的空密码与已有管理员提示() {
+        let _lock = ENV_LOCK.lock().unwrap();
+        let (_dir, auth) = service();
+        auth.create_admin("admin", "password-1").unwrap();
+        std::env::set_var("ADMIN_PASSWORD", "another-password");
+        assert!(auth.bootstrap_admin().is_ok());
+        assert_eq!(auth.db.count_users().unwrap(), 1);
+        std::env::remove_var("ADMIN_PASSWORD");
+
+        let (_dir2, fresh) = service();
+        std::env::set_var("ADMIN_USERNAME", "admin");
+        std::env::set_var("ADMIN_PASSWORD", "");
+        assert!(fresh.bootstrap_admin().is_err());
+        std::env::remove_var("ADMIN_USERNAME");
+        std::env::remove_var("ADMIN_PASSWORD");
+    }
+
+    /// 测试用例：没有管理员时重置密码返回明确错误。
+    #[test]
+    fn 无管理员时重置失败() {
+        let (_dir, auth) = service();
+        assert!(auth.reset_admin_password(None, "password-1").is_err());
+        assert!(auth.reset_admin_password(Some("admin"), "password-1").is_err());
+    }
+
 }

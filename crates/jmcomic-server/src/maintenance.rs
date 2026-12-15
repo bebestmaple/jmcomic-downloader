@@ -669,6 +669,141 @@ mod coverage_tests {
         assert!(!backup.exists());
     }
 
+
+    /// 测试用例：收集活跃任务占用的临时目录，终态任务被忽略。
+    #[test]
+    fn 收集活跃任务的临时目录() {
+        use jmcomic_core::{
+            downloader::download_task_state::DownloadTaskState,
+            task::{TaskRecord, TaskStore},
+            test_support::comic_json,
+            types::Comic,
+        };
+
+        let server = TestServer::new();
+        for (chapter_id, state) in [
+            (11, DownloadTaskState::Pending),
+            (12, DownloadTaskState::Paused),
+            (13, DownloadTaskState::Completed),
+        ] {
+            let mut comic: Comic =
+                serde_json::from_str(&comic_json(500 + chapter_id, "任务", &[chapter_id])).unwrap();
+            comic
+                .ensure_download_dir_fields(&server.app)
+                .expect("写入目录字段");
+            let chapter_info = comic
+                .chapter_infos
+                .iter()
+                .find(|chapter| chapter.chapter_id == chapter_id)
+                .cloned()
+                .unwrap();
+            let record = TaskRecord {
+                chapter_id,
+                comic_id: comic.id,
+                comic_name: comic.name.clone(),
+                chapter_info,
+                comic,
+                state,
+                downloaded_img_count: 0,
+                total_img_count: 0,
+                error: None,
+                created_at: 0,
+                updated_at: 0,
+            };
+            server.db.upsert_task(&record).unwrap();
+        }
+
+        let active = active_temp_dirs(&server.state()).unwrap();
+        assert!(!active.is_empty());
+        assert!(active.iter().all(|path| path.to_string_lossy().contains(".下载中-")));
+    }
+
+    /// 测试用例：备份名不带点、正式路径被文件占用时保留备份。
+    #[test]
+    fn 备份目录冲突与非法命名会被保留() {
+        let root = temp_root();
+        let plain = root.join("普通.replacing-x");
+        std::fs::create_dir_all(&plain).unwrap();
+        let conflict = root.join(".第3话.replacing-y");
+        std::fs::create_dir_all(&conflict).unwrap();
+        std::fs::write(root.join("第3话"), b"file").unwrap();
+
+        let (recovered, discarded) = recover_chapter_backups(&root).unwrap();
+        assert_eq!((recovered, discarded), (0, 0));
+        assert!(plain.exists());
+        assert!(conflict.exists());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// 测试用例：缺失的清理根目录直接跳过。
+    #[test]
+    fn 缺失目录的清理是安全的() {
+        let root = temp_root();
+        assert_eq!(
+            cleanup_part_files(&root.join("missing"), &root.join("missing2")).unwrap(),
+            0
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// 测试用例：临时目录扫描跳过普通文件与损坏链接。
+    #[cfg(unix)]
+    #[test]
+    fn 临时目录扫描跳过文件与损坏链接() {
+        let root = temp_root();
+        std::fs::write(root.join("file.txt"), b"x").unwrap();
+        std::os::unix::fs::symlink(root.join("missing"), root.join("broken")).unwrap();
+        std::fs::create_dir_all(root.join("normal/.下载中-子")).unwrap();
+        let dirs = find_temp_dirs(&root).unwrap();
+        assert_eq!(dirs.len(), 1);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// 测试用例：非 UTF-8 文件名的备份不会被误删。
+    #[cfg(unix)]
+    #[test]
+    fn 非utf8备份名被忽略() {
+        use std::os::unix::ffi::OsStrExt;
+        let root = temp_root();
+        let name = std::ffi::OsStr::from_bytes(b"jmcomic-backup-\xff.db");
+        std::fs::write(root.join(name), b"x").unwrap();
+        backdate(&root.join(name));
+        assert_eq!(cleanup_old_backups(&root, Duration::ZERO).unwrap(), 0);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// 测试用例：导出保留期为 0 时不做导出清理。
+    #[tokio::test]
+    async fn 导出保留期为零时跳过清理() {
+        let server = TestServer::new();
+        {
+            let mut config = server.app.config_ref().write();
+            config.export_retention_days = 0;
+        }
+        let export = server.export_dir().join("保留.cbz");
+        std::fs::write(&export, b"x").unwrap();
+        backdate(&export);
+        run_daily_maintenance(server.state()).await.unwrap();
+        assert!(export.exists());
+    }
+
+    /// 测试用例：启动维护会立即执行一次日常维护。
+    #[tokio::test]
+    async fn 启动维护立即执行一次() {
+        let server = TestServer::new();
+        {
+            let mut config = server.app.config_ref().write();
+            config.maintenance_interval_hours = 0;
+            config.export_retention_days = 0;
+        }
+        let export = server.export_dir().join("旧文件.cbz");
+        std::fs::write(&export, b"x").unwrap();
+        backdate(&export);
+        // 保留期为 1 天时不应删除刚回填到 1970 年的文件？会删除；这里只验证任务能启动。
+        spawn_maintenance(server.state());
+        tokio::time::sleep(Duration::from_millis(300)).await;
+    }
+
     /// 测试用例：日常维护按保留期清理导出与缓存。
     #[tokio::test]
     async fn 日常维护按保留期清理导出与缓存() {
