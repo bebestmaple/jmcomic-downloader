@@ -1,32 +1,56 @@
 <script setup lang="tsx">
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, onMounted, onUnmounted, ref, watch } from 'vue'
 import { commands } from './bindings.ts'
 import { NAvatar, NButton, NDropdown, NIcon, useMessage } from 'naive-ui'
 import type { DropdownOption } from 'naive-ui'
-import LoginDialog from './dialogs/LoginDialog.vue'
-import RecommendPane from './panes/RecommendPane.vue'
-import BookshelfPane from './panes/BookshelfPane.vue'
-import SearchPane from './panes/SearchPane.vue'
-import ChapterPane from './panes/ChapterPane/ChapterPane.vue'
-import ProgressesPane from './panes/ProgressesPane/ProgressesPane.vue'
-import FavoritePane from './panes/FavoritePane.vue'
-import AboutDialog from './dialogs/AboutDialog.vue'
 import { PhCaretDown, PhDownloadSimple, PhGearSix } from '@phosphor-icons/vue'
-import DownloadedPane from './panes/DownloadedPane/DownloadedPane.vue'
 import { useStore } from './store.ts'
-import LogDialog from './dialogs/LogDialog.vue'
-import WeeklyPane from './panes/WeeklyPane.vue'
-import SettingsDialog from './dialogs/SettingsDialog/SettingsDialog.vue'
 import AppNav from './components/AppNav.vue'
 import MobileTabBar from './components/MobileTabBar.vue'
 import MobileMoreSheet from './components/MobileMoreSheet.vue'
 import DownloadEventsBridge from './components/DownloadEventsBridge.vue'
-import ReaderPane from './panes/ReaderPane/ReaderPane.vue'
+import PaneLoading from './components/PaneLoading.vue'
 import type { CurrentTabName } from './types.ts'
 import { logout } from './auth.ts'
 
+// 页面和弹窗按需加载：首屏只保留外壳和全局事件桥，低配 NAS/手机不用先下载所有页面。
+// delay 设成 120ms，本地几乎无感，慢链路才出现占位，避免每次切页闪一下。
+const asyncPane = (loader: () => Promise<unknown>) =>
+  defineAsyncComponent({
+    loader: loader as never,
+    loadingComponent: PaneLoading,
+    delay: 120,
+  })
+
+const LoginDialog = asyncPane(() => import('./dialogs/LoginDialog.vue'))
+const AboutDialog = asyncPane(() => import('./dialogs/AboutDialog.vue'))
+const LogDialog = asyncPane(() => import('./dialogs/LogDialog.vue'))
+const SettingsDialog = asyncPane(() => import('./dialogs/SettingsDialog/SettingsDialog.vue'))
+const RecommendPane = asyncPane(() => import('./panes/RecommendPane.vue'))
+const BookshelfPane = asyncPane(() => import('./panes/BookshelfPane.vue'))
+const SearchPane = asyncPane(() => import('./panes/SearchPane.vue'))
+const ChapterPane = asyncPane(() => import('./panes/ChapterPane/ChapterPane.vue'))
+const ProgressesPane = asyncPane(() => import('./panes/ProgressesPane/ProgressesPane.vue'))
+const FavoritePane = asyncPane(() => import('./panes/FavoritePane.vue'))
+const WeeklyPane = asyncPane(() => import('./panes/WeeklyPane.vue'))
+const DownloadedPane = asyncPane(() => import('./panes/DownloadedPane/DownloadedPane.vue'))
+const ReaderPane = asyncPane(() => import('./panes/ReaderPane/ReaderPane.vue'))
+
 const store = useStore()
 const message = useMessage()
+
+// 阅读器是必用路径，登录后空闲时预热它的代码，首次打开章节不再等下载。
+function prefetchReader() {
+  const run = () => void import('./panes/ReaderPane/ReaderPane.vue')
+  const idle = (
+    window as Window & { requestIdleCallback?: (callback: () => void, options?: { timeout: number }) => number }
+  ).requestIdleCallback
+  if (idle !== undefined) {
+    idle(run, { timeout: 5000 })
+  } else {
+    globalThis.setTimeout(run, 2000)
+  }
+}
 
 /** 等待指定毫秒，用于 JM 资料恢复重试。 */
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
@@ -175,6 +199,7 @@ onMounted(async () => {
   if (store.config.username !== '') {
     void restoreJmProfile()
   }
+  prefetchReader()
 })
 
 onUnmounted(() => {
