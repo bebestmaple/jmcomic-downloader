@@ -3,11 +3,12 @@ import type { ComicUpdateStatus } from '../../bindings.ts'
 import {
   cooldownRemaining,
   countFailed,
-  countUpdated,
   failedBadgeTitle,
   formatCheckedAgo,
   isCheckFailed,
+  isStatusStale,
   latestCheckedAt,
+  localDownloadedChapters,
   updateBadgeText,
   updateBadgeTitle,
 } from './updateStatus.ts'
@@ -47,8 +48,6 @@ describe('更新检查展示辅助', () => {
       status({ comicId: 2, checkedAt: 300 }),
       status({ comicId: 3, hasUpdate: true, checkedAt: 200 }),
     ]
-    expect(countUpdated(list)).toBe(2)
-    expect(countUpdated([])).toBe(0)
     expect(latestCheckedAt(list)).toBe(300)
     expect(latestCheckedAt([])).toBeUndefined()
   })
@@ -80,6 +79,26 @@ describe('更新检查展示辅助', () => {
     expect(updateBadgeText(status({ hasUpdate: true, missingChapters: 2, error: '网络错误' }))).toBeUndefined()
     expect(failedBadgeTitle(failed)).toBe('上次检查失败：请求超时')
     expect(failedBadgeTitle(status({}))).toBeUndefined()
+  })
+
+  it('本地章节变化后检查结果标记为过期', () => {
+    const fresh = status({ localChapters: 2, hasUpdate: true, missingChapters: 1 })
+    expect(isStatusStale(fresh, 2)).toBe(false)
+    expect(isStatusStale(fresh, 3)).toBe(true)
+    expect(isStatusStale(undefined, 3)).toBe(false)
+    // 失败结果另有“检查失败”提示，不再叠加过期标记。
+    expect(isStatusStale(status({ error: '超时', localChapters: 1 }), 5)).toBe(false)
+  })
+
+  it('按落盘与导出状态统计本地章节', () => {
+    const comic = {
+      chapterInfos: [
+        { chapterDownloadDir: '/a', isCbzExported: false },
+        { chapterDownloadDir: null, isCbzExported: true },
+        { chapterDownloadDir: null, isCbzExported: false },
+      ],
+    } as never
+    expect(localDownloadedChapters(comic)).toBe(2)
   })
 
   it('角标说明优先展示最新章节标题', () => {

@@ -28,6 +28,10 @@ use crate::{
 
 /// 自动检查写入 `app_state` 的时间戳键名。
 const AUTO_CHECK_STATE_KEY: &str = "comic_update_auto_checked_at";
+/// 自动检查被跳过时写入审计的时间戳键名，用于避免每十分钟刷一条记录。
+const AUTO_CHECK_AUDIT_KEY: &str = "comic_update_auto_skip_audited_at";
+/// 跳过原因最多每 6 小时记一次审计。
+const AUTO_CHECK_AUDIT_INTERVAL_SECS: i64 = 6 * 3600;
 
 /// 单本漫画的检查结论。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -271,9 +275,14 @@ async fn run_check(state: ServerState, selected: Vec<Comic>, skipped: i64, delay
                 let status = build_status(
                     comic_id,
                     now,
+                    // 失败时也让 local_chapters 表示“已下载章节”，前端才能据此判断结果是否过期。
                     &UpdateSummary {
                         remote_chapters: 0,
-                        local_chapters: local.chapter_infos.len() as i64,
+                        local_chapters: local
+                            .chapter_infos
+                            .iter()
+                            .filter(|chapter| chapter.is_downloaded == Some(true))
+                            .count() as i64,
                         missing_chapters: 0,
                         latest_chapter_title: None,
                     },
@@ -325,8 +334,22 @@ pub async fn auto_check_if_due(state: &ServerState) {
         }
     }
     if let Err(err) = trigger_manual_check(state, false).await {
-        // 冷却未到或被其他任务占用都算正常情况，不打错误日志。
+        // 冷却未到或被其他任务占用都算正常情况，不打错误日志；但要留下可追溯的记录，
+        // 否则用户只看到“自动检查没跑”，分不清是配置为 0、冷却中还是被别的任务占着。
         info!(message = %err.message, "自动检查更新未执行");
+        let should_audit = state
+            .db
+            .app_state_get(AUTO_CHECK_AUDIT_KEY)
+            .ok()
+            .flatten()
+            .and_then(|value| value.parse::<i64>().ok())
+            .is_none_or(|last| now.saturating_sub(last) >= AUTO_CHECK_AUDIT_INTERVAL_SECS);
+        if should_audit {
+            let _ = state
+                .db
+                .record_audit("auto_check_skipped", "system", &err.message);
+            let _ = state.db.app_state_set(AUTO_CHECK_AUDIT_KEY, &now.to_string());
+        }
         return;
     }
     let _ = state.db.app_state_set(AUTO_CHECK_STATE_KEY, &now.to_string());

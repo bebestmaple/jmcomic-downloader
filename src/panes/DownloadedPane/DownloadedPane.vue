@@ -10,11 +10,12 @@ import UpdateDownloadedComicsButton from './components/UpdateDownloadedComicsBut
 import { DownloadedSortMode, sortDownloadedComics } from './sortComics.ts'
 import {
   countFailed,
-  countUpdated,
   cooldownRemaining,
   formatCheckedAgo,
   isCheckFailed,
+  isStatusStale,
   latestCheckedAt,
+  localDownloadedChapters,
 } from './updateStatus.ts'
 
 const store = useStore()
@@ -60,7 +61,15 @@ let clockTimer: number | undefined
 // 兜底：SSE 断线时不会收到 End，10 分钟后自动解除“检查中”状态。
 let checkWatchdog: number | undefined
 
-const updatedCount = computed(() => countUpdated(updateStatuses.value.values()))
+/** 只有“没失败、且检查后本地章节没变”的结果才算可信的更新。 */
+function isFreshUpdate(comic: Comic): boolean {
+  const status = updateStatuses.value.get(comic.id)
+  if (status === undefined || status.hasUpdate !== true || isCheckFailed(status)) {
+    return false
+  }
+  return !isStatusStale(status, localDownloadedChapters(comic))
+}
+const updatedCount = computed(() => store.downloadedComics.filter(isFreshUpdate).length)
 const failedCount = computed(() => countFailed(updateStatuses.value.values()))
 const lastCheckedAt = computed(() => latestCheckedAt(updateStatuses.value.values()))
 const lastCheckedText = computed(() => formatCheckedAgo(lastCheckedAt.value, nowSeconds.value))
@@ -73,7 +82,7 @@ const filteredComics = computed(() => {
   const keyword = query.value.trim().toLowerCase()
   const base =
     updateFilter.value === 'updated'
-      ? store.downloadedComics.filter((comic) => updateStatuses.value.get(comic.id)?.hasUpdate === true)
+      ? store.downloadedComics.filter(isFreshUpdate)
       : updateFilter.value === 'failed'
         ? store.downloadedComics.filter((comic) => isCheckFailed(updateStatuses.value.get(comic.id)))
         : store.downloadedComics

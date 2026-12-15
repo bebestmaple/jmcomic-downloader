@@ -4,7 +4,14 @@ import { Comic, ComicUpdateStatus, ContinueReadingItem, commands } from '../../.
 import { useStore } from '../../../store.ts'
 import { PhFilePdf, PhFileZip } from '@phosphor-icons/vue'
 import { NButton, NCheckbox, NIcon, useMessage } from 'naive-ui'
-import { failedBadgeTitle, isCheckFailed, updateBadgeText, updateBadgeTitle } from '../updateStatus.ts'
+import {
+  failedBadgeTitle,
+  isCheckFailed,
+  isStatusStale,
+  localDownloadedChapters,
+  updateBadgeText,
+  updateBadgeTitle,
+} from '../updateStatus.ts'
 
 const store = useStore()
 const message = useMessage()
@@ -23,11 +30,7 @@ const exporting = ref(false)
 const coverFailed = ref(false)
 
 const authorText = computed(() => props.comic.author.join(' / ') || '未知')
-const downloadedCount = computed(
-  () =>
-    props.comic.chapterInfos.filter((chapter) => chapter.chapterDownloadDir != null || chapter.isCbzExported === true)
-      .length,
-)
+const downloadedCount = computed(() => localDownloadedChapters(props.comic))
 const tags = computed(() => props.comic.tags.slice(0, 3))
 const readableTitle = computed(
   () =>
@@ -137,6 +140,12 @@ async function exportComic(kind: 'cbz' | 'pdf') {
           class="rounded-md bg-[#dc2626] px-1.5 py-0.5 text-[10px] font-700 text-white shadow-sm"
           :title="failedBadgeTitle(updateStatus)">
           检查失败
+        </span>
+        <span
+          v-else-if="isStatusStale(updateStatus, downloadedCount)"
+          class="rounded-md bg-[#94a3b8] px-1.5 py-0.5 text-[10px] font-700 text-white shadow-sm"
+          title="检查之后本地章节有变化，重新检查才能拿到准确结果">
+          待复核
         </span>
         <span
           v-if="updateBadgeText(updateStatus) !== undefined"

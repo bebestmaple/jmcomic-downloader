@@ -75,6 +75,9 @@
 - 更新检查只回答“站点有没有新章节”，绝不能顺手创建下载任务（那是 `POST /api/v1/downloaded/update` 的行为）；频率由 `comicUpdateCheckMinIntervalHours` / `BatchSize` / `DelaySec` / `CooldownMinutes` 控制，默认不自动跑（`AutoHours=0`）。
 - “更新库存”和“检查更新”都会逐本请求站点，二者必须共用 `JobKind::SiteScan` 互斥；新增库存类后台任务时也要占用它，否则会同时打两轮请求。
 - 检查失败会写进 `comic_update_status.error`，前端必须单独显示“检查失败”，不能落回“已是最新”的外观。
+- 检查结果记的是当时本地已下载章节数；本地章节变了就算过期，只能提示“待复核”，不能继续宣称“更新 +N”。
+- 页面和弹窗都走 `defineAsyncComponent` 按需加载，新增页面记得沿用；`DownloadEventsBridge` 这类全局事件桥必须保持同步加载，否则会漏事件。
+- 登录失败按来源计数（5 次 / 10 分钟）锁定 10 分钟；反向代理场景优先看 `X-Forwarded-For`，直连时统一记为 `direct`。
 
 ### 已知坑
 

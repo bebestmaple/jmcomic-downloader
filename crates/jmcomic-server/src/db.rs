@@ -726,6 +726,18 @@ impl Database {
         Ok(())
     }
 
+    /// 统计指定类型的审计事件条数，供测试与排查使用。
+    #[cfg(test)]
+    pub(crate) fn count_audit_events(&self, event: &str) -> eyre::Result<i64> {
+        let conn = self.lock()?;
+        let count = conn.query_row(
+            "SELECT COUNT(*) FROM audit_events WHERE event = ?1",
+            params![event],
+            |row| row.get(0),
+        )?;
+        Ok(count)
+    }
+
     /// 清理超过保留期的审计事件。
     pub fn prune_audit_events(&self, retention_days: u64) -> eyre::Result<u64> {
         if retention_days == 0 {

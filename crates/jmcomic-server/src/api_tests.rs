@@ -481,6 +481,42 @@ async fn 更新库存与检查更新互斥() {
 }
 
 #[tokio::test]
+/// 集成测试：自动检查因冷却跳过后写入审计，且 6 小时内不重复刷记录。
+async fn 自动检查跳过时写入审计() {
+    let server = TestServer::with_config(|config| {
+        config.comic_update_check_auto_hours = 1;
+    });
+    let now = chrono::Utc::now().timestamp();
+    // 刚检查过一本，冷却未到，自动检查会被拦下。
+    server
+        .db
+        .update_status_upsert(&crate::db::ComicUpdateStatus {
+            comic_id: 1,
+            checked_at: now,
+            local_chapters: 1,
+            remote_chapters: 1,
+            missing_chapters: 0,
+            latest_chapter_title: None,
+            has_update: false,
+            error: None,
+        })
+        .unwrap();
+    // 上次自动检查在 10 小时前，已到间隔。
+    server
+        .db
+        .app_state_set("comic_update_auto_checked_at", &(now - 10 * 3600).to_string())
+        .unwrap();
+
+    crate::update_check::auto_check_if_due(&server.state()).await;
+    assert_eq!(server.db.count_audit_events("auto_check_skipped").unwrap(), 1);
+    assert!(server.db.app_state_get("comic_update_auto_skip_audited_at").unwrap().is_some());
+
+    // 十分钟内再来一次，审计不应重复写入。
+    crate::update_check::auto_check_if_due(&server.state()).await;
+    assert_eq!(server.db.count_audit_events("auto_check_skipped").unwrap(), 1);
+}
+
+#[tokio::test]
 /// 集成测试：更新检查接口需要登录。
 async fn 更新检查接口需要登录() {
     let server = TestServer::new();
