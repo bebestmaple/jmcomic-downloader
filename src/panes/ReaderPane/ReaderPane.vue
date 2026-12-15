@@ -1548,5 +1548,22 @@ onBeforeUnmount(() => {
 .webtoon-page {
   content-visibility: auto;
   contain-intrinsic-size: auto 1200px;
+  /* 消除行内基线带来的额外高度，避免图片底部出现缝隙。 */
+  font-size: 0;
+  line-height: 0;
+}
+
+/* 相邻页向上重叠 1px：不同 DPR 下图片高度取整会在页与页之间留下发丝黑线。 */
+.webtoon-page + .webtoon-page {
+  margin-top: -1px;
+}
+
+.webtoon-page img {
+  display: block;
+  width: 100%;
+  height: auto;
+  vertical-align: top;
+  margin: 0;
+  padding: 0;
 }
 </style>
