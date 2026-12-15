@@ -12,6 +12,8 @@ use axum::{
     Json,
 };
 use base64::Engine as _;
+use std::collections::HashMap;
+use std::sync::Mutex;
 use eyre::{eyre, WrapErr};
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
@@ -23,6 +25,90 @@ use crate::{
     error::AppError,
     state::ServerState,
 };
+
+/// 同一来源连续登录失败达到该次数后进入锁定。
+const LOGIN_MAX_FAILURES: u32 = 5;
+/// 失败计数的时间窗口：窗口内累计达到上限才锁定。
+const LOGIN_WINDOW_SECONDS: i64 = 10 * 60;
+/// 锁定时长。
+const LOGIN_LOCK_SECONDS: i64 = 10 * 60;
+
+/// 单个来源的失败记录。
+#[derive(Debug, Clone, Copy)]
+struct LoginAttempt {
+    failures: u32,
+    window_start: i64,
+    locked_until: i64,
+}
+
+/// 登录失败节流：按来源累计失败次数，超限后短时间直接拒绝，避免在线爆破。
+///
+/// 来源优先取反向代理写入的 `X-Forwarded-For` / `X-Real-IP`，取不到时统一记为
+/// `direct`。直连暴露时所有请求共用一个计数，属于有意的保守策略。
+#[derive(Debug, Default)]
+pub struct LoginThrottle {
+    attempts: Mutex<HashMap<String, LoginAttempt>>,
+}
+
+impl LoginThrottle {
+    /// 返回当前仍处于锁定状态的剩余秒数。
+    pub fn locked_seconds(&self, key: &str, now: i64) -> Option<i64> {
+        let attempts = self.attempts.lock().unwrap_or_else(|err| err.into_inner());
+        attempts
+            .get(key)
+            .filter(|attempt| attempt.locked_until > now)
+            .map(|attempt| attempt.locked_until - now)
+    }
+
+    /// 记录一次失败；达到上限后开始锁定。
+    pub fn record_failure(&self, key: &str, now: i64) {
+        let mut attempts = self.attempts.lock().unwrap_or_else(|err| err.into_inner());
+        let attempt = attempts.entry(key.to_string()).or_insert(LoginAttempt {
+            failures: 0,
+            window_start: now,
+            locked_until: 0,
+        });
+        // 距离第一次失败超过窗口，重新计数。
+        if now.saturating_sub(attempt.window_start) > LOGIN_WINDOW_SECONDS {
+            attempt.failures = 0;
+            attempt.window_start = now;
+        }
+        attempt.failures += 1;
+        if attempt.failures >= LOGIN_MAX_FAILURES {
+            attempt.locked_until = now + LOGIN_LOCK_SECONDS;
+        }
+    }
+
+    /// 登录成功后清空该来源的失败记录。
+    pub fn record_success(&self, key: &str) {
+        let mut attempts = self.attempts.lock().unwrap_or_else(|err| err.into_inner());
+        attempts.remove(key);
+    }
+
+    /// 清理已经过期的记录，避免来源很多时表无限增长。
+    pub fn prune(&self, now: i64) {
+        let mut attempts = self.attempts.lock().unwrap_or_else(|err| err.into_inner());
+        attempts.retain(|_, attempt| {
+            attempt.locked_until > now || now.saturating_sub(attempt.window_start) <= LOGIN_WINDOW_SECONDS
+        });
+    }
+}
+
+/// 从请求头推断登录来源标识。
+pub fn login_source(headers: &HeaderMap) -> String {
+    if let Some(value) = headers.get("x-forwarded-for").and_then(|value| value.to_str().ok()) {
+        if let Some(first) = value.split(',').map(str::trim).find(|item| !item.is_empty()) {
+            return first.to_string();
+        }
+    }
+    if let Some(value) = headers.get("x-real-ip").and_then(|value| value.to_str().ok()) {
+        let value = value.trim();
+        if !value.is_empty() {
+            return value.to_string();
+        }
+    }
+    "direct".to_string()
+}
 
 /// 会话 Cookie 名称。
 const SESSION_COOKIE: &str = "jm_session";
@@ -36,6 +122,8 @@ pub struct AuthService {
     cookie_secure: bool,
     // 登录会执行内存开销较大的 Argon2 校验；限制同时进行的尝试，避免并发爆破耗尽 CPU。
     login_gate: std::sync::Arc<Semaphore>,
+    // 连续失败后的短期锁定，按来源统计。
+    throttle: std::sync::Arc<LoginThrottle>,
 }
 
 /// 已认证的当前用户信息，挂到请求扩展中供后续处理器使用。
@@ -87,6 +175,7 @@ impl AuthService {
             db,
             cookie_secure,
             login_gate: std::sync::Arc::new(Semaphore::new(2)),
+            throttle: std::sync::Arc::new(LoginThrottle::default()),
         }
     }
 
@@ -159,6 +248,22 @@ impl AuthService {
                 "登录尝试过于频繁，请稍后再试",
             )
         })
+    }
+
+    /// 查询来源的锁定剩余秒数。
+    pub fn locked_seconds(&self, source: &str, now: i64) -> Option<i64> {
+        self.throttle.locked_seconds(source, now)
+    }
+
+    /// 记录一次登录失败。
+    pub fn record_login_failure(&self, source: &str, now: i64) {
+        self.throttle.record_failure(source, now);
+    }
+
+    /// 登录成功后清理失败记录。
+    pub fn record_login_success(&self, source: &str) {
+        self.throttle.record_success(source);
+        self.throttle.prune(now_unix());
     }
 
     /// 校验用户名和密码，创建会话并返回登录结果。
@@ -343,6 +448,7 @@ pub fn verify_password(hash: &str, password: &str) -> bool {
 /// 处理 `POST /api/v1/auth/login`，成功时写入会话 Cookie。
 pub async fn login_handler(
     State(state): State<ServerState>,
+    headers: HeaderMap,
     Json(payload): Json<LoginRequest>,
 ) -> Result<Response, AppError> {
     let username = payload.username.trim().to_string();
@@ -351,6 +457,16 @@ pub async fn login_handler(
         return Err(AppError::bad_request("用户名或密码过长"));
     }
     let audit_username = username.clone();
+    let source = login_source(&headers);
+    let now = now_unix();
+    // 锁定期间直接拒绝，不进入 Argon2 校验，既省 CPU 也拖慢爆破节奏。
+    if let Some(remaining) = state.auth.locked_seconds(&source, now) {
+        return Err(AppError::new(
+            StatusCode::TOO_MANY_REQUESTS,
+            "login_locked",
+            format!("登录失败次数过多，请 {} 分钟后再试", (remaining + 59) / 60),
+        ));
+    }
     // 认证成功或失败都会在离开作用域时释放名额。
     let _permit = state.auth.try_acquire_login()?;
     // Argon2 校验是 CPU 密集型同步操作，放到阻塞线程池，避免卡住 Tokio worker。
@@ -361,6 +477,7 @@ pub async fn login_handler(
         .map_err(|err| AppError::internal(eyre!("登录校验任务失败: {err}")))?;
     match result {
         Ok(result) => {
+            state.auth.record_login_success(&source);
             let body = Json(result.user);
             let mut response = body.into_response();
             response.headers_mut().insert(
@@ -374,9 +491,17 @@ pub async fn login_handler(
         }
         Err(err) if err.status == StatusCode::UNAUTHORIZED => {
             // 失败也写入审计，方便在内网排查异常登录；同时延迟返回，增加在线爆破成本。
-            let _ = state
-                .db
-                .record_audit("login_failed", &audit_username, "管理员登录失败");
+            state.auth.record_login_failure(&source, now_unix());
+            let locked = state
+                .auth
+                .locked_seconds(&source, now_unix())
+                .map(|remaining| format!("，已锁定 {} 分钟", (remaining + 59) / 60))
+                .unwrap_or_default();
+            let _ = state.db.record_audit(
+                "login_failed",
+                &audit_username,
+                &format!("管理员登录失败，来源 {source}{locked}"),
+            );
             tokio::time::sleep(std::time::Duration::from_millis(500)).await;
             Err(err)
         }
@@ -653,5 +778,65 @@ mod coverage_tests {
         assert!(verify_password(&hash, "password-1"));
         assert!(!verify_password(&hash, "other"));
         assert!(!verify_password("not-a-hash", "password-1"));
+    }
+
+    /// 测试用例：连续失败达到上限后锁定，成功后清空记录。
+    #[test]
+    fn 登录失败达到上限后锁定() {
+        let throttle = super::LoginThrottle::default();
+        let now = 1_000_000;
+        for index in 0..4 {
+            throttle.record_failure("1.2.3.4", now + index);
+        }
+        assert!(throttle.locked_seconds("1.2.3.4", now + 4).is_none());
+
+        throttle.record_failure("1.2.3.4", now + 4);
+        assert_eq!(
+            throttle.locked_seconds("1.2.3.4", now + 5),
+            Some(super::LOGIN_LOCK_SECONDS - 1)
+        );
+        // 锁定到期后自动放行，其他来源不受影响。
+        assert!(throttle
+            .locked_seconds("1.2.3.4", now + 5 + super::LOGIN_LOCK_SECONDS)
+            .is_none());
+        assert!(throttle.locked_seconds("5.6.7.8", now + 5).is_none());
+
+        throttle.record_success("1.2.3.4");
+        assert!(throttle.locked_seconds("1.2.3.4", now + 5).is_none());
+    }
+
+    /// 测试用例：失败计数超出窗口后重新开始。
+    #[test]
+    fn 失败窗口过期后重新计数() {
+        let throttle = super::LoginThrottle::default();
+        let now = 2_000_000;
+        for index in 0..4 {
+            throttle.record_failure("a", now + index);
+        }
+        // 窗口过期后再失败一次，不应直接触发锁定。
+        let later = now + super::LOGIN_WINDOW_SECONDS + 10;
+        throttle.record_failure("a", later);
+        assert!(throttle.locked_seconds("a", later).is_none());
+        assert_eq!(
+            throttle.locked_seconds("a", later + 1_000_000),
+            None,
+            "锁定到期后也不应残留"
+        );
+    }
+
+    /// 测试用例：按代理头取登录来源，缺省为 direct。
+    #[test]
+    fn 登录来源优先取代理头() {
+        let mut headers = HeaderMap::new();
+        assert_eq!(super::login_source(&headers), "direct");
+
+        headers.insert("x-real-ip", "10.0.0.9".parse().unwrap());
+        assert_eq!(super::login_source(&headers), "10.0.0.9");
+
+        headers.insert("x-forwarded-for", " 192.168.1.5 , 10.0.0.9".parse().unwrap());
+        assert_eq!(super::login_source(&headers), "192.168.1.5");
+
+        headers.insert("x-forwarded-for", " , ".parse().unwrap());
+        assert_eq!(super::login_source(&headers), "10.0.0.9");
     }
 }

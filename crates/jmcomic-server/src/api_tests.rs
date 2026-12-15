@@ -367,6 +367,34 @@ async fn 库存接口读取本地元数据() {
 }
 
 #[tokio::test]
+/// 集成测试：同一来源连续登录失败会被临时锁定，正确密码也先拒绝。
+async fn 连续登录失败触发锁定() {
+    let server = TestServer::new();
+    for _ in 0..5 {
+        let response = server
+            .json(
+                "POST",
+                "/api/v1/auth/login",
+                "",
+                serde_json::json!({"username": "admin", "password": "wrong-password"}),
+            )
+            .await;
+        assert_eq!(response.status, StatusCode::UNAUTHORIZED);
+    }
+
+    let locked = server
+        .json(
+            "POST",
+            "/api/v1/auth/login",
+            "",
+            serde_json::json!({"username": "admin", "password": "TestPass123!"}),
+        )
+        .await;
+    assert_eq!(locked.status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(locked.json()["error"]["code"], "login_locked");
+}
+
+#[tokio::test]
 /// 集成测试：更新检查结果为空时接口返回空数组。
 async fn 更新检查结果为空时返回空数组() {
     let server = TestServer::new();
