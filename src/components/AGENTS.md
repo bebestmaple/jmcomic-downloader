@@ -4,7 +4,7 @@
 
 | 文件 | 作用 |
 | --- | --- |
-| `AppNav.vue` | 顶部/侧边导航、标签切换、账号菜单 |
+| `AppNav.vue` | 顶部/侧边导航（推荐、搜索、书架、收藏、每周、库存、任务）与当前漫画入口；章节详情不占导航项 |
 | `ComicCard.vue` | 漫画网格卡片（封面、标题、下载状态、操作） |
 | `DownloadAllFavoriteButton.vue` | 一键下载收藏夹按钮与运行状态 |
 | `DownloadEventsBridge.vue` | 订阅下载/导出 SSE 并同步 store |

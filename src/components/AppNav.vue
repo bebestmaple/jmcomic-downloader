@@ -69,7 +69,7 @@
 <script setup lang="ts">
 import {
   PhBookmarks,
-  PhBookOpenText,
+  PhBooks,
   PhCalendarDots,
   PhCaretRight,
   PhCompass,
@@ -110,10 +110,10 @@ const version = __APP_VERSION__
 const navItems: NavItem[] = [
   { name: 'recommend', label: '推荐', icon: PhCompass },
   { name: 'search', label: '搜索', icon: PhMagnifyingGlass },
+  { name: 'bookshelf', label: '书架', icon: PhBooks },
   { name: 'favorite', label: '收藏夹', icon: PhBookmarks },
   { name: 'weekly', label: '每周必看', icon: PhCalendarDots },
   { name: 'downloaded', label: '本地库存', icon: PhHardDrives },
   { name: 'progress', label: '下载任务', icon: PhDownloadSimple },
-  { name: 'chapter', label: '章节详情', icon: PhBookOpenText },
 ]
 </script>

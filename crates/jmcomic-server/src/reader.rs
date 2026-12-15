@@ -456,7 +456,8 @@ pub async fn continue_reading(
     axum::extract::Extension(user): axum::extract::Extension<CurrentUser>,
     Query(query): Query<ContinueQuery>,
 ) -> ApiResult<Json<Vec<ContinueReadingItem>>> {
-    let limit = query.limit.clamp(1, 24);
+    // 书架最多展示最近 50 本未读完漫画；再多的记录对单用户场景意义有限。
+    let limit = query.limit.clamp(1, 50);
     let rows = state
         .db
         .recent_reading_progress(user.id, limit)

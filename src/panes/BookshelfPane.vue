@@ -1,0 +1,191 @@
+<script setup lang="ts">
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { ContinueReadingItem, commands } from '../bindings.ts'
+import { useStore } from '../store.ts'
+import { NButton, NEmpty, NSpin, useMessage } from 'naive-ui'
+import { PhArrowClockwise, PhBookOpenText } from '@phosphor-icons/vue'
+
+const store = useStore()
+const message = useMessage()
+
+const loading = ref(false)
+const openingId = ref<number>()
+
+/** 书架只展示未读完的记录，按最近阅读时间倒序。 */
+const items = computed(() => store.continueReading)
+
+/** 加载书架数据。 */
+async function loadBookshelf() {
+  loading.value = true
+  try {
+    store.continueReading = await commands.getContinueReading(50)
+  } catch (error) {
+    message.error(error instanceof Error ? error.message : '读取书架失败')
+  } finally {
+    loading.value = false
+  }
+}
+
+/** 确保库存已加载，避免从书架直接进入时找不到漫画。 */
+async function ensureDownloadedComics() {
+  if (store.downloadedComics.length === 0) {
+    store.downloadedComics = await commands.getDownloadedComics()
+  }
+}
+
+/** 从书架打开阅读器并续读。 */
+async function openItem(item: ContinueReadingItem) {
+  if (openingId.value !== undefined) {
+    return
+  }
+  openingId.value = item.comicId
+  try {
+    await ensureDownloadedComics()
+    let comic = store.downloadedComics.find((candidate) => candidate.id === item.comicId)
+    if (comic === undefined) {
+      // 库存可能是在这次阅读之后才加载的，缺失时强制重扫一次。
+      store.downloadedComics = await commands.getDownloadedComics()
+      comic = store.downloadedComics.find((candidate) => candidate.id === item.comicId)
+    }
+    if (comic === undefined) {
+      message.warning('这本漫画已不在本地库存中')
+      return
+    }
+    if (!store.openReader(comic, item.chapterId, item.page)) {
+      message.warning('这一话尚未下载或导出')
+      return
+    }
+  } catch (error) {
+    message.error(error instanceof Error ? error.message : '打开阅读器失败')
+  } finally {
+    openingId.value = undefined
+  }
+}
+
+/** 阅读进度变化后刷新书架。 */
+function onReadingProgressChanged() {
+  void loadBookshelf()
+}
+
+/** 阅读页的大小换算成进度百分比，异常数据不显示为负数。 */
+function progressPercent(item: ContinueReadingItem): string {
+  if (item.pageCount <= 0) {
+    return '0%'
+  }
+  const percent = Math.max(0, Math.min(100, Math.round((item.page / item.pageCount) * 100)))
+  return `${percent}%`
+}
+
+/** 把秒级时间戳格式化成相对时间。 */
+function formatUpdatedAt(updatedAt: number): string {
+  const timestamp = updatedAt * 1000
+  if (!Number.isFinite(timestamp)) {
+    return ''
+  }
+  const diff = Date.now() - timestamp
+  if (diff < 60_000) {
+    return '刚刚'
+  }
+  if (diff < 3_600_000) {
+    return `${Math.floor(diff / 60_000)} 分钟前`
+  }
+  if (diff < 86_400_000) {
+    return `${Math.floor(diff / 3_600_000)} 小时前`
+  }
+  if (diff < 7 * 86_400_000) {
+    return `${Math.floor(diff / 86_400_000)} 天前`
+  }
+  return new Date(timestamp).toLocaleDateString('zh-CN', { month: 'numeric', day: 'numeric' })
+}
+
+onMounted(() => {
+  window.addEventListener('jm:reading-progress', onReadingProgressChanged)
+  void loadBookshelf()
+})
+
+onBeforeUnmount(() => {
+  window.removeEventListener('jm:reading-progress', onReadingProgressChanged)
+})
+</script>
+
+<template>
+  <div class="flex h-full flex-col">
+    <div class="flex-1 overflow-auto px-4 pb-6 pt-4 lg:px-6 lg:pt-5">
+      <div v-if="loading" class="flex min-h-[40vh] items-center justify-center">
+        <n-spin size="medium" />
+      </div>
+
+      <div v-else-if="items.length === 0" class="flex min-h-[48vh] items-center justify-center">
+        <n-empty description="还没有未读完的记录">
+          <template #extra>
+            <n-button size="small" type="primary" secondary @click="store.currentTabName = 'downloaded'">
+              去本地库存挑一本
+            </n-button>
+          </template>
+        </n-empty>
+      </div>
+
+      <template v-else>
+        <div class="mb-3 flex items-center justify-between px-1">
+          <div class="flex items-center gap-2 text-[12px] text-[#8a94a6]">
+            <PhBookOpenText :size="16" class="text-[#f97316]" />
+            <span>共 {{ items.length }} 本未读完</span>
+            <span class="hidden text-[11px] text-[#b0b8c4] sm:inline">按最近阅读排序</span>
+          </div>
+          <n-button text size="tiny" :loading="loading" @click="loadBookshelf">
+            <template #icon>
+              <PhArrowClockwise :size="14" />
+            </template>
+            刷新
+          </n-button>
+        </div>
+
+        <div class="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4 2xl:grid-cols-5">
+          <button
+            v-for="item in items"
+            :key="`${item.comicId}-${item.chapterId}`"
+            type="button"
+            class="group overflow-hidden rounded-2xl border border-[#e9edf2] bg-white text-left shadow-[0_1px_2px_rgba(15,23,42,0.03)] transition duration-200 hover:-translate-y-0.5 hover:border-[#fed7aa] hover:shadow-[0_14px_30px_-18px_rgba(249,115,22,0.35)] disabled:cursor-wait"
+            :disabled="openingId === item.comicId"
+            :title="`继续阅读 ${item.comicName}：${item.chapterTitle}`"
+            @click="openItem(item)">
+            <div class="relative aspect-[3/4] overflow-hidden bg-[#f1f5f9]">
+              <img
+                :src="item.coverUrl"
+                :alt="item.comicName"
+                class="h-full w-full object-cover transition duration-300 group-hover:scale-[1.03]"
+                loading="lazy"
+                decoding="async" />
+              <div class="pointer-events-none absolute inset-x-0 bottom-0 h-20 bg-gradient-to-t from-black/60 to-transparent" />
+              <span
+                class="absolute right-2 top-2 rounded-md bg-black/45 px-1.5 py-0.5 text-[10px] font-500 tabular-nums text-white/95 backdrop-blur-sm">
+                {{ item.page }} / {{ item.pageCount }} 页
+              </span>
+              <div class="absolute inset-x-2 bottom-2">
+                <div class="mb-1.5 truncate text-[10px] text-white/90">{{ item.chapterTitle }}</div>
+                <div class="h-1 overflow-hidden rounded-full bg-white/30">
+                  <div class="h-full rounded-full bg-[#fb923c]" :style="{ width: progressPercent(item) }" />
+                </div>
+              </div>
+              <span
+                v-if="openingId === item.comicId"
+                class="absolute inset-0 flex items-center justify-center bg-black/25">
+                <n-spin size="small" />
+              </span>
+            </div>
+
+            <div class="p-2.5">
+              <div class="line-clamp-2 min-h-[2.25rem] text-[12px] font-600 leading-[18px] text-[#1e293b] transition group-hover:text-[#ea580c]">
+                {{ item.comicName }}
+              </div>
+              <div class="mt-1 flex items-center justify-between gap-2 text-[10px] text-[#9aa4b2]">
+                <span class="truncate">上次读到第 {{ item.page }} 页</span>
+                <span class="shrink-0">{{ formatUpdatedAt(item.updatedAt) }}</span>
+              </div>
+            </div>
+          </button>
+        </div>
+      </template>
+    </div>
+  </div>
+</template>

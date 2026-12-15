@@ -5,6 +5,7 @@ import { NAvatar, NButton, NDropdown, NDrawer, NDrawerContent, NIcon, useMessage
 import type { DropdownOption } from 'naive-ui'
 import LoginDialog from './dialogs/LoginDialog.vue'
 import RecommendPane from './panes/RecommendPane.vue'
+import BookshelfPane from './panes/BookshelfPane.vue'
 import SearchPane from './panes/SearchPane.vue'
 import ChapterPane from './panes/ChapterPane/ChapterPane.vue'
 import ProgressesPane from './panes/ProgressesPane/ProgressesPane.vue'
@@ -91,6 +92,8 @@ const pageMeta = computed<{ title: string; subtitle: string }>(() => {
   switch (store.currentTabName) {
     case 'recommend':
       return { title: '推荐', subtitle: '官方精选与日、周、月热门排行' }
+    case 'bookshelf':
+      return { title: '书架', subtitle: '接着上次停下的页码继续阅读' }
     case 'favorite':
       return { title: '收藏夹', subtitle: '浏览与批量下载收藏的漫画' }
     case 'weekly':
@@ -254,6 +257,7 @@ onUnmounted(() => {
       <main class="min-h-0 flex-1 overflow-hidden">
         <RecommendPane v-if="store.currentTabName === 'recommend'" />
         <SearchPane v-else-if="store.currentTabName === 'search'" />
+        <BookshelfPane v-else-if="store.currentTabName === 'bookshelf'" />
         <FavoritePane v-else-if="store.currentTabName === 'favorite'" />
         <WeeklyPane v-else-if="store.currentTabName === 'weekly'" />
         <DownloadedPane v-else-if="store.currentTabName === 'downloaded'" />

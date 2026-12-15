@@ -6,11 +6,12 @@
 | --- | --- |
 | `RecommendPane.vue` | 首页编辑精选推荐 |
 | `SearchPane.vue` | 关键词搜索、范围/排序/时间筛选、分页 |
+| `BookshelfPane.vue` | 书架：集中展示未读完记录，按最近阅读排序并续读 |
 | `FavoritePane.vue` | 收藏夹分页与一键下载 |
 | `WeeklyPane.vue` | 每周必看档期与分类 |
-| `DownloadedPane/` | 本地库存扫描、章节查看、导出入口 |
+| `DownloadedPane/` | 本地库存扫描、排序、搜索、批量选择与导出入口 |
 | `ProgressesPane/` | 未完成/已完成下载、导出进度 |
-| `ChapterPane/` | 单本漫画详情、章节选择、下载与导出 |
+| `ChapterPane/` | 单本漫画详情、章节选择、下载与导出；从卡片进入，不在主导航展示 |
 | `ReaderPane/` | 在线阅读器 |
 
 ## 约定

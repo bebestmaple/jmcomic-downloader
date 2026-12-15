@@ -3,10 +3,11 @@ import { Comic, ContinueReadingItem, commands } from '../../bindings.ts'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, useTemplateRef, watch, watchEffect } from 'vue'
 import DownloadedComicCard from './components/DownloadedComicCard.vue'
 import { useStore } from '../../store.ts'
-import { DropdownOption, NButton, NDropdown, NEmpty, NIcon, NInput, NPagination, NSpin, useMessage } from 'naive-ui'
+import { DropdownOption, NButton, NDropdown, NEmpty, NIcon, NInput, NPagination, NSelect, NSpin, SelectOption, useMessage } from 'naive-ui'
 import { PartialSelectionOptions, SelectionArea, SelectionEvent } from '@viselect/vue'
 import { PhCheck, PhChecks, PhMagnifyingGlass, PhX } from '@phosphor-icons/vue'
 import UpdateDownloadedComicsButton from './components/UpdateDownloadedComicsButton.vue'
+import { DownloadedSortMode, sortDownloadedComics } from './sortComics.ts'
 
 const store = useStore()
 const message = useMessage()
@@ -28,16 +29,24 @@ const selectionAreaRef = useTemplateRef('selectionAreaRef')
 
 const PAGE_SIZE = 20
 const query = ref('')
+const sortMode = ref<DownloadedSortMode>('recent')
+const sortOptions: SelectOption[] = [
+  { label: '最近下载优先', value: 'recent' },
+  { label: '最早下载优先', value: 'oldest' },
+  { label: '标题自然排序', value: 'name-asc' },
+  { label: '标题倒序', value: 'name-desc' },
+]
 const currentPage = ref(1)
 const filteredComics = computed(() => {
   const keyword = query.value.trim().toLowerCase()
-  if (keyword === '') {
-    return store.downloadedComics
-  }
-  return store.downloadedComics.filter((comic) => {
-    const haystack = [comic.name, ...comic.author, ...comic.tags].join(' ').toLowerCase()
-    return haystack.includes(keyword)
-  })
+  const matched =
+    keyword === ''
+      ? store.downloadedComics
+      : store.downloadedComics.filter((comic) => {
+          const haystack = [comic.name, ...comic.author, ...comic.tags].join(' ').toLowerCase()
+          return haystack.includes(keyword)
+        })
+  return sortDownloadedComics(matched, sortMode.value)
 })
 const pageCount = computed(() => {
   if (filteredComics.value.length === 0) {
@@ -51,7 +60,7 @@ const currentPageComics = computed<Comic[]>(() => {
   return filteredComics.value.slice(start, start + PAGE_SIZE)
 })
 
-watch(query, () => {
+watch([query, sortMode], () => {
   currentPage.value = 1
   selectedIds.value.clear()
   checkedIds.value.clear()
@@ -94,18 +103,6 @@ async function loadContinueReading() {
 /** 查找指定漫画的继续阅读记录。 */
 function continueItemFor(comicId: number): ContinueReadingItem | undefined {
   return store.continueReading.find((item) => item.comicId === comicId)
-}
-
-/** 从进度记录打开阅读器。 */
-function openContinueReading(item: ContinueReadingItem) {
-  const comic = store.downloadedComics.find((candidate) => candidate.id === item.comicId)
-  if (comic === undefined) {
-    message.warning('这本漫画已不在本地库存中')
-    return
-  }
-  if (!store.openReader(comic, item.chapterId, item.page)) {
-    message.warning('这一话尚未下载或导出')
-  }
 }
 
 /** 阅读进度变化后刷新继续阅读列表。 */
@@ -305,41 +302,52 @@ function useDropdown() {
 
 <template>
   <div v-if="store.config !== undefined" class="flex h-full flex-col">
-    <div class="shrink-0 px-4 pb-2 pt-4 lg:px-6 lg:pt-5">
-      <div class="flex flex-wrap items-center gap-2.5 rounded-2xl border border-[#e9edf2] bg-white p-3 shadow-sm">
-        <div class="flex h-9 min-w-[220px] flex-1 items-center gap-2 rounded-xl bg-[#f8fafc] px-3">
-          <span class="shrink-0 text-[11px] text-[#9aa4b2]">导出目录</span>
-          <span class="truncate font-mono text-[11px] text-[#64748b]" :title="store.config.exportDir">
-            {{ store.config.exportDir }}
-          </span>
+    <div class="shrink-0 px-4 pb-2 pt-3 lg:px-6 lg:pt-4">
+      <div class="flex flex-wrap items-center gap-2">
+        <div class="w-full shrink-0 sm:w-[260px]">
+          <n-input
+            v-model:value="query"
+            size="small"
+            clearable
+            placeholder="搜索标题、作者或标签"
+            class="w-full">
+            <template #prefix>
+              <n-icon :size="16" class="text-[#94a3b8]"><PhMagnifyingGlass /></n-icon>
+            </template>
+          </n-input>
         </div>
 
-        <n-input
-          v-model:value="query"
+        <n-select
+          v-model:value="sortMode"
           size="small"
-          clearable
-          placeholder="搜索标题、作者或标签"
-          class="w-full sm:w-[220px]">
-          <template #prefix>
-            <n-icon :size="16" class="text-[#94a3b8]"><PhMagnifyingGlass /></n-icon>
-          </template>
-        </n-input>
+          :options="sortOptions"
+          class="w-[150px] shrink-0"
+          title="最近/最早下载按漫画目录元数据文件的修改时间排序" />
 
-        <update-downloaded-comics-button />
+        <span class="hidden text-[11px] text-[#8a94a6] sm:inline">共 {{ filteredComics.length }} 本</span>
 
-        <span class="text-[12px] text-[#8a94a6]">
+        <div class="ml-auto flex items-center gap-1.5">
+          <n-button size="small" quaternary :disabled="currentPageComics.length === 0" @click="selectAllOnPage">
+            全选本页
+          </n-button>
+          <update-downloaded-comics-button />
+        </div>
+      </div>
+
+      <div
+        v-if="checkedCount > 0"
+        class="mt-2 flex flex-wrap items-center gap-2 rounded-xl bg-[#fff7f1] px-2.5 py-1.5 text-[11px] text-[#8a5a3b]">
+        <span>
           已选
-          <span class="font-600 text-[#334155]">{{ checkedCount }}</span>
+          <span class="font-700 text-[#c2410c]">{{ checkedCount }}</span>
           本
         </span>
-        <n-button size="small" quaternary :disabled="currentPageComics.length === 0" @click="selectAllOnPage">
-          全选本页
-        </n-button>
-        <n-button size="small" quaternary :disabled="checkedCount === 0" @click="clearChecked">清空</n-button>
+        <n-button text size="tiny" @click="clearChecked">清空</n-button>
+        <span class="h-3 w-px bg-[#fed7aa]" />
         <n-button
           type="primary"
           secondary
-          size="small"
+          size="tiny"
           :disabled="checkedCount === 0"
           :loading="exporting"
           @click="exportComics('cbz')">
@@ -348,56 +356,12 @@ function useDropdown() {
         <n-button
           type="primary"
           secondary
-          size="small"
+          size="tiny"
           :disabled="checkedCount === 0"
           :loading="exporting"
           @click="exportComics('pdf')">
           导出 PDF
         </n-button>
-      </div>
-      <div class="mt-2 px-1 text-[11px] text-[#9aa4b2]">
-        桌面可拖拽框选或右键批量选择；导出按钮只作用于当前页的勾选项。
-      </div>
-    </div>
-
-    <div v-if="store.continueReading.length > 0 && query === ''" class="shrink-0 px-4 pb-3 lg:px-6">
-      <div class="rounded-2xl border border-[#e9edf2] bg-white p-3 shadow-sm">
-        <div class="mb-2 flex items-center justify-between">
-          <div>
-            <span class="text-[12px] font-700 text-[#334155]">继续阅读</span>
-            <span class="ml-2 text-[10px] text-[#9aa4b2]">接着上次停下的页码</span>
-          </div>
-          <button
-            type="button"
-            class="border-0 bg-transparent text-[10px] text-[#f97316] hover:text-[#ea580c]"
-            @click="store.continueReading = []">
-            收起
-          </button>
-        </div>
-        <div class="flex gap-2 overflow-x-auto pb-1">
-          <button
-            v-for="item in store.continueReading"
-            :key="`${item.comicId}-${item.chapterId}`"
-            type="button"
-            class="group flex w-[230px] shrink-0 items-center gap-2.5 rounded-xl border border-[#eef2f7] bg-[#fbfcfd] p-2 text-left transition hover:border-[#fed7aa] hover:bg-[#fffaf6]"
-            @click="openContinueReading(item)">
-            <img
-              :src="item.coverUrl"
-              :alt="item.comicName"
-              class="aspect-[3/4] w-12 shrink-0 rounded-lg object-cover"
-              loading="lazy"
-              decoding="async" />
-            <div class="min-w-0 flex-1">
-              <div class="truncate text-[12px] font-600 text-[#334155] group-hover:text-[#c2410c]">
-                {{ item.comicName }}
-              </div>
-              <div class="mt-0.5 truncate text-[10px] text-[#8a94a6]">{{ item.chapterTitle }}</div>
-              <div class="mt-1 text-[10px] tabular-nums text-[#b0b8c4]">
-                第 {{ item.page }} / {{ item.pageCount }} 页
-              </div>
-            </div>
-          </button>
-        </div>
       </div>
     </div>
 

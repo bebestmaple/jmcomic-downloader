@@ -1,7 +1,7 @@
 import { DownloadEvent } from './bindings.ts'
 
 /** 当前主页面标签。 */
-export type CurrentTabName = 'recommend' | 'search' | 'favorite' | 'weekly' | 'downloaded' | 'progress' | 'chapter'
+export type CurrentTabName = 'recommend' | 'search' | 'bookshelf' | 'favorite' | 'weekly' | 'downloaded' | 'progress' | 'chapter'
 /** 进度页内部的标签页。 */
 export type ProgressesPaneTabName = 'uncompleted' | 'completed' | 'export'
 
