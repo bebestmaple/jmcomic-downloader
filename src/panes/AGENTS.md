@@ -6,14 +6,14 @@
 | --- | --- |
 | `RecommendPane.vue` | 首页编辑精选推荐 |
 | `SearchPane.vue` | 关键词搜索、范围/排序/时间筛选、分页 |
-| `BookshelfPane.vue` | 书架：游标分页展示未读完记录（每页 50 本，可加载更多），按最近阅读排序并续读 |
+| `BookshelfPane.vue` | 书架：游标分页展示未读完记录（每页 50 本，滚动到底自动加载，也可点按钮），按最近阅读排序并续读 |
 | `bookshelfPagination.ts` | 书架分页合并纯函数，按漫画 + 章节去重，配套 `.test.ts` |
 | `FavoritePane.vue` | 收藏夹分页与一键下载 |
 | `WeeklyPane.vue` | 每周必看档期与分类 |
 | `DownloadedPane/` | 本地库存扫描、排序、搜索、批量选择与导出入口；`sortComics.ts` 有纯函数测试 |
 | `ProgressesPane/` | 未完成/已完成下载、导出进度 |
 | `ChapterPane/` | 单本漫画详情、章节选择、下载与导出；从卡片进入，不在主导航展示 |
-| `ReaderPane/` | 在线阅读器 |
+| `ReaderPane/` | 在线阅读器；点击分区逻辑在 `readerGestures.ts`，有 Vitest 边界用例 |
 
 ## 约定
 
