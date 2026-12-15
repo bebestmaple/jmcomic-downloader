@@ -6,7 +6,7 @@
 | --- | --- |
 | `RecommendPane.vue` | 首页编辑精选推荐 |
 | `SearchPane.vue` | 关键词搜索、范围/排序/时间筛选、分页 |
-| `BookshelfPane.vue` | 书架：集中展示未读完记录，按最近阅读排序并续读 |
+| `BookshelfPane.vue` | 书架：分页展示未读完记录（每页 50 本，可加载更多），按最近阅读排序并续读 |
 | `FavoritePane.vue` | 收藏夹分页与一键下载 |
 | `WeeklyPane.vue` | 每周必看档期与分类 |
 | `DownloadedPane/` | 本地库存扫描、排序、搜索、批量选择与导出入口 |

@@ -8,21 +8,56 @@ import { PhArrowClockwise, PhBookOpenText } from '@phosphor-icons/vue'
 const store = useStore()
 const message = useMessage()
 
+/** 书架每页数量；后端单页上限 100，低配设备也不会一次渲染全部记录。 */
+const PAGE_SIZE = 50
+
 const loading = ref(false)
+const loadingMore = ref(false)
+const hasMore = ref(false)
 const openingId = ref<number>()
 
 /** 书架只展示未读完的记录，按最近阅读时间倒序。 */
 const items = computed(() => store.continueReading)
 
-/** 加载书架数据。 */
+/** 加载书架第一页。 */
 async function loadBookshelf() {
   loading.value = true
   try {
-    store.continueReading = await commands.getContinueReading(50)
+    const page = await commands.getContinueReading(PAGE_SIZE, 0)
+    store.continueReading = page
+    hasMore.value = page.length === PAGE_SIZE
   } catch (error) {
     message.error(error instanceof Error ? error.message : '读取书架失败')
   } finally {
     loading.value = false
+  }
+}
+
+/** 追加下一页；返回空页或不足一页时说明已经到底。 */
+async function loadMore() {
+  if (loadingMore.value || !hasMore.value) {
+    return
+  }
+  loadingMore.value = true
+  try {
+    const page = await commands.getContinueReading(PAGE_SIZE, store.continueReading.length)
+    if (page.length === 0) {
+      hasMore.value = false
+      return
+    }
+    const existing = new Set(store.continueReading.map((item) => `${item.comicId}-${item.chapterId}`))
+    for (const item of page) {
+      const key = `${item.comicId}-${item.chapterId}`
+      if (!existing.has(key)) {
+        existing.add(key)
+        store.continueReading.push(item)
+      }
+    }
+    hasMore.value = page.length === PAGE_SIZE
+  } catch (error) {
+    message.error(error instanceof Error ? error.message : '加载更多失败')
+  } finally {
+    loadingMore.value = false
   }
 }
 
@@ -129,10 +164,11 @@ onBeforeUnmount(() => {
         <div class="mb-3 flex items-center justify-between px-1">
           <div class="flex items-center gap-2 text-[12px] text-[#8a94a6]">
             <PhBookOpenText :size="16" class="text-[#f97316]" />
-            <span>共 {{ items.length }} 本未读完</span>
+            <span v-if="hasMore">已加载 {{ items.length }} 本</span>
+            <span v-else>共 {{ items.length }} 本未读完</span>
             <span class="hidden text-[11px] text-[#b0b8c4] sm:inline">按最近阅读排序</span>
           </div>
-          <n-button text size="tiny" :loading="loading" @click="loadBookshelf">
+          <n-button text size="tiny" :loading="loading" :disabled="loadingMore" @click="loadBookshelf">
             <template #icon>
               <PhArrowClockwise :size="14" />
             </template>
@@ -184,6 +220,10 @@ onBeforeUnmount(() => {
               </div>
             </div>
           </button>
+        </div>
+
+        <div v-if="hasMore" class="mt-5 flex justify-center">
+          <n-button size="small" secondary :loading="loadingMore" @click="loadMore">加载更多</n-button>
         </div>
       </template>
     </div>

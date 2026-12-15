@@ -487,6 +487,59 @@ async fn 阅读进度保存与继续阅读() {
 }
 
 #[tokio::test]
+/// 集成测试：继续阅读按 limit/offset 分页，超出范围返回空页。
+async fn 继续阅读支持偏移分页() {
+    let server = TestServer::new();
+    let cookie = server.login_cookie().await;
+    seed_comic(&server, 781, &[41]);
+    seed_comic(&server, 782, &[42]);
+    for (comic_id, chapter_id) in [(781, 41), (782, 42)] {
+        let response = server
+            .json(
+                "PUT",
+                "/api/v1/reading/progress",
+                &cookie,
+                serde_json::json!({
+                    "comicId": comic_id,
+                    "chapterId": chapter_id,
+                    "page": 1,
+                    "pageCount": 2
+                }),
+            )
+            .await;
+        assert_eq!(response.status, StatusCode::OK);
+    }
+
+    let response = server
+        .get("/api/v1/reading/continue?limit=1&offset=0", &cookie)
+        .await;
+    assert_eq!(response.status, StatusCode::OK);
+    let first = response.json();
+    assert_eq!(first.as_array().unwrap().len(), 1);
+
+    let response = server
+        .get("/api/v1/reading/continue?limit=1&offset=1", &cookie)
+        .await;
+    assert_eq!(response.status, StatusCode::OK);
+    let second = response.json();
+    assert_eq!(second.as_array().unwrap().len(), 1);
+    assert_ne!(first[0]["comicId"], second[0]["comicId"]);
+
+    // 越界偏移返回空数组，前端据此停止“加载更多”。
+    let response = server
+        .get("/api/v1/reading/continue?limit=1&offset=9", &cookie)
+        .await;
+    assert_eq!(response.json().as_array().unwrap().len(), 0);
+
+    // 非法 limit/offset 会被服务端兜底，不出现 500。
+    let response = server
+        .get("/api/v1/reading/continue?limit=0&offset=-1", &cookie)
+        .await;
+    assert_eq!(response.status, StatusCode::OK);
+    assert_eq!(response.json().as_array().unwrap().len(), 1);
+}
+
+#[tokio::test]
 /// 集成测试：下载任务列表与非法操作。
 async fn 下载任务列表与非法操作() {
     let server = TestServer::new();

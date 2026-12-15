@@ -210,9 +210,9 @@ async getReadingProgress(comicId: number, chapterId: number) : Promise<ReadingPr
 async saveReadingProgress(comicId: number, chapterId: number, page: number, pageCount: number, completed?: boolean) : Promise<ReadingProgress> {
     return await TAURI_INVOKE("save_reading_progress", { comicId, chapterId, page, pageCount, completed });
 },
-/** 获取最近阅读列表。 */
-async getContinueReading(limit = 12) : Promise<ContinueReadingItem[]> {
-    return await TAURI_INVOKE("get_continue_reading", { limit });
+/** 获取最近阅读列表，支持分页。 */
+async getContinueReading(limit = 12, offset = 0) : Promise<ContinueReadingItem[]> {
+    return await TAURI_INVOKE("get_continue_reading", { limit, offset });
 },
 /** 把整本漫画导出为 CBZ。 */
 async exportCbz(comic: Comic) : Promise<Result<null, CommandError>> {
@@ -540,7 +540,7 @@ function commandSpec(command: string, args: any): RequestSpec {
     case "get_reader_pages": return { method: "GET", path: `/api/v1/library/comics/${a.comicId}/chapters/${a.chapterId}/pages` }
     case "get_reading_progress": return { method: "GET", path: "/api/v1/reading/progress", query: { comicId: a.comicId, chapterId: a.chapterId } }
     case "save_reading_progress": return { method: "PUT", path: "/api/v1/reading/progress", body: { comicId: a.comicId, chapterId: a.chapterId, page: a.page, pageCount: a.pageCount, completed: a.completed } }
-    case "get_continue_reading": return { method: "GET", path: "/api/v1/reading/continue", query: { limit: a.limit } }
+    case "get_continue_reading": return { method: "GET", path: "/api/v1/reading/continue", query: { limit: a.limit, offset: a.offset } }
     case "export_cbz": return { method: "POST", path: "/api/v1/exports/cbz", body: { comic: a.comic } }
     case "export_pdf": return { method: "POST", path: "/api/v1/exports/pdf", body: { comic: a.comic } }
     case "export_cbz_chapters": return { method: "POST", path: "/api/v1/exports/cbz/chapters", body: { comic: a.comic, chapterIds: a.chapterIds } }

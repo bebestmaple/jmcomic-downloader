@@ -246,8 +246,11 @@ pub struct SaveProgressRequest {
 #[derive(Debug, Deserialize)]
 pub struct ContinueQuery {
     #[serde(default = "default_continue_limit")]
-    /// 数量限制。
+    /// 单页数量限制。
     pub limit: i64,
+    #[serde(default)]
+    /// 分页偏移量，从 0 开始。
+    pub offset: i64,
 }
 
 /// 前端页面清单里的版本号。命中时允许浏览器长期缓存；参数不匹配则只短暂缓存。
@@ -450,17 +453,19 @@ pub async fn save_progress(
     Ok(Json(progress.into()))
 }
 
-/// 返回最近阅读的漫画和章节，供首页继续阅读。
+/// 返回最近阅读的漫画和章节，供书架分页加载。
 pub async fn continue_reading(
     State(state): State<ServerState>,
     axum::extract::Extension(user): axum::extract::Extension<CurrentUser>,
     Query(query): Query<ContinueQuery>,
 ) -> ApiResult<Json<Vec<ContinueReadingItem>>> {
-    // 书架最多展示最近 50 本未读完漫画；再多的记录对单用户场景意义有限。
-    let limit = query.limit.clamp(1, 50);
+    // 单页最多 100 本，书架默认每页 50 本；更大范围通过 offset 逐页加载，
+    // 避免低配设备一次性读取并渲染整个阅读历史。
+    let limit = query.limit.clamp(1, 100);
+    let offset = query.offset.max(0);
     let rows = state
         .db
-        .recent_reading_progress(user.id, limit)
+        .recent_reading_progress(user.id, limit, offset)
         .map_err(AppError::internal)?;
     if rows.is_empty() {
         return Ok(Json(Vec::new()));
