@@ -89,6 +89,14 @@ pub fn build_router(state: ServerState) -> Router {
             "/api/v1/downloaded/update",
             post(routes::update_downloaded_comics),
         )
+        .route(
+            "/api/v1/downloaded/check-updates",
+            post(routes::check_downloaded_updates),
+        )
+        .route(
+            "/api/v1/downloaded/updates",
+            get(routes::downloaded_update_status),
+        )
         .route("/api/v1/downloaded", get(routes::downloaded_comics))
         .route("/api/v1/library/comics/:comic_id", get(reader::comic))
         .route("/api/v1/library/comics/:comic_id/cover", get(reader::cover))

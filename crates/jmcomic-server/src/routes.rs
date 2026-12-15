@@ -825,6 +825,36 @@ pub async fn update_downloaded_comics(State(state): State<ServerState>) -> ApiRe
     Ok(StatusCode::NO_CONTENT)
 }
 
+/// 手动触发已下载漫画的更新检查；`force=true` 时忽略冷却与单本间隔。
+#[instrument(level = "error", skip_all)]
+pub async fn check_downloaded_updates(
+    State(state): State<ServerState>,
+    Query(params): Query<CheckUpdatesParams>,
+) -> ApiResult<StatusCode> {
+    crate::update_check::trigger_manual_check(&state, params.force.unwrap_or(false)).await?;
+    Ok(StatusCode::ACCEPTED)
+}
+
+/// 检查更新接口的查询参数。
+#[derive(Debug, Deserialize)]
+pub struct CheckUpdatesParams {
+    /// 是否忽略冷却和单本间隔，强制立即检查。
+    #[serde(default)]
+    pub force: Option<bool>,
+}
+
+/// 返回已保存的更新检查结果。
+#[instrument(level = "error", skip_all)]
+pub async fn downloaded_update_status(
+    State(state): State<ServerState>,
+) -> ApiResult<Json<Vec<crate::db::ComicUpdateStatus>>> {
+    let statuses = state
+        .db
+        .update_status_all()
+        .map_err(|err| AppError::internal(format!("读取更新检查结果失败：{err}")))?;
+    Ok(Json(statuses))
+}
+
 /// 列出本地已下载漫画及其章节状态。
 #[instrument(level = "error", skip_all)]
 pub async fn downloaded_comics(State(state): State<ServerState>) -> Json<Vec<Comic>> {
@@ -839,7 +869,7 @@ pub async fn downloaded_comics(State(state): State<ServerState>) -> Json<Vec<Com
 }
 
 /// 扫描下载目录并构造本地库存漫画列表。
-fn get_downloaded_comics_inner(app: &jmcomic_core::AppHandle) -> Vec<Comic> {
+pub(crate) fn get_downloaded_comics_inner(app: &jmcomic_core::AppHandle) -> Vec<Comic> {
     use jmcomic_core::extensions::{AppHandleExt, EyreReportToMessage};
 
     let (download_dir, cache_ttl_sec) = {

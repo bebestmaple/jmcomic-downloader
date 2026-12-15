@@ -13,6 +13,8 @@ pub mod router;
 /// HTTP 路由处理函数。
 pub mod routes;
 pub mod state;
+/// 已下载漫画的更新检查与自动轮询。
+pub mod update_check;
 
 #[cfg(test)]
 mod api_tests;

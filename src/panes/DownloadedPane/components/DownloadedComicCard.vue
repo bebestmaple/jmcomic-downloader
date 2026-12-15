@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import { computed, nextTick, ref } from 'vue'
-import { Comic, ContinueReadingItem, commands } from '../../../bindings.ts'
+import { Comic, ComicUpdateStatus, ContinueReadingItem, commands } from '../../../bindings.ts'
 import { useStore } from '../../../store.ts'
 import { PhFilePdf, PhFileZip } from '@phosphor-icons/vue'
 import { NButton, NCheckbox, NIcon, useMessage } from 'naive-ui'
+import { updateBadgeText, updateBadgeTitle } from '../updateStatus.ts'
 
 const store = useStore()
 const message = useMessage()
@@ -11,6 +12,8 @@ const message = useMessage()
 const props = defineProps<{
   comic: Comic
   continueItem?: ContinueReadingItem
+  /** 最近一次更新检查的结果，用于在封面右上角标注新增章节数。 */
+  updateStatus?: ComicUpdateStatus
   checkboxChecked: (comic: Comic) => boolean
   handleCheckboxClick: (comic: Comic) => void
   handleContextMenu: (comic: Comic) => void
@@ -127,10 +130,16 @@ async function exportComic(kind: 'cbz' | 'pdf') {
         class="absolute bottom-1.5 left-1.5 rounded-md bg-black/35 px-1.5 py-0.5 text-[10px] font-500 text-white/90 backdrop-blur-sm">
         {{ comic.chapterInfos.length }} 章
       </span>
-      <span
-        class="absolute right-1.5 top-1.5 rounded-md bg-emerald-500/95 px-1.5 py-0.5 text-[10px] font-700 text-white">
-        已下载
-      </span>
+      <!-- 右上角可能同时出现“更新”和“已下载”，纵向排列避免互相遮挡。 -->
+      <div class="absolute right-1.5 top-1.5 flex flex-col items-end gap-1">
+        <span
+          v-if="updateBadgeText(updateStatus) !== undefined"
+          class="rounded-md bg-[#f97316] px-1.5 py-0.5 text-[10px] font-700 text-white shadow-sm"
+          :title="updateBadgeTitle(updateStatus)">
+          {{ updateBadgeText(updateStatus) }}
+        </span>
+        <span class="rounded-md bg-emerald-500/95 px-1.5 py-0.5 text-[10px] font-700 text-white">已下载</span>
+      </div>
     </button>
 
     <div class="flex min-h-[76px] flex-1 flex-col gap-1 p-2.5">

@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { ref, watch } from 'vue'
 import { useStore } from '../../../store.ts'
-import { NCheckbox, NInput, NRadio, NRadioButton, NRadioGroup, NTooltip, useMessage } from 'naive-ui'
+import { NCheckbox, NInput, NInputNumber, NRadio, NRadioButton, NRadioGroup, NTooltip, useMessage } from 'naive-ui'
+import SettingField from './SettingField.vue'
 
 const store = useStore()
 
@@ -168,6 +169,50 @@ watch(
       <n-radio-button value="Simplified">简体</n-radio-button>
       <n-radio-button value="Traditional">繁体</n-radio-button>
     </n-radio-group>
+
+    <span class="font-bold mt-2">检查更新</span>
+    <div class="flex flex-col gap-2">
+      <SettingField label="检查间隔" hint="同一本漫画两次检查的最短间隔，未到期的会直接跳过" suffix="小时">
+        <n-input-number
+          v-model:value="store.config.comicUpdateCheckMinIntervalHours"
+          size="small"
+          :min="1"
+          :max="720"
+          :parse="(x: string) => Number(x)" />
+      </SettingField>
+      <SettingField label="单次检查本数" hint="每次最多检查多少本，按最久未检查优先轮转，避免一次性请求过多" suffix="本">
+        <n-input-number
+          v-model:value="store.config.comicUpdateCheckBatchSize"
+          size="small"
+          :min="1"
+          :max="200"
+          :parse="(x: string) => Number(x)" />
+      </SettingField>
+      <SettingField label="每本间隔" hint="检查完一本后等待多久再查下一本，间隔越大对站点越友好" suffix="秒">
+        <n-input-number
+          v-model:value="store.config.comicUpdateCheckDelaySec"
+          size="small"
+          :min="1"
+          :max="600"
+          :parse="(x: string) => Number(x)" />
+      </SettingField>
+      <SettingField label="手动冷却" hint="两次手动检查之间的最短间隔，避免连续点击" suffix="分钟">
+        <n-input-number
+          v-model:value="store.config.comicUpdateCheckCooldownMinutes"
+          size="small"
+          :min="0"
+          :max="1440"
+          :parse="(x: string) => Number(x)" />
+      </SettingField>
+      <SettingField label="自动检查间隔" hint="0 表示不自动检查，只在库存页手动触发" suffix="小时">
+        <n-input-number
+          v-model:value="store.config.comicUpdateCheckAutoHours"
+          size="small"
+          :min="0"
+          :max="168"
+          :parse="(x: string) => Number(x)" />
+      </SettingField>
+    </div>
 
     <span class="font-bold mt-2">其他</span>
     <n-checkbox class="w-fit" v-model:checked="store.config.shouldDownloadCover">下载封面</n-checkbox>

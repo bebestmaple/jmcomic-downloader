@@ -71,6 +71,7 @@ async fn main() -> eyre::Result<()> {
     let _ = db.prune_audit_events(30);
 
     maintenance::spawn_maintenance(state.clone());
+    jmcomic_server::update_check::spawn_auto_check(state.clone());
     spawn_jm_auto_login(app.clone());
 
     let router = build_router(state);

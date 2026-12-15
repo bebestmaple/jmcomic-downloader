@@ -242,6 +242,59 @@ impl Event for UpdateDownloadedComicsEvent {
     const NAME: &'static str = "update-downloaded-comics-event";
 }
 
+/// 检查已下载漫画是否有更新的事件。
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(tag = "event", content = "data")]
+pub enum CheckDownloadedUpdatesEvent {
+    /// 开始检查。
+    #[serde(rename_all = "camelCase")]
+    Start {
+        /// 本轮计划检查的漫画数量。
+        total: i64,
+    },
+
+    /// 单本漫画检查完成。
+    #[serde(rename_all = "camelCase")]
+    Progress {
+        /// 当前进度。
+        current: i64,
+        /// 总数。
+        total: i64,
+        /// 漫画 ID。
+        comic_id: i64,
+        /// 漫画标题。
+        comic_title: String,
+        /// 上游章节总数。
+        remote_chapters: i64,
+        /// 本地已下载章节数。
+        local_chapters: i64,
+        /// 新增（未下载）章节数。
+        missing_chapters: i64,
+        /// 最新的未下载章节标题。
+        latest_chapter_title: Option<String>,
+        /// 是否存在更新。
+        has_update: bool,
+    },
+
+    /// 检查结束。
+    #[serde(rename_all = "camelCase")]
+    End {
+        /// 实际检查的本数。
+        checked: i64,
+        /// 其中有更新的本数。
+        updated: i64,
+        /// 检查失败的本数。
+        failed: i64,
+        /// 因为未到检查间隔而跳过的本数。
+        skipped: i64,
+    },
+}
+
+impl Event for CheckDownloadedUpdatesEvent {
+    /// 检查更新事件的名称。
+    const NAME: &'static str = "check-downloaded-updates-event";
+}
+
 /// CBZ 导出进度与结果事件。
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
 #[serde(tag = "event", content = "data")]

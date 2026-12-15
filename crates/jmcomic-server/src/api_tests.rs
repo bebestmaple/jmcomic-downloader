@@ -367,6 +367,88 @@ async fn 库存接口读取本地元数据() {
 }
 
 #[tokio::test]
+/// 集成测试：更新检查结果为空时接口返回空数组。
+async fn 更新检查结果为空时返回空数组() {
+    let server = TestServer::new();
+    let cookie = server.login_cookie().await;
+    let response = server.get("/api/v1/downloaded/updates", &cookie).await;
+    assert_eq!(response.status, StatusCode::OK);
+    assert_eq!(response.json(), serde_json::json!([]));
+}
+
+#[tokio::test]
+/// 集成测试：刚检查过时再次检查会被冷却拦下，强制检查可以绕过。
+async fn 更新检查受冷却保护且可强制触发() {
+    let server = TestServer::new();
+    let cookie = server.login_cookie().await;
+
+    // 模拟十分钟内已经检查过一本，冷却应生效；此时没有任务占位，能稳定拿到 429。
+    server
+        .db
+        .update_status_upsert(&crate::db::ComicUpdateStatus {
+            comic_id: 1,
+            checked_at: chrono::Utc::now().timestamp(),
+            local_chapters: 1,
+            remote_chapters: 1,
+            missing_chapters: 0,
+            latest_chapter_title: None,
+            has_update: false,
+            error: None,
+        })
+        .unwrap();
+
+    let blocked = server
+        .json(
+            "POST",
+            "/api/v1/downloaded/check-updates",
+            &cookie,
+            serde_json::json!({}),
+        )
+        .await;
+    assert_eq!(blocked.status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(blocked.json()["error"]["code"], "check_cooldown");
+
+    // 该接口只接受 POST。
+    let wrong_method = server
+        .get("/api/v1/downloaded/check-updates?force=true", &cookie)
+        .await;
+    assert_eq!(wrong_method.status, StatusCode::METHOD_NOT_ALLOWED);
+
+    // 强制检查忽略冷却，空库存时任务会很快结束。
+    let forced = server
+        .json(
+            "POST",
+            "/api/v1/downloaded/check-updates?force=true",
+            &cookie,
+            serde_json::json!({}),
+        )
+        .await;
+    assert_eq!(forced.status, StatusCode::ACCEPTED);
+
+    // 任务结束后检查结果仍可读取；库存为空时，不在库存里的孤儿记录会被清理。
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    let statuses = server.get("/api/v1/downloaded/updates", &cookie).await;
+    assert_eq!(statuses.status, StatusCode::OK);
+    assert_eq!(statuses.json(), serde_json::json!([]));
+}
+
+#[tokio::test]
+/// 集成测试：更新检查接口需要登录。
+async fn 更新检查接口需要登录() {
+    let server = TestServer::new();
+    let response = server
+        .send(
+            Request::post("/api/v1/downloaded/check-updates")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(response.status, StatusCode::UNAUTHORIZED);
+    let response = server.send(Request::get("/api/v1/downloaded/updates").body(Body::empty()).unwrap()).await;
+    assert_eq!(response.status, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
 /// 集成测试：封面接口返回图片并支持缓存头。
 async fn 封面接口返回图片并支持缓存头() {
     let server = TestServer::new();

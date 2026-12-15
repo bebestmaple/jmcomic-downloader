@@ -194,6 +194,19 @@ async syncFavoriteFolder() : Promise<Result<null, CommandError>> {
     else return { status: "error", error: e  as any };
 }
 },
+/** 检查已下载漫画是否有更新；`force` 为真时忽略冷却。 */
+async checkDownloadedUpdates(force = false) : Promise<Result<null, CommandError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("check_downloaded_updates", { force }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/** 读取已保存的更新检查结果。 */
+async getDownloadedUpdates() : Promise<ComicUpdateStatus[]> {
+    return await TAURI_INVOKE("get_downloaded_updates");
+},
 /** 获取本地已下载漫画列表。 */
 async getDownloadedComics() : Promise<Comic[]> {
     return await TAURI_INVOKE("get_downloaded_comics");
@@ -343,6 +356,7 @@ async jmClearCredentials() : Promise<Config> {
 
 /** 服务端 SSE 事件集合，事件名与后端事件总线保持一致。 */
 export const events = __makeEvents__<{
+checkDownloadedUpdatesEvent: CheckDownloadedUpdatesEvent,
 downloadAllFavoritesEvent: DownloadAllFavoritesEvent,
 downloadEvent: DownloadEvent,
 exportCbzEvent: ExportCbzEvent,
@@ -350,6 +364,7 @@ exportPdfEvent: ExportPdfEvent,
 logEvent: LogEvent,
 updateDownloadedComicsEvent: UpdateDownloadedComicsEvent
 }>({
+checkDownloadedUpdatesEvent: "check-downloaded-updates-event",
 downloadAllFavoritesEvent: "download-all-favorites-event",
 downloadEvent: "download-event",
 exportCbzEvent: "export-cbz-event",
@@ -394,6 +409,10 @@ export type ComicInFavorite = { id: number; author: string; description: string 
 export type ComicInSearch = { id: number; author: string; name: string; image: string; category: CategoryRespData; categorySub: CategorySubRespData; liked: boolean; isFavorite: boolean; updateAt: number; isDownloaded: boolean; comicDownloadDir: string }
 /** 每周必看中的漫画条目。 */
 export type ComicInWeekly = { id: number; author: string; description: string; name: string; image: string; category: Category; category_sub: CategorySub; liked: boolean; is_favorite: boolean; update_at: number; is_downloaded: boolean; comic_download_dir: string }
+/** 已下载漫画的更新检查结果。 */
+export type ComicUpdateStatus = { comicId: number; checkedAt: number; localChapters: number; remoteChapters: number; missingChapters: number; latestChapterTitle: string | null; hasUpdate: boolean; error: string | null }
+/** 检查已下载漫画更新的事件。 */
+export type CheckDownloadedUpdatesEvent = { event: "Start"; data: { total: number } } | { event: "Progress"; data: { current: number; total: number; comicId: number; comicTitle: string; remoteChapters: number; localChapters: number; missingChapters: number; latestChapterTitle: string | null; hasUpdate: boolean } } | { event: "End"; data: { checked: number; updated: number; failed: number; skipped: number } }
 /** 命令失败时的错误结构。 */
 export type CommandError = { err_title: string; message: string }
 /** 阅读图片转码目标格式。 */
@@ -403,7 +422,7 @@ export type Config = { username: string; password: string; downloadDir: string; 
 /**
  * 导出跳过模式
  */
-exportSkipMode: ExportSkipMode; readerImageTranscodeEnabled: boolean; readerImageTranscodeFormat: ReaderImageTranscodeFormat; readerImageQuality: number; readerImageCacheTtlHours: number; readerImageCacheMaxMb: number; readerImageMaxPixelsMegapixels: number }
+exportSkipMode: ExportSkipMode; readerImageTranscodeEnabled: boolean; readerImageTranscodeFormat: ReaderImageTranscodeFormat; readerImageQuality: number; readerImageCacheTtlHours: number; readerImageCacheMaxMb: number; readerImageMaxPixelsMegapixels: number; comicUpdateCheckDelaySec: number; comicUpdateCheckMinIntervalHours: number; comicUpdateCheckBatchSize: number; comicUpdateCheckCooldownMinutes: number; comicUpdateCheckAutoHours: number }
 /**
  * 目录名简繁转换
  */
@@ -543,6 +562,8 @@ function commandSpec(command: string, args: any): RequestSpec {
     case "update_downloaded_comics": return { method: "POST", path: "/api/v1/downloaded/update" }
     case "sync_favorite_folder": return { method: "POST", path: "/api/v1/jm/favorites/sync" }
     case "get_downloaded_comics": return { method: "GET", path: "/api/v1/downloaded" }
+    case "check_downloaded_updates": return { method: "POST", path: "/api/v1/downloaded/check-updates", query: { force: a.force ? "true" : undefined }, transform: () => null }
+    case "get_downloaded_updates": return { method: "GET", path: "/api/v1/downloaded/updates" }
     case "get_library_comic": return { method: "GET", path: `/api/v1/library/comics/${a.comicId}` }
     case "get_reader_pages": return { method: "GET", path: `/api/v1/library/comics/${a.comicId}/chapters/${a.chapterId}/pages` }
     case "get_reading_progress": return { method: "GET", path: "/api/v1/reading/progress", query: { comicId: a.comicId, chapterId: a.chapterId } }
@@ -622,6 +643,7 @@ type EventObj<T> = {
 }
 
 const eventMappings: Record<string, string> = {
+  checkDownloadedUpdatesEvent: "check-downloaded-updates-event",
   downloadAllFavoritesEvent: "download-all-favorites-event",
   downloadEvent: "download-event",
   exportCbzEvent: "export-cbz-event",

@@ -69,9 +69,10 @@
 ### 当前状态
 
 - 项目由 Tauri 桌面版改造而来；桌面壳、Tauri 命令和前端直连调用已移除，不要恢复。
-- `reader` 分支已具备：Web 登录、SQLite 配置与任务持久化、搜索/推荐/书架续读/收藏/每周、章节下载、CBZ/PDF 导出、库存扫描、目录与 CBZ/ZIP 阅读、SSE 进度、Docker/GHCR 发布和完整目录文档。
+- `reader` 分支已具备：Web 登录、SQLite 配置与任务持久化、搜索/推荐/书架续读/收藏/每周、章节下载、CBZ/PDF 导出、库存扫描、目录与 CBZ/ZIP 阅读、已下载漫画更新检查（只标注不下载）、SSE 进度、Docker/GHCR 发布和完整目录文档。
 - 质量目标是 99% 覆盖率；新增或修改逻辑必须补测试，不要以“历史代码没测”为理由跳过。前端纯逻辑用 `pnpm test`（Vitest），后端用 `cargo test --workspace`。
 - 明确不做：多用户、文件浏览、桌面端、元数据入库、内置 HTTPS、AVIF 服务端编码。
+- 更新检查只回答“站点有没有新章节”，绝不能顺手创建下载任务（那是 `POST /api/v1/downloaded/update` 的行为）；频率由 `comicUpdateCheckMinIntervalHours` / `BatchSize` / `DelaySec` / `CooldownMinutes` 控制，默认不自动跑（`AutoHours=0`）。
 
 ### 已知坑
 

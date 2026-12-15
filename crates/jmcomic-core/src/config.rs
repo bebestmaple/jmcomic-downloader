@@ -98,6 +98,21 @@ pub struct Config {
     /// JPEG 转码质量；WebP/PNG 为无损编码，不使用该值。
     #[serde(default = "default_reader_image_quality")]
     pub reader_image_quality: u8,
+    /// 检查已下载漫画更新的间隔秒数：每检查一本之间等待多久，避免短时间大量请求上游。
+    #[serde(default = "default_comic_update_check_delay_sec")]
+    pub comic_update_check_delay_sec: u64,
+    /// 同一本漫画两次检查之间的最短间隔小时数，未到期的一律跳过。
+    #[serde(default = "default_comic_update_check_min_interval_hours")]
+    pub comic_update_check_min_interval_hours: u64,
+    /// 单次检查最多处理多少本漫画；按最久未检查优先轮转，避免一次性扫全库。
+    #[serde(default = "default_comic_update_check_batch_size")]
+    pub comic_update_check_batch_size: usize,
+    /// 两次手动检查之间的冷却分钟数，防止连续点击把请求打满。
+    #[serde(default = "default_comic_update_check_cooldown_minutes")]
+    pub comic_update_check_cooldown_minutes: u64,
+    /// 自动检查间隔小时数；0 表示只在手动触发时检查。
+    #[serde(default)]
+    pub comic_update_check_auto_hours: u64,
     /// 阅读图片缓存保留小时数；维护任务按最后访问时间清理。
     #[serde(default = "default_reader_image_cache_ttl_hours")]
     pub reader_image_cache_ttl_hours: u64,
@@ -149,6 +164,11 @@ impl Config {
             orphan_temp_retention_hours: default_orphan_temp_retention_hours(),
             log_retention_days: default_log_retention_days(),
             download_temp_zip_ttl_minutes: default_download_temp_zip_ttl_minutes(),
+            comic_update_check_delay_sec: default_comic_update_check_delay_sec(),
+            comic_update_check_min_interval_hours: default_comic_update_check_min_interval_hours(),
+            comic_update_check_batch_size: default_comic_update_check_batch_size(),
+            comic_update_check_cooldown_minutes: default_comic_update_check_cooldown_minutes(),
+            comic_update_check_auto_hours: 0,
             reader_image_transcode_enabled: false,
             reader_image_transcode_format: ReaderImageTranscodeFormat::default(),
             reader_image_quality: default_reader_image_quality(),
@@ -221,6 +241,13 @@ impl Config {
         self.reader_image_cache_max_mb = self.reader_image_cache_max_mb.min(10_240);
         self.reader_image_max_pixels_megapixels =
             self.reader_image_max_pixels_megapixels.clamp(1, 200);
+        self.comic_update_check_delay_sec = self.comic_update_check_delay_sec.clamp(1, 600);
+        self.comic_update_check_min_interval_hours =
+            self.comic_update_check_min_interval_hours.clamp(1, 720);
+        self.comic_update_check_batch_size = self.comic_update_check_batch_size.clamp(1, 200);
+        self.comic_update_check_cooldown_minutes =
+            self.comic_update_check_cooldown_minutes.min(1440);
+        self.comic_update_check_auto_hours = self.comic_update_check_auto_hours.min(168);
 
         if self.proxy_port == 0 {
             self.proxy_port = 7890;
@@ -303,6 +330,22 @@ fn default_orphan_temp_retention_hours() -> u64 {
 /// 默认日志保留天数。
 fn default_log_retention_days() -> u64 {
     30
+}
+/// 默认检查更新时每本之间的间隔秒数。
+fn default_comic_update_check_delay_sec() -> u64 {
+    6
+}
+/// 默认同一本漫画的检查间隔小时数。
+fn default_comic_update_check_min_interval_hours() -> u64 {
+    12
+}
+/// 默认单次检查处理的漫画本数。
+fn default_comic_update_check_batch_size() -> usize {
+    20
+}
+/// 默认两次手动检查之间的冷却分钟数。
+fn default_comic_update_check_cooldown_minutes() -> u64 {
+    10
 }
 /// 默认下载临时 ZIP 保留分钟数。
 fn default_download_temp_zip_ttl_minutes() -> u64 {
@@ -479,6 +522,10 @@ mod tests {
         config.reader_image_quality = 0;
         config.reader_image_cache_ttl_hours = 0;
         config.reader_image_max_pixels_megapixels = 0;
+        config.comic_update_check_delay_sec = 0;
+        config.comic_update_check_min_interval_hours = 0;
+        config.comic_update_check_batch_size = 0;
+        config.comic_update_check_auto_hours = 1000;
 
         config.normalize();
 
@@ -492,6 +539,21 @@ mod tests {
         assert_eq!(config.reader_image_quality, 1);
         assert_eq!(config.reader_image_cache_ttl_hours, 1);
         assert_eq!(config.reader_image_max_pixels_megapixels, 1);
+        assert_eq!(config.comic_update_check_delay_sec, 1);
+        assert_eq!(config.comic_update_check_min_interval_hours, 1);
+        assert_eq!(config.comic_update_check_batch_size, 1);
+        assert_eq!(config.comic_update_check_auto_hours, 168);
+    }
+
+    /// 检查更新相关配置有保守的默认值，避免默认就把上游打满。
+    #[test]
+    fn comic_update_check_defaults_are_conservative() {
+        let config = Config::default_for_dir(Path::new("."));
+        assert_eq!(config.comic_update_check_delay_sec, 6);
+        assert_eq!(config.comic_update_check_min_interval_hours, 12);
+        assert_eq!(config.comic_update_check_batch_size, 20);
+        assert_eq!(config.comic_update_check_cooldown_minutes, 10);
+        assert_eq!(config.comic_update_check_auto_hours, 0);
     }
 
     /// 测试辅助：normalize keeps host only for custom domain。

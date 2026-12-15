@@ -22,7 +22,29 @@ use jmcomic_core::{
 use rusqlite::{params, Connection, OptionalExtension};
 
 /// 当前数据库结构版本，用于启动时迁移。
-const CURRENT_SCHEMA_VERSION: i64 = 2;
+const CURRENT_SCHEMA_VERSION: i64 = 3;
+
+/// 已下载漫画的更新检查结果。
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ComicUpdateStatus {
+    /// 漫画 ID。
+    pub comic_id: i64,
+    /// 最近一次检查时间（Unix 秒）。
+    pub checked_at: i64,
+    /// 检查时本地已下载的章节数。
+    pub local_chapters: i64,
+    /// 上游返回的章节总数。
+    pub remote_chapters: i64,
+    /// 上游有、本地没下载的章节数。
+    pub missing_chapters: i64,
+    /// 最新的未下载章节标题，用于在卡片上提示更新内容。
+    pub latest_chapter_title: Option<String>,
+    /// 是否存在更新。
+    pub has_update: bool,
+    /// 检查失败时的错误信息。
+    pub error: Option<String>,
+}
 
 /// 下载任务快照里的漫画 JSON 通常包含整本章节列表，单个任务可能有几百 KB。
 /// 一个几百章的漫画会为每个章节各存一份完整列表，压缩后可以显著减少写入量和库体积。
@@ -183,6 +205,120 @@ impl Database {
     /// 获取数据库连接的互斥锁。
     fn lock(&self) -> eyre::Result<std::sync::MutexGuard<'_, Connection>> {
         self.conn.lock().map_err(|_| eyre!("数据库连接锁已中毒"))
+    }
+
+    /// 读取全部漫画的更新检查结果，按漫画 ID 索引。
+    pub fn update_status_all(&self) -> eyre::Result<Vec<ComicUpdateStatus>> {
+        let conn = self.lock()?;
+        let mut stmt = conn.prepare(
+            "SELECT comic_id, checked_at, local_chapters, remote_chapters, missing_chapters,
+                    latest_chapter_title, has_update, error
+             FROM comic_update_status
+             ORDER BY checked_at DESC",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok(ComicUpdateStatus {
+                comic_id: row.get(0)?,
+                checked_at: row.get(1)?,
+                local_chapters: row.get(2)?,
+                remote_chapters: row.get(3)?,
+                missing_chapters: row.get(4)?,
+                latest_chapter_title: row.get(5)?,
+                has_update: row.get::<_, i64>(6)? != 0,
+                error: row.get(7)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    /// 写入或覆盖单本漫画的检查结果。
+    pub fn update_status_upsert(&self, status: &ComicUpdateStatus) -> eyre::Result<()> {
+        let conn = self.lock()?;
+        conn.execute(
+            "INSERT INTO comic_update_status (
+                 comic_id, checked_at, local_chapters, remote_chapters, missing_chapters,
+                 latest_chapter_title, has_update, error
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+             ON CONFLICT(comic_id) DO UPDATE SET
+                 checked_at = excluded.checked_at,
+                 local_chapters = excluded.local_chapters,
+                 remote_chapters = excluded.remote_chapters,
+                 missing_chapters = excluded.missing_chapters,
+                 latest_chapter_title = excluded.latest_chapter_title,
+                 has_update = excluded.has_update,
+                 error = excluded.error",
+            params![
+                status.comic_id,
+                status.checked_at,
+                status.local_chapters,
+                status.remote_chapters,
+                status.missing_chapters,
+                status.latest_chapter_title,
+                i64::from(status.has_update),
+                status.error,
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// 最近一次检查的时间戳；没有任何记录时返回 `None`。
+    pub fn update_status_last_checked_at(&self) -> eyre::Result<Option<i64>> {
+        let conn = self.lock()?;
+        let value = conn
+            .query_row("SELECT MAX(checked_at) FROM comic_update_status", [], |row| {
+                row.get::<_, Option<i64>>(0)
+            })
+            .optional()?
+            .flatten();
+        Ok(value)
+    }
+
+    /// 删除已不在库存里的漫画检查记录，避免库随删除的漫画无限增长。
+    pub fn update_status_prune(&self, keep_ids: &[i64]) -> eyre::Result<usize> {
+        let conn = self.lock()?;
+        if keep_ids.is_empty() {
+            return Ok(conn.execute("DELETE FROM comic_update_status", [])?);
+        }
+        // SQLite 的变量数量有上限，分批构造 `IN (...)` 之外的临时表更稳妥：
+        // 这里用临时表保存要保留的 ID，一条语句完成清理。
+        conn.execute_batch(
+            "CREATE TEMP TABLE IF NOT EXISTS keep_comic_ids (comic_id INTEGER PRIMARY KEY);
+             DELETE FROM keep_comic_ids;",
+        )?;
+        {
+            let mut stmt = conn.prepare("INSERT OR IGNORE INTO keep_comic_ids (comic_id) VALUES (?1)")?;
+            for id in keep_ids {
+                stmt.execute([id])?;
+            }
+        }
+        let removed = conn.execute(
+            "DELETE FROM comic_update_status
+             WHERE comic_id NOT IN (SELECT comic_id FROM keep_comic_ids)",
+            [],
+        )?;
+        conn.execute_batch("DROP TABLE IF EXISTS keep_comic_ids;")?;
+        Ok(removed)
+    }
+
+    /// 读取通用状态值。
+    pub fn app_state_get(&self, key: &str) -> eyre::Result<Option<String>> {
+        let conn = self.lock()?;
+        Ok(conn
+            .query_row("SELECT value FROM app_state WHERE key = ?1", [key], |row| {
+                row.get(0)
+            })
+            .optional()?)
+    }
+
+    /// 写入通用状态值。
+    pub fn app_state_set(&self, key: &str, value: &str) -> eyre::Result<()> {
+        let conn = self.lock()?;
+        conn.execute(
+            "INSERT INTO app_state (key, value, updated_at) VALUES (?1, ?2, ?3)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+            params![key, value, Utc::now().timestamp()],
+        )?;
+        Ok(())
     }
 
     /// 执行一次轻量查询，确认数据库连接可用。
@@ -832,6 +968,25 @@ fn migrate(conn: &Connection) -> eyre::Result<()> {
             ON reading_progress(user_id, updated_at DESC, comic_id DESC)
             WHERE completed = 0 AND page > 0;
 
+        CREATE TABLE IF NOT EXISTS comic_update_status (
+            comic_id INTEGER PRIMARY KEY,
+            checked_at INTEGER NOT NULL,
+            local_chapters INTEGER NOT NULL,
+            remote_chapters INTEGER NOT NULL,
+            missing_chapters INTEGER NOT NULL,
+            latest_chapter_title TEXT,
+            has_update INTEGER NOT NULL,
+            error TEXT
+        );
+        CREATE INDEX IF NOT EXISTS idx_comic_update_status_checked_at
+            ON comic_update_status(checked_at);
+
+        CREATE TABLE IF NOT EXISTS app_state (
+            key TEXT PRIMARY KEY,
+            value TEXT NOT NULL,
+            updated_at INTEGER NOT NULL
+        );
+
         CREATE TABLE IF NOT EXISTS download_tasks (
             chapter_id INTEGER PRIMARY KEY,
             comic_id INTEGER NOT NULL,
@@ -922,6 +1077,112 @@ mod tests {
     use super::{decode_task_json, encode_task_json};
     use crate::db::Database;
     use jmcomic_core::paths::AppPaths;
+
+    /// 测试辅助：创建只带临时目录的 AppPaths。
+    fn temp_paths(tag: &str) -> AppPaths {
+        let root = std::env::temp_dir().join(format!(
+            "jmcomic-db-{tag}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        AppPaths {
+            data_dir: root.clone(),
+            download_dir: root.join("downloads"),
+            export_dir: root.join("exports"),
+            temp_dir: root.join("temp"),
+            logs_dir: root.join("logs"),
+            secrets_dir: root.join("secrets"),
+            static_dir: root.join("dist"),
+            db_path: root.join("jmcomic.db"),
+        }
+    }
+
+    /// 检查结果可以写入、覆盖并按漫画 ID 读回。
+    #[test]
+    fn update_status_roundtrip_and_upsert() {
+        let paths = temp_paths("update-status");
+        let db = Database::open(&paths.db_path, &paths).unwrap();
+        assert!(db.update_status_all().unwrap().is_empty());
+        assert_eq!(db.update_status_last_checked_at().unwrap(), None);
+
+        let mut status = super::ComicUpdateStatus {
+            comic_id: 11,
+            checked_at: 100,
+            local_chapters: 3,
+            remote_chapters: 5,
+            missing_chapters: 2,
+            latest_chapter_title: Some("第5话".to_string()),
+            has_update: true,
+            error: None,
+        };
+        db.update_status_upsert(&status).unwrap();
+        let rows = db.update_status_all().unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0], status);
+        assert_eq!(db.update_status_last_checked_at().unwrap(), Some(100));
+
+        // 同一本漫画再次检查时覆盖旧值，而不是插入新行。
+        status.checked_at = 200;
+        status.missing_chapters = 0;
+        status.has_update = false;
+        status.latest_chapter_title = None;
+        db.update_status_upsert(&status).unwrap();
+        let rows = db.update_status_all().unwrap();
+        assert_eq!(rows.len(), 1);
+        assert!(!rows[0].has_update);
+        assert_eq!(db.update_status_last_checked_at().unwrap(), Some(200));
+
+        std::fs::remove_dir_all(&paths.data_dir).ok();
+    }
+
+    /// 清理逻辑只保留仍在库存里的漫画。
+    #[test]
+    fn update_status_prune_keeps_only_existing_comics() {
+        let paths = temp_paths("update-prune");
+        let db = Database::open(&paths.db_path, &paths).unwrap();
+        for comic_id in [1_i64, 2, 3] {
+            db.update_status_upsert(&super::ComicUpdateStatus {
+                comic_id,
+                checked_at: comic_id,
+                local_chapters: 1,
+                remote_chapters: 1,
+                missing_chapters: 0,
+                latest_chapter_title: None,
+                has_update: false,
+                error: None,
+            })
+            .unwrap();
+        }
+        assert_eq!(db.update_status_prune(&[1, 3]).unwrap(), 1);
+        let ids: Vec<i64> = db
+            .update_status_all()
+            .unwrap()
+            .into_iter()
+            .map(|status| status.comic_id)
+            .collect();
+        assert_eq!(ids, vec![3, 1]);
+
+        // 传入空库存时整表清空。
+        assert_eq!(db.update_status_prune(&[]).unwrap(), 2);
+        assert!(db.update_status_all().unwrap().is_empty());
+        std::fs::remove_dir_all(&paths.data_dir).ok();
+    }
+
+    /// 通用状态键值可以读写并覆盖。
+    #[test]
+    fn app_state_set_and_get() {
+        let paths = temp_paths("app-state");
+        let db = Database::open(&paths.db_path, &paths).unwrap();
+        assert_eq!(db.app_state_get("missing").unwrap(), None);
+        db.app_state_set("k", "1").unwrap();
+        assert_eq!(db.app_state_get("k").unwrap().as_deref(), Some("1"));
+        db.app_state_set("k", "2").unwrap();
+        assert_eq!(db.app_state_get("k").unwrap().as_deref(), Some("2"));
+        std::fs::remove_dir_all(&paths.data_dir).ok();
+    }
 
     /// 测试辅助：task json roundtrip and legacy passthrough。
     #[test]

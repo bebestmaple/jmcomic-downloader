@@ -1,13 +1,14 @@
 <script setup lang="tsx">
-import { Comic, ContinueReadingItem, commands } from '../../bindings.ts'
+import { CheckDownloadedUpdatesEvent, Comic, ComicUpdateStatus, ContinueReadingItem, commands, events } from '../../bindings.ts'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, useTemplateRef, watch, watchEffect } from 'vue'
 import DownloadedComicCard from './components/DownloadedComicCard.vue'
 import { useStore } from '../../store.ts'
 import { DropdownOption, NButton, NDropdown, NEmpty, NIcon, NInput, NPagination, NSelect, NSpin, SelectOption, useMessage } from 'naive-ui'
 import { PartialSelectionOptions, SelectionArea, SelectionEvent } from '@viselect/vue'
-import { PhCheck, PhChecks, PhMagnifyingGlass, PhX } from '@phosphor-icons/vue'
+import { PhArrowsClockwise, PhCheck, PhChecks, PhMagnifyingGlass, PhX } from '@phosphor-icons/vue'
 import UpdateDownloadedComicsButton from './components/UpdateDownloadedComicsButton.vue'
 import { DownloadedSortMode, sortDownloadedComics } from './sortComics.ts'
+import { countUpdated, cooldownRemaining, formatCheckedAgo, latestCheckedAt } from './updateStatus.ts'
 
 const store = useStore()
 const message = useMessage()
@@ -37,12 +38,34 @@ const sortOptions: SelectOption[] = [
   { label: '标题倒序', value: 'name-desc' },
 ]
 const currentPage = ref(1)
+// 更新检查结果按漫画 ID 索引；检查按钮与卡片角标都读这里。
+const updateStatuses = ref<Map<number, ComicUpdateStatus>>(new Map())
+const checking = ref(false)
+const checkProgress = ref<{ current: number; total: number; comicTitle: string } | undefined>(undefined)
+const onlyUpdated = ref(false)
+// 相对时间和冷却倒计时每分钟刷新一次，不额外请求服务端。
+const nowSeconds = ref(Math.floor(Date.now() / 1000))
+let clockTimer: number | undefined
+// 兜底：SSE 断线时不会收到 End，10 分钟后自动解除“检查中”状态。
+let checkWatchdog: number | undefined
+
+const updatedCount = computed(() => countUpdated(updateStatuses.value.values()))
+const lastCheckedAt = computed(() => latestCheckedAt(updateStatuses.value.values()))
+const lastCheckedText = computed(() => formatCheckedAgo(lastCheckedAt.value, nowSeconds.value))
+const cooldownSeconds = computed(() =>
+  cooldownRemaining(lastCheckedAt.value, store.config?.comicUpdateCheckCooldownMinutes ?? 0, nowSeconds.value),
+)
+const cooldownText = computed(() => `${Math.ceil(cooldownSeconds.value / 60)} 分钟后可再次检查`)
+const checkDisabled = computed(() => checking.value || cooldownSeconds.value > 0)
 const filteredComics = computed(() => {
   const keyword = query.value.trim().toLowerCase()
+  const base = onlyUpdated.value
+    ? store.downloadedComics.filter((comic) => updateStatuses.value.get(comic.id)?.hasUpdate === true)
+    : store.downloadedComics
   const matched =
     keyword === ''
-      ? store.downloadedComics
-      : store.downloadedComics.filter((comic) => {
+      ? base
+      : base.filter((comic) => {
           const haystack = [comic.name, ...comic.author, ...comic.tags].join(' ').toLowerCase()
           return haystack.includes(keyword)
         })
@@ -60,7 +83,7 @@ const currentPageComics = computed<Comic[]>(() => {
   return filteredComics.value.slice(start, start + PAGE_SIZE)
 })
 
-watch([query, sortMode], () => {
+watch([query, sortMode, onlyUpdated], () => {
   currentPage.value = 1
   selectedIds.value.clear()
   checkedIds.value.clear()
@@ -91,6 +114,39 @@ async function loadDownloadedComics() {
   }
 }
 
+/** 读取已保存的更新检查结果。 */
+async function loadUpdateStatuses() {
+  try {
+    const statuses = await commands.getDownloadedUpdates()
+    updateStatuses.value = new Map(statuses.map((status) => [status.comicId, status]))
+  } catch {
+    // 检查结果只影响角标，失败时保持上一次的数据即可。
+  }
+}
+
+/** 触发一次更新检查；冷却未到时按钮已置灰，这里只兜底提示。 */
+async function runUpdateCheck() {
+  if (checking.value) {
+    return
+  }
+  checking.value = true
+  checkProgress.value = undefined
+  if (checkWatchdog !== undefined) {
+    window.clearTimeout(checkWatchdog)
+  }
+  checkWatchdog = window.setTimeout(() => {
+    if (checking.value) {
+      checking.value = false
+      checkProgress.value = undefined
+    }
+  }, 10 * 60_000)
+  const result = await commands.checkDownloadedUpdates(false)
+  if (result.status === 'error') {
+    checking.value = false
+    message.error(result.error.message || '触发检查更新失败')
+  }
+}
+
 /** 加载继续阅读列表。 */
 async function loadContinueReading() {
   try {
@@ -110,12 +166,22 @@ function onReadingProgressChanged() {
   void loadContinueReading()
 }
 
-onMounted(() => {
+onMounted(async () => {
   window.addEventListener('jm:reading-progress', onReadingProgressChanged)
+  clockTimer = window.setInterval(() => {
+    nowSeconds.value = Math.floor(Date.now() / 1000)
+  }, 60_000)
+  await events.checkDownloadedUpdatesEvent.listen(({ payload }) => onCheckEvent(payload))
 })
 
 onBeforeUnmount(() => {
   window.removeEventListener('jm:reading-progress', onReadingProgressChanged)
+  if (clockTimer !== undefined) {
+    window.clearInterval(clockTimer)
+  }
+  if (checkWatchdog !== undefined) {
+    window.clearTimeout(checkWatchdog)
+  }
 })
 
 // 页面按需挂载；进入本地库存时刷新一次文件扫描结果
@@ -125,10 +191,52 @@ watch(
     if (store.currentTabName !== 'downloaded') {
       return
     }
-    await Promise.all([loadDownloadedComics(), loadContinueReading()])
+    await Promise.all([loadDownloadedComics(), loadContinueReading(), loadUpdateStatuses()])
   },
   { immediate: true },
 )
+
+/** 处理检查更新事件：维护进度、角标和结束提示。 */
+function onCheckEvent(payload: CheckDownloadedUpdatesEvent) {
+  switch (payload.event) {
+    case 'Start':
+      checking.value = true
+      checkProgress.value = { current: 0, total: payload.data.total, comicTitle: '' }
+      break
+    case 'Progress': {
+      const { current, total, comicId, comicTitle, hasUpdate, missingChapters, remoteChapters, localChapters, latestChapterTitle } =
+        payload.data
+      checkProgress.value = { current, total, comicTitle }
+      const next = new Map(updateStatuses.value)
+      next.set(comicId, {
+        comicId,
+        checkedAt: Math.floor(Date.now() / 1000),
+        localChapters,
+        remoteChapters,
+        missingChapters,
+        latestChapterTitle,
+        hasUpdate,
+        error: null,
+      })
+      updateStatuses.value = next
+      break
+    }
+    case 'End': {
+      const { checked, updated, failed, skipped } = payload.data
+      checking.value = false
+      checkProgress.value = undefined
+      nowSeconds.value = Math.floor(Date.now() / 1000)
+      void loadUpdateStatuses()
+      if (checked === 0 && failed === 0) {
+        message.info(`本轮没有需要检查的漫画（跳过 ${skipped} 本，均在检查间隔内）`)
+      } else {
+        const suffix = failed > 0 ? `，${failed} 本失败` : ''
+        message.success(`检查完成：${checked} 本，${updated} 本有更新${suffix}`)
+      }
+      break
+    }
+  }
+}
 
 /** 从拖拽选区元素中提取漫画 ID。 */
 function extractIds(elements: Element[]): number[] {
@@ -339,6 +447,44 @@ function useDropdown() {
         </div>
       </div>
 
+      <!-- 更新检查状态条：平时只占一行，检查中替换为本轮进度。 -->
+      <div class="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-[#8a94a6]">
+        <template v-if="checking">
+          <span class="flex items-center gap-1 text-[#c2410c]">
+            <n-spin :size="10" />
+            正在检查 {{ checkProgress?.current ?? 0 }}/{{ checkProgress?.total ?? 0 }}
+          </span>
+          <span v-if="checkProgress !== undefined && checkProgress.comicTitle !== ''" class="min-w-0 truncate">
+            {{ checkProgress.comicTitle }}
+          </span>
+        </template>
+        <template v-else>
+          <span>已检查 {{ updateStatuses.size }} 本 · {{ lastCheckedText }}</span>
+          <button
+            v-if="updatedCount > 0"
+            type="button"
+            class="rounded-full px-2 py-0.5 transition"
+            :class="onlyUpdated ? 'bg-[#c2410c] text-white' : 'bg-[#fff1e6] text-[#c2410c] hover:bg-[#ffe4d1]'"
+            :title="onlyUpdated ? '点击取消筛选' : '只看有更新的漫画'"
+            @click="onlyUpdated = !onlyUpdated">
+            有更新 {{ updatedCount }}
+          </button>
+        </template>
+        <n-button
+          class="ml-auto"
+          size="tiny"
+          quaternary
+          :loading="checking"
+          :disabled="checkDisabled"
+          :title="cooldownSeconds > 0 ? cooldownText : '检查站点有没有新章节，只标注不自动下载'"
+          @click="runUpdateCheck">
+          <template #icon>
+            <n-icon><PhArrowsClockwise /></n-icon>
+          </template>
+          检查更新
+        </n-button>
+      </div>
+
       <div
         v-if="checkedCount > 0"
         class="mt-2 flex flex-wrap items-center gap-2 rounded-xl bg-[#fff7f1] px-2.5 py-1.5 text-[11px] text-[#8a5a3b]">
@@ -378,7 +524,14 @@ function useDropdown() {
       </div>
 
       <div v-else-if="filteredComics.length === 0" class="flex min-h-[42vh] items-center justify-center">
-        <n-empty :description="query === '' ? '本地还没有已下载的漫画' : '没有匹配的漫画'">
+        <n-empty
+          :description="
+            onlyUpdated
+              ? '没有检测到更新的漫画'
+              : query === ''
+                ? '本地还没有已下载的漫画'
+                : '没有匹配的漫画'
+          ">
           <template #extra>
             <n-button v-if="query !== ''" size="small" type="primary" secondary @click="query = ''">清除搜索</n-button>
             <n-button v-else size="small" type="primary" secondary @click="store.currentTabName = 'search'">
@@ -398,6 +551,7 @@ function useDropdown() {
           :data-key="comic.id"
           :class="['selectable', selectedIds.has(comic.id) ? 'selected ring-2 ring-[#7dd3fc]' : '']"
           :comic="comic"
+          :update-status="updateStatuses.get(comic.id)"
           :continue-item="continueItemFor(comic.id)"
           :checkbox-checked="checkboxChecked"
           :handle-checkbox-click="handleCheckboxClick"

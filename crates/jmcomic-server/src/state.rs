@@ -42,6 +42,7 @@ pub struct ServerState {
 pub struct BackgroundJobs {
     download_all_favorites: AtomicBool,
     update_downloaded_comics: AtomicBool,
+    check_comic_updates: AtomicBool,
 }
 
 /// 后台任务类型。
@@ -51,6 +52,8 @@ pub enum JobKind {
     DownloadAllFavorites,
     /// 更新库存任务。
     UpdateDownloadedComics,
+    /// 检查已下载漫画更新任务。
+    CheckComicUpdates,
 }
 
 impl BackgroundJobs {
@@ -59,6 +62,7 @@ impl BackgroundJobs {
         match kind {
             JobKind::DownloadAllFavorites => &self.download_all_favorites,
             JobKind::UpdateDownloadedComics => &self.update_downloaded_comics,
+            JobKind::CheckComicUpdates => &self.check_comic_updates,
         }
     }
 
