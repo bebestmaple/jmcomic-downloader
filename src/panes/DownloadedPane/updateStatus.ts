@@ -61,12 +61,36 @@ export function cooldownRemaining(
   return Math.max(0, cooldownMinutes * 60 - elapsed)
 }
 
+/** 上次检查是否失败；失败的结果不能当作“已是最新”。 */
+export function isCheckFailed(status: ComicUpdateStatus | undefined): boolean {
+  return status !== undefined && status.error !== null && status.error !== ''
+}
+
+/** 统计检查失败的漫画数量。 */
+export function countFailed(statuses: Iterable<ComicUpdateStatus>): number {
+  let total = 0
+  for (const status of statuses) {
+    if (isCheckFailed(status)) {
+      total += 1
+    }
+  }
+  return total
+}
+
 /** 卡片角标文案，例如“更新 +3”。 */
 export function updateBadgeText(status: ComicUpdateStatus | undefined): string | undefined {
-  if (status === undefined || !status.hasUpdate) {
+  if (status === undefined || !status.hasUpdate || isCheckFailed(status)) {
     return undefined
   }
   return `更新 +${Math.max(1, status.missingChapters)}`
+}
+
+/** 失败角标的悬浮说明：直接给出站点的错误原因。 */
+export function failedBadgeTitle(status: ComicUpdateStatus | undefined): string | undefined {
+  if (!isCheckFailed(status)) {
+    return undefined
+  }
+  return `上次检查失败：${status?.error ?? ''}`
 }
 
 /** 卡片角标的悬浮说明：尽量告诉用户最新章节叫什么。 */

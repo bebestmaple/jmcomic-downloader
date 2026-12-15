@@ -8,7 +8,14 @@ import { PartialSelectionOptions, SelectionArea, SelectionEvent } from '@viselec
 import { PhArrowsClockwise, PhCheck, PhChecks, PhMagnifyingGlass, PhX } from '@phosphor-icons/vue'
 import UpdateDownloadedComicsButton from './components/UpdateDownloadedComicsButton.vue'
 import { DownloadedSortMode, sortDownloadedComics } from './sortComics.ts'
-import { countUpdated, cooldownRemaining, formatCheckedAgo, latestCheckedAt } from './updateStatus.ts'
+import {
+  countFailed,
+  countUpdated,
+  cooldownRemaining,
+  formatCheckedAgo,
+  isCheckFailed,
+  latestCheckedAt,
+} from './updateStatus.ts'
 
 const store = useStore()
 const message = useMessage()
@@ -42,7 +49,11 @@ const currentPage = ref(1)
 const updateStatuses = ref<Map<number, ComicUpdateStatus>>(new Map())
 const checking = ref(false)
 const checkProgress = ref<{ current: number; total: number; comicTitle: string } | undefined>(undefined)
-const onlyUpdated = ref(false)
+// 状态条上的快捷筛选：全部 / 只看有更新 / 只看检查失败。
+type UpdateFilter = 'all' | 'updated' | 'failed'
+const updateFilter = ref<UpdateFilter>('all')
+// 记住本轮检查的开始时间，刷新页面后仍能显示“正在检查”。
+const CHECK_STORAGE_KEY = 'jm:check-updates-started-at'
 // 相对时间和冷却倒计时每分钟刷新一次，不额外请求服务端。
 const nowSeconds = ref(Math.floor(Date.now() / 1000))
 let clockTimer: number | undefined
@@ -50,6 +61,7 @@ let clockTimer: number | undefined
 let checkWatchdog: number | undefined
 
 const updatedCount = computed(() => countUpdated(updateStatuses.value.values()))
+const failedCount = computed(() => countFailed(updateStatuses.value.values()))
 const lastCheckedAt = computed(() => latestCheckedAt(updateStatuses.value.values()))
 const lastCheckedText = computed(() => formatCheckedAgo(lastCheckedAt.value, nowSeconds.value))
 const cooldownSeconds = computed(() =>
@@ -59,9 +71,12 @@ const cooldownText = computed(() => `${Math.ceil(cooldownSeconds.value / 60)} �
 const checkDisabled = computed(() => checking.value || cooldownSeconds.value > 0)
 const filteredComics = computed(() => {
   const keyword = query.value.trim().toLowerCase()
-  const base = onlyUpdated.value
-    ? store.downloadedComics.filter((comic) => updateStatuses.value.get(comic.id)?.hasUpdate === true)
-    : store.downloadedComics
+  const base =
+    updateFilter.value === 'updated'
+      ? store.downloadedComics.filter((comic) => updateStatuses.value.get(comic.id)?.hasUpdate === true)
+      : updateFilter.value === 'failed'
+        ? store.downloadedComics.filter((comic) => isCheckFailed(updateStatuses.value.get(comic.id)))
+        : store.downloadedComics
   const matched =
     keyword === ''
       ? base
@@ -83,7 +98,7 @@ const currentPageComics = computed<Comic[]>(() => {
   return filteredComics.value.slice(start, start + PAGE_SIZE)
 })
 
-watch([query, sortMode, onlyUpdated], () => {
+watch([query, sortMode, updateFilter], () => {
   currentPage.value = 1
   selectedIds.value.clear()
   checkedIds.value.clear()
@@ -131,6 +146,7 @@ async function runUpdateCheck() {
   }
   checking.value = true
   checkProgress.value = undefined
+  window.sessionStorage.setItem(CHECK_STORAGE_KEY, String(Date.now()))
   if (checkWatchdog !== undefined) {
     window.clearTimeout(checkWatchdog)
   }
@@ -143,6 +159,7 @@ async function runUpdateCheck() {
   const result = await commands.checkDownloadedUpdates(false)
   if (result.status === 'error') {
     checking.value = false
+    window.sessionStorage.removeItem(CHECK_STORAGE_KEY)
     message.error(result.error.message || '触发检查更新失败')
   }
 }
@@ -171,6 +188,11 @@ onMounted(async () => {
   clockTimer = window.setInterval(() => {
     nowSeconds.value = Math.floor(Date.now() / 1000)
   }, 60_000)
+  // 刷新页面会丢失内存状态；开始时间在 10 分钟内就认为任务仍在跑，等 End 事件收尾。
+  const startedAt = Number(window.sessionStorage.getItem(CHECK_STORAGE_KEY) ?? 0)
+  if (startedAt > 0 && Date.now() - startedAt < 10 * 60_000) {
+    checking.value = true
+  }
   await events.checkDownloadedUpdatesEvent.listen(({ payload }) => onCheckEvent(payload))
 })
 
@@ -225,6 +247,7 @@ function onCheckEvent(payload: CheckDownloadedUpdatesEvent) {
       const { checked, updated, failed, skipped } = payload.data
       checking.value = false
       checkProgress.value = undefined
+      window.sessionStorage.removeItem(CHECK_STORAGE_KEY)
       nowSeconds.value = Math.floor(Date.now() / 1000)
       void loadUpdateStatuses()
       if (checked === 0 && failed === 0) {
@@ -464,10 +487,27 @@ function useDropdown() {
             v-if="updatedCount > 0"
             type="button"
             class="rounded-full px-2 py-0.5 transition"
-            :class="onlyUpdated ? 'bg-[#c2410c] text-white' : 'bg-[#fff1e6] text-[#c2410c] hover:bg-[#ffe4d1]'"
-            :title="onlyUpdated ? '点击取消筛选' : '只看有更新的漫画'"
-            @click="onlyUpdated = !onlyUpdated">
+            :class="
+              updateFilter === 'updated'
+                ? 'bg-[#c2410c] text-white'
+                : 'bg-[#fff1e6] text-[#c2410c] hover:bg-[#ffe4d1]'
+            "
+            :title="updateFilter === 'updated' ? '点击取消筛选' : '只看有更新的漫画'"
+            @click="updateFilter = updateFilter === 'updated' ? 'all' : 'updated'">
             有更新 {{ updatedCount }}
+          </button>
+          <button
+            v-if="failedCount > 0"
+            type="button"
+            class="rounded-full px-2 py-0.5 transition"
+            :class="
+              updateFilter === 'failed'
+                ? 'bg-[#b91c1c] text-white'
+                : 'bg-[#fef2f2] text-[#b91c1c] hover:bg-[#fee2e2]'
+            "
+            :title="updateFilter === 'failed' ? '点击取消筛选' : '只看上次检查失败的漫画'"
+            @click="updateFilter = updateFilter === 'failed' ? 'all' : 'failed'">
+            检查失败 {{ failedCount }}
           </button>
         </template>
         <n-button
@@ -526,11 +566,13 @@ function useDropdown() {
       <div v-else-if="filteredComics.length === 0" class="flex min-h-[42vh] items-center justify-center">
         <n-empty
           :description="
-            onlyUpdated
+            updateFilter === 'updated'
               ? '没有检测到更新的漫画'
-              : query === ''
-                ? '本地还没有已下载的漫画'
-                : '没有匹配的漫画'
+              : updateFilter === 'failed'
+                ? '没有检查失败的漫画'
+                : query === ''
+                  ? '本地还没有已下载的漫画'
+                  : '没有匹配的漫画'
           ">
           <template #extra>
             <n-button v-if="query !== ''" size="small" type="primary" secondary @click="query = ''">清除搜索</n-button>

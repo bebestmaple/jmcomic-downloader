@@ -2,8 +2,11 @@ import { describe, expect, it } from 'vitest'
 import type { ComicUpdateStatus } from '../../bindings.ts'
 import {
   cooldownRemaining,
+  countFailed,
   countUpdated,
+  failedBadgeTitle,
   formatCheckedAgo,
+  isCheckFailed,
   latestCheckedAt,
   updateBadgeText,
   updateBadgeTitle,
@@ -65,6 +68,18 @@ describe('更新检查展示辅助', () => {
     expect(updateBadgeText(status({ hasUpdate: true, missingChapters: 3 }))).toBe('更新 +3')
     // 数据异常时至少显示 +1，避免出现“更新 +0”。
     expect(updateBadgeText(status({ hasUpdate: true, missingChapters: 0 }))).toBe('更新 +1')
+  })
+
+  it('检查失败单独计数，并且不冒充“有更新”', () => {
+    const failed = status({ hasUpdate: false, error: '请求超时' })
+    expect(isCheckFailed(failed)).toBe(true)
+    expect(isCheckFailed(status({}))).toBe(false)
+    expect(isCheckFailed(undefined)).toBe(false)
+    expect(countFailed([failed, status({}), status({ error: '' })])).toBe(1)
+    // 失败的结果即使残留 hasUpdate 也不显示更新角标，避免误导用户去下载。
+    expect(updateBadgeText(status({ hasUpdate: true, missingChapters: 2, error: '网络错误' }))).toBeUndefined()
+    expect(failedBadgeTitle(failed)).toBe('上次检查失败：请求超时')
+    expect(failedBadgeTitle(status({}))).toBeUndefined()
   })
 
   it('角标说明优先展示最新章节标题', () => {
