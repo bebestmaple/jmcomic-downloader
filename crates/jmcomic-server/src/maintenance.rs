@@ -903,3 +903,51 @@ mod coverage_tests {
     }
 
 }
+
+/// 深度覆盖：备份目录冲突与孤儿目录清理边界。
+#[cfg(test)]
+mod deep_coverage_tests {
+    use super::*;
+
+    /// 创建干净的临时目录。
+    fn temp_root(tag: &str) -> PathBuf {
+        let root = std::env::temp_dir().join(format!("jm-mt-deep-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        root
+    }
+
+    /// 正式路径被普通文件占用时保留备份并记录告警。
+    #[test]
+    fn 备份与正式路径冲突时保留备份() {
+        let root = temp_root("conflict");
+        std::fs::write(root.join("第1话"), "占位文件".as_bytes()).unwrap();
+        let backup = root.join(".第1话.replacing-abc");
+        std::fs::create_dir_all(&backup).unwrap();
+        std::fs::write(backup.join("0001.webp"), b"old").unwrap();
+
+        let (recovered, discarded) = recover_chapter_backups(&root).unwrap();
+        assert_eq!((recovered, discarded), (0, 0));
+        assert!(backup.exists(), "冲突时备份必须保留，避免丢数据");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// 孤儿临时目录超过保留期后被删除，活跃目录保留。
+    #[test]
+    fn 孤儿临时目录按保留期清理() {
+        let root = temp_root("orphan");
+        let orphan = root.join("漫画/.下载中-旧");
+        std::fs::create_dir_all(&orphan).unwrap();
+        std::fs::write(orphan.join("1.jpg"), b"x").unwrap();
+        let active = root.join("漫画/.下载中-新");
+        std::fs::create_dir_all(&active).unwrap();
+
+        let mut active_set = HashSet::new();
+        active_set.insert(active.clone());
+        let removed = cleanup_orphan_temp_dirs(&root, &active_set, Duration::ZERO).unwrap();
+        assert_eq!(removed, 1);
+        assert!(!orphan.exists());
+        assert!(active.exists());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+}

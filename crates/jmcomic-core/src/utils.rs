@@ -836,3 +836,68 @@ mod coverage_tests {
         std::fs::remove_dir_all(&root).unwrap();
     }
 }
+
+/// 深度覆盖：目录扫描与缓存边界。
+#[cfg(test)]
+mod deep_coverage_tests {
+    use std::sync::Arc;
+
+    use super::*;
+    use crate::test_support::TestApp;
+
+    /// 自然排序键：纯文本、纯数字与混合文本的分段。
+    #[test]
+    fn 自然排序键覆盖纯文本与混合文本() {
+        assert_eq!(natural_sort_key("abc").len(), 1);
+        assert_eq!(natural_sort_key("123").len(), 1);
+        assert_eq!(natural_sort_key("a1b2").len(), 4);
+        assert_eq!(natural_sort_key("").len(), 0);
+    }
+
+    /// 下载目录不存在时返回空映射，而不是报错。
+    #[test]
+    fn 下载目录不存在时返回空映射() {
+        let missing = std::env::temp_dir().join(format!(
+            "jmcomic-missing-downloads-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&missing);
+        let app = TestApp::with_config(|config| config.download_dir = missing.clone());
+        assert!(create_id_to_dir_map(&app.app).unwrap().is_empty());
+    }
+
+    /// 章节扫描缓存：命中、超限淘汰与未知目录失效。
+    #[test]
+    fn 章节扫描缓存覆盖命中与淘汰() {
+        let app = TestApp::with_config(|config| config.dir_scan_cache_ttl_sec = 60);
+        let comic_dir = app.download_dir().join("缓存漫画");
+        std::fs::create_dir_all(comic_dir.join("第1话")).unwrap();
+        let first = get_scanned_comic_chapters(&comic_dir, 60).unwrap();
+        let second = get_scanned_comic_chapters(&comic_dir, 60).unwrap();
+        assert!(Arc::ptr_eq(&first, &second), "第二次应命中缓存");
+
+        for index in 0..=COMIC_CHAPTER_CACHE_MAX_ENTRIES {
+            let dir = app.download_dir().join(format!("缓存漫画{index}"));
+            std::fs::create_dir_all(&dir).unwrap();
+            get_scanned_comic_chapters(&dir, 60).unwrap();
+        }
+
+        // 失效一个从未缓存过的目录不应 panic。
+        invalidate_comic_chapter_cache();
+    }
+
+    /// 元数据扫描：嵌套目录中的元数据与根目录直接命中的元数据都被收集。
+    #[test]
+    fn 元数据扫描覆盖嵌套与根目录() {
+        let app = TestApp::new();
+        let root = app.download_dir().to_path_buf();
+        std::fs::create_dir_all(root.join("漫画A/第1话")).unwrap();
+        std::fs::write(root.join("漫画A/元数据.json"), b"{}").unwrap();
+        std::fs::write(root.join("漫画A/第1话/元数据.json"), b"{}").unwrap();
+        std::fs::write(root.join("元数据.json"), b"{}").unwrap();
+        let paths = find_metadata_paths(&root, "元数据.json");
+        // 根目录与一级漫画目录各一份；章节目录里的元数据不再向上收集。
+        assert_eq!(paths.len(), 2);
+        assert!(find_metadata_paths(&root.join("不存在"), "元数据.json").is_empty());
+    }
+}

@@ -291,3 +291,63 @@ fn copy_cover(comic: &Comic, chapter_export_dir: &Path) -> eyre::Result<()> {
 
     Ok(())
 }
+
+/// 深度覆盖：导出锁占用与封面缺失。
+#[cfg(test)]
+mod deep_coverage_tests {
+    use super::*;
+    use crate::{
+        test_support::TestApp,
+        types::{ChapterInfo, Comic},
+    };
+
+    /// 构造带真实图片、但没有封面的漫画。
+    fn prepare(app: &TestApp, id: i64) -> Comic {
+        let comic_dir = app.download_dir().join(format!("导出漫画{id}"));
+        let chapter_dir = comic_dir.join("第1话");
+        std::fs::create_dir_all(&chapter_dir).unwrap();
+        let image = image::RgbImage::from_pixel(2, 2, image::Rgb([1, 2, 3]));
+        let mut bytes = Vec::new();
+        image::DynamicImage::ImageRgb8(image)
+            .write_to(
+                &mut std::io::Cursor::new(&mut bytes),
+                image::ImageFormat::Jpeg,
+            )
+            .unwrap();
+        std::fs::write(chapter_dir.join("1.jpg"), &bytes).unwrap();
+
+        let mut comic = Comic {
+            id,
+            name: format!("导出漫画{id}"),
+            comic_download_dir: Some(comic_dir),
+            ..Default::default()
+        };
+        comic.chapter_infos.push(ChapterInfo {
+            chapter_id: 1,
+            chapter_title: "第1话".to_string(),
+            order: 1,
+            is_downloaded: Some(true),
+            chapter_download_dir: Some(chapter_dir),
+            ..Default::default()
+        });
+        comic
+    }
+
+    /// 导出锁被占用时两种入口都立即失败；封面缺失时只记录日志。
+    #[test]
+    fn cbz导出覆盖锁占用与封面缺失() {
+        let app = TestApp::new();
+        let comic = prepare(&app, 910);
+        assert!(app.app.get_export_lock().try_acquire(comic.id));
+        assert!(cbz(&app.app, &comic).is_err());
+        assert!(cbz_chapters(&app.app, &comic, vec![1]).is_err());
+        app.app.get_export_lock().release(comic.id);
+
+        let result = cbz(&app.app, &comic);
+        assert!(result.is_ok(), "缺少封面不应导致失败: {result:?}");
+        assert!(app
+            .export_dir()
+            .join("导出漫画910/cbz/第1话.cbz")
+            .exists());
+    }
+}

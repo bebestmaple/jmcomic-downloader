@@ -598,3 +598,35 @@ mod tests {
         assert_eq!(config.custom_api_domain, API_DOMAIN_2);
     }
 }
+
+/// 深度覆盖：配置反序列化兜底与转码格式标识。
+#[cfg(test)]
+mod deep_coverage_tests {
+    use super::*;
+    use crate::test_support::TestApp;
+
+    /// 非法 JSON、非对象 JSON 与缺字段 JSON 都回退到默认配置。
+    #[test]
+    fn 配置反序列化失败时回退默认值() {
+        let app = TestApp::new();
+        let default_config = Config::default_for(&app.paths);
+        let expected = default_config.chapter_concurrency;
+
+        assert_eq!(Config::from_json("{", &app.paths).chapter_concurrency, expected);
+        assert_eq!(Config::from_json("[]", &app.paths).chapter_concurrency, expected);
+        assert_eq!(Config::from_json("null", &app.paths).chapter_concurrency, expected);
+        // 缺字段时用默认值补齐。
+        let merged = Config::from_json(r#"{"chapterConcurrency": 3}"#, &app.paths);
+        assert_eq!(merged.chapter_concurrency, 3);
+        assert_eq!(merged.img_concurrency, default_config.img_concurrency);
+    }
+
+    /// 转码格式的缓存标识与 MIME 一一对应。
+    #[test]
+    fn 转码格式缓存标识覆盖全部分支() {
+        assert_eq!(ReaderImageTranscodeFormat::Auto.cache_key(), "auto");
+        assert_eq!(ReaderImageTranscodeFormat::Jpeg.cache_key(), "jpeg");
+        assert_eq!(ReaderImageTranscodeFormat::Webp.cache_key(), "webp");
+        assert_eq!(ReaderImageTranscodeFormat::Png.cache_key(), "png");
+    }
+}

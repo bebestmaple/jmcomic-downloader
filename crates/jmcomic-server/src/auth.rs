@@ -903,3 +903,61 @@ mod coverage_tests {
     }
 
 }
+
+/// 深度覆盖：环境变量引导与超长输入。
+#[cfg(test)]
+mod deep_coverage_tests {
+    use std::sync::Mutex;
+
+    use super::*;
+
+    /// 环境变量串行锁，避免并行用例互相覆盖。
+    static ENV_LOCK: Mutex<()> = Mutex::new(());
+
+    /// 构造独立的认证服务。
+    fn service() -> (tempfile::TempDir, AuthService) {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = crate::test_support::test_paths(dir.path());
+        paths.create_dirs().unwrap();
+        let db = Database::open(&paths.db_path, &paths).unwrap();
+        (dir, AuthService::new(db))
+    }
+
+    /// 已有管理员时环境变量被忽略；首次引导时空账号被拒绝。
+    #[test]
+    fn 管理员引导覆盖忽略与空账号分支() {
+        let _lock = ENV_LOCK.lock().unwrap();
+        let (_dir, auth) = service();
+        auth.create_admin("admin", "password-1").unwrap();
+        std::env::set_var("ADMIN_USERNAME", "另一个管理员");
+        std::env::set_var("ADMIN_PASSWORD", "another-password");
+        assert!(auth.bootstrap_admin().is_ok(), "已有管理员时直接返回成功");
+        std::env::remove_var("ADMIN_USERNAME");
+        std::env::remove_var("ADMIN_PASSWORD");
+
+        let (_dir2, empty) = service();
+        std::env::set_var("ADMIN_USERNAME", "   ");
+        std::env::set_var("ADMIN_PASSWORD", "   ");
+        assert!(empty.bootstrap_admin().is_err(), "空用户名应被拒绝");
+        std::env::remove_var("ADMIN_USERNAME");
+        std::env::remove_var("ADMIN_PASSWORD");
+    }
+
+    /// 登录接口拒绝超长用户名，避免占用 Argon2 时间。
+    #[tokio::test]
+    async fn 登录接口拒绝超长输入() {
+        let server = crate::test_support::TestServer::new();
+        let response = server
+            .json(
+                "POST",
+                "/api/v1/auth/login",
+                "",
+                serde_json::json!({
+                    "username": "长".repeat(200),
+                    "password": "password-123",
+                }),
+            )
+            .await;
+        assert_eq!(response.status, StatusCode::BAD_REQUEST);
+    }
+}

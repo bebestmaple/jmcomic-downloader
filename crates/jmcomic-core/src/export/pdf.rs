@@ -560,3 +560,69 @@ mod coverage_tests {
     }
 }
 
+
+/// 深度覆盖：跳过已导出章节与合并已有 PDF。
+#[cfg(test)]
+mod deep_coverage_tests {
+    use super::*;
+    use crate::{
+        config::ExportSkipMode,
+        test_support::TestApp,
+        types::{ChapterInfo, Comic},
+    };
+
+    /// 构造带真实图片的漫画。
+    fn prepare(app: &TestApp, id: i64, chapter_id: i64) -> Comic {
+        let comic_dir = app.download_dir().join(format!("PDF漫画{id}"));
+        let chapter_dir = comic_dir.join(format!("第{chapter_id}话"));
+        std::fs::create_dir_all(&chapter_dir).unwrap();
+        let image = image::RgbImage::from_pixel(2, 2, image::Rgb([4, 5, 6]));
+        let mut bytes = Vec::new();
+        image::DynamicImage::ImageRgb8(image)
+            .write_to(
+                &mut std::io::Cursor::new(&mut bytes),
+                image::ImageFormat::Jpeg,
+            )
+            .unwrap();
+        std::fs::write(chapter_dir.join("1.jpg"), &bytes).unwrap();
+
+        let mut comic = Comic {
+            id,
+            name: format!("PDF漫画{id}"),
+            comic_download_dir: Some(comic_dir),
+            ..Default::default()
+        };
+        comic.chapter_infos.push(ChapterInfo {
+            chapter_id,
+            chapter_title: format!("第{chapter_id}话"),
+            order: 1,
+            is_downloaded: Some(true),
+            chapter_download_dir: Some(chapter_dir),
+            ..Default::default()
+        });
+        comic
+    }
+
+    /// 跳过已导出章节：SkipExisting 且 PDF 已存在，合并开关打开时仍记录路径。
+    #[test]
+    fn pdf导出覆盖跳过与合并分支() {
+        let app = TestApp::new();
+        let comic = prepare(&app, 920, 1);
+        let mut config = app.app.config_ref().read().clone();
+        config.export_skip_mode = ExportSkipMode::SkipExisting;
+        config.enable_merge_pdf = true;
+        app.app.replace_config(config);
+
+        // 预先放一个同名 PDF，命中 SkipExisting。
+        let chapter_dir = comic.chapter_infos[0].chapter_download_dir.clone().unwrap();
+        let existing = app
+            .export_dir()
+            .join("PDF漫画920/pdf/第1话.pdf");
+        std::fs::create_dir_all(existing.parent().unwrap()).unwrap();
+        create_pdf(vec![chapter_dir.join("1.jpg")], &existing).unwrap();
+
+        let result = pdf(&app.app, &comic);
+        assert!(result.is_ok(), "跳过分支不应失败: {result:?}");
+        assert!(existing.exists());
+    }
+}

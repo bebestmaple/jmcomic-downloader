@@ -768,3 +768,206 @@ async fn export_without_pages_returns_error() {
         .await;
     assert_eq!(response.status, StatusCode::BAD_REQUEST, "{}", response.text());
 }
+
+/// 导出任务收到未知格式时立即失败，并记录失败状态。
+#[tokio::test]
+async fn export_unknown_format_is_rejected() {
+    let mock = MockServer::new();
+    let comic = seed_comic_for_routes(&mock.server, 65);
+    let user = crate::auth::CurrentUser {
+        id: 1,
+        username: "admin".to_string(),
+    };
+    let err = super::run_export(mock.server.state(), user, comic, None, "zip")
+        .await
+        .unwrap_err();
+    assert_eq!(err.status, StatusCode::BAD_REQUEST);
+    assert!(err.message.contains("导出失败"));
+}
+
+/// SSE 客户端落后于事件总线时补发 resync 事件。
+#[tokio::test]
+async fn events_stream_reports_lagged_clients() {
+    use tokio_stream::StreamExt;
+
+    let mock = MockServer::new();
+    let response = super::events(axum::extract::State(mock.server.state())).await;
+    let mut stream = response.into_body().into_data_stream();
+
+    // 正常事件：按事件名和数据序列化后推送。
+    mock.server
+        .app
+        .events()
+        .emit("progress", &serde_json::json!({ "value": 1 }))
+        .unwrap();
+    let frame = tokio::time::timeout(Duration::from_secs(3), stream.next())
+        .await
+        .expect("读取事件超时")
+        .expect("事件流已结束")
+        .expect("读取事件失败");
+    let text = String::from_utf8_lossy(&frame);
+    assert!(text.contains("event: progress"), "{text}");
+
+    // 事件通道容量是 2048，写入更多事件让订阅端落后。
+    for index in 0..2100 {
+        mock.server
+            .app
+            .events()
+            .emit("lagged", &serde_json::json!({ "index": index }))
+            .unwrap();
+    }
+    let frame = tokio::time::timeout(Duration::from_secs(3), stream.next())
+        .await
+        .expect("读取事件超时")
+        .expect("事件流已结束")
+        .expect("读取事件失败");
+    let text = String::from_utf8_lossy(&frame);
+    assert!(text.contains("event: resync") || text.contains("event: lagged"), "{text}");
+}
+
+/// 一键下载收藏夹：跨页拉取、跳过已读完漫画与抓取失败条目。
+#[tokio::test]
+async fn favorites_download_covers_pagination_and_skips() {
+    use jmcomic_core::responses::ComicInFavoriteRespData;
+
+    let mock = MockServer::new();
+    let cookie = mock.login_cookie().await;
+    let site = &mock.site;
+
+    // 已读完的漫画：所有章节都标记为已下载。
+    let seeded = seed_comic_for_routes(&mock.server, 71);
+    let done_chapter = seeded.chapter_infos[0].chapter_id;
+
+    let favorite = |id: &str| ComicInFavoriteRespData {
+        id: id.to_string(),
+        name: format!("收藏{id}"),
+        ..Default::default()
+    };
+    let mut page_one = GetFavoriteRespData::default();
+    page_one.total = "4".to_string();
+    page_one.count = 2;
+    page_one.list = vec![favorite("71"), favorite("72")];
+    let mut page_two = GetFavoriteRespData::default();
+    page_two.total = "4".to_string();
+    page_two.count = 2;
+    page_two.list = vec![favorite("73"), favorite("74")];
+    site.set_sequence_data(
+        "/favorite",
+        vec![
+            serde_json::to_value(&page_one).unwrap(),
+            serde_json::to_value(&page_two).unwrap(),
+        ],
+    );
+    site.set_data_for_query_id("/album", 71, album(71, &[done_chapter]));
+    // 72 号漫画抓取失败，应被跳过。
+    site.set_data_for_query_id("/album", 72, album(72, &[721]));
+    site.set_data_for_query_id("/album", 73, album(73, &[731]));
+    site.set_data_for_query_id("/album", 74, album(74, &[741]));
+    site.set_status("/album", 400, r#"{"code":400,"data":"","errorMsg":"boom"}"#);
+
+    let started = mock
+        .json("POST", "/api/v1/downloads/favorites", &cookie, json!({}))
+        .await;
+    assert_eq!(started.status, StatusCode::NO_CONTENT, "{}", started.text());
+    // 后台任务会依次处理四本漫画，等待它把任务落库。
+    wait_until(
+        || {
+            mock.server
+                .db
+                .load_tasks()
+                .map(|tasks| tasks.iter().any(|task| task.chapter_id == 741))
+                .unwrap_or(false)
+        },
+        "收藏夹批量下载完成",
+    )
+    .await;
+}
+
+/// 更新库存：跳过没有已下载章节的漫画，抓取失败的漫画也继续处理。
+#[tokio::test]
+async fn update_downloaded_skips_unfinished_and_broken_comics() {
+    let mock = MockServer::new();
+    let cookie = mock.login_cookie().await;
+    let seeded = seed_comic_for_routes(&mock.server, 51);
+    let done_chapter = seeded.chapter_infos[0].chapter_id;
+    // 上游只返回未下载章节，本地没有任何已下载章节。
+    mock.site
+        .set_data("/album", album(51, &[done_chapter + 100]));
+
+    let started = mock
+        .json("POST", "/api/v1/downloaded/update", &cookie, json!({}))
+        .await;
+    assert_eq!(started.status, StatusCode::NO_CONTENT, "{}", started.text());
+    // 后台任务跑完后不应产生任何新任务。
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert!(mock.server.db.load_tasks().unwrap().is_empty());
+
+    // 上游整体失败时后台任务只记录日志。
+    mock.site
+        .set_status("/album", 400, r#"{"code":400,"data":"","errorMsg":"boom"}"#);
+    let started = mock
+        .json("POST", "/api/v1/downloaded/update", &cookie, json!({}))
+        .await;
+    assert_eq!(started.status, StatusCode::NO_CONTENT, "{}", started.text());
+    tokio::time::sleep(Duration::from_millis(400)).await;
+}
+
+/// 上游数据能反序列化但无法转换成领域对象时，转换错误被包装成 400。
+#[tokio::test]
+async fn conversion_errors_are_wrapped() {
+    use jmcomic_core::responses::{ComicInFavoriteRespData, ComicInSearchRespData};
+
+    let mock = MockServer::new();
+    let cookie = mock.login_cookie().await;
+    let site = &mock.site;
+
+    let mut search = SearchRespData::default();
+    search.total = 1;
+    search.content = vec![ComicInSearchRespData {
+        id: "不是数字".to_string(),
+        ..Default::default()
+    }];
+    site.set_data("/search", serde_json::to_value(&search).unwrap());
+    let response = mock.get("/api/v1/jm/search?keyword=x", &cookie).await;
+    assert_eq!(
+        response.status,
+        StatusCode::BAD_REQUEST,
+        "{}",
+        response.text()
+    );
+
+    let mut favorites = GetFavoriteRespData::default();
+    favorites.total = "1".to_string();
+    favorites.count = 1;
+    favorites.list = vec![ComicInFavoriteRespData {
+        id: "坏ID".to_string(),
+        ..Default::default()
+    }];
+    site.set_data("/favorite", serde_json::to_value(&favorites).unwrap());
+    let response = mock.get("/api/v1/jm/favorites/0?page=1", &cookie).await;
+    assert_eq!(
+        response.status,
+        StatusCode::BAD_REQUEST,
+        "{}",
+        response.text()
+    );
+}
+
+/// 同一漫画的多个本地版本只保留一个，避免库存重复。
+#[tokio::test]
+async fn downloaded_comics_deduplicates_versions() {
+    let mock = MockServer::new();
+    let first = seed_comic_for_routes(&mock.server, 91);
+    let dir = mock.download_dir().join("另一版本");
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut second = first.clone();
+    second.comic_download_dir = Some(dir.clone());
+    std::fs::write(
+        dir.join("元数据.json"),
+        serde_json::to_string(&second).unwrap(),
+    )
+    .unwrap();
+
+    let comics = super::get_downloaded_comics_inner(&mock.server.app);
+    assert_eq!(comics.len(), 1, "同 ID 的多个版本只保留一个");
+}

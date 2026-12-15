@@ -871,3 +871,19 @@ mod tests {
         );
     }
 }
+
+/// 深度覆盖：章节字段刷新的缺失分支。
+#[cfg(test)]
+mod deep_coverage_tests {
+    use super::*;
+
+    /// 缺少漫画目录字段时报错；目录不存在时直接返回成功。
+    #[test]
+    fn 章节字段刷新覆盖缺失目录() {
+        let mut comic = Comic::default();
+        assert!(comic.update_chapter_infos_fields(0).is_err());
+
+        comic.comic_download_dir = Some(PathBuf::from("/jmcomic-不存在的漫画目录"));
+        assert!(comic.update_chapter_infos_fields(0).is_ok());
+    }
+}

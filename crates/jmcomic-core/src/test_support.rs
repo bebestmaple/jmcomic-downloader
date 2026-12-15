@@ -596,3 +596,48 @@ fn mock_image_bytes(path: &str) -> Vec<u8> {
         .expect("生成桩图片");
     bytes
 }
+
+/// 深度覆盖：夹具辅助方法与图片域名守卫。
+#[cfg(test)]
+mod deep_coverage_tests {
+    use super::*;
+
+    /// 夹具的文件、目录、阻塞执行与路径访问器都可用。
+    #[test]
+    fn 夹具辅助方法可用() {
+        let app = TestApp::new();
+        let file = app.write("子目录/文件.txt", "内容".as_bytes());
+        assert!(file.exists());
+        let dir = app.mkdir("另一个子目录");
+        assert!(dir.is_dir());
+        assert_eq!(app.block_on(async { 1 + 1 }), 2);
+        assert!(app.root().is_dir());
+        assert!(app.download_dir().is_dir());
+        assert!(app.export_dir().is_dir());
+        assert!(TestApp::default().root().is_dir());
+    }
+
+    /// 桩服务辅助方法可用，图片域名守卫能正确还原。
+    #[test]
+    fn 桩服务辅助方法可用() {
+        let site = MockJmSite::start();
+        site.set_data("/数据", serde_json::json!({"值": 1}));
+        site.set_status("/错误", 500, "boom");
+        site.set_sequence_data(
+            "/序列",
+            vec![serde_json::json!({"n": 1}), serde_json::json!({"n": 2})],
+        );
+        site.set_images(&["1.jpg", "2.jpg"]);
+        site.set_scramble_id(123);
+        assert!(site.base_url().starts_with("http://"));
+        let _ = site.requests();
+        let _ = site.count("/数据");
+        let _ = MockEnv::default();
+
+        {
+            let _guard = pin_image_base(&site);
+            assert!(crate::jm_client::cover_url(1).starts_with(&site.base_url()));
+        }
+        assert!(crate::jm_client::cover_url(1).starts_with("https://"));
+    }
+}
