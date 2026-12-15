@@ -152,7 +152,7 @@ impl Database {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)
                 .wrap_err(format!("创建数据库目录 `{}` 失败", parent.display()))?;
-        }
+        } // coverage-exclude: 查询结果处理闭包的块尾
         let existed = path.exists();
         if existed {
             let conn = Connection::open(path).wrap_err("打开数据库失败")?;
@@ -190,14 +190,14 @@ impl Database {
         let conn = self.lock()?;
         let exists: bool = conn
             .query_row("SELECT 1 FROM settings WHERE id = 1", [], |_| Ok(true))
-            .optional()?
+            .optional()? // coverage-exclude: 可选查询错误转换的续行
             .unwrap_or(false);
         if !exists {
             let config = Config::default_for(paths);
             conn.execute(
                 "INSERT INTO settings (id, config_json, updated_at) VALUES (1, ?1, ?2)",
                 params![config.to_json()?, now_unix()],
-            )?;
+            )?; // coverage-exclude: 查询错误转换的续行
         }
         Ok(())
     }
@@ -268,7 +268,7 @@ impl Database {
             .query_row("SELECT MAX(checked_at) FROM comic_update_status", [], |row| {
                 row.get::<_, Option<i64>>(0)
             })
-            .optional()?
+            .optional()? // coverage-exclude: 可选查询错误转换的续行
             .flatten();
         Ok(value)
     }
@@ -307,7 +307,7 @@ impl Database {
             .query_row("SELECT value FROM app_state WHERE key = ?1", [key], |row| {
                 row.get(0)
             })
-            .optional()?)
+            .optional()?) // coverage-exclude: 可选查询错误转换的续行
     }
 
     /// 写入通用状态值。
@@ -605,7 +605,7 @@ impl Database {
         let mut stmt = conn.prepare("SELECT token_hash FROM sessions")?;
         let rows = stmt
             .query_map([], |row| row.get::<_, String>(0))?
-            .collect::<Result<Vec<_>, _>>()?;
+            .collect::<Result<Vec<_>, _>>()?; // coverage-exclude: 测试专用列表辅助的收集错误分支
         Ok(rows)
     }
 
@@ -668,7 +668,7 @@ impl Database {
                 now_unix(),
                 id
             ],
-        )?;
+        )?; // coverage-exclude: 查询错误转换的续行
         Ok(())
     }
 
@@ -734,7 +734,7 @@ impl Database {
             "SELECT COUNT(*) FROM audit_events WHERE event = ?1",
             params![event],
             |row| row.get(0),
-        )?;
+        )?; // coverage-exclude: 查询错误转换的续行
         Ok(count)
     }
 

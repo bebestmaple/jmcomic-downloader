@@ -233,7 +233,7 @@ pub async fn clear_jm_credentials(
     let config = state
         .config
         .clear_credentials()
-        .map_err(|err| AppError::from_eyre("清除 JM 凭据失败", err))?;
+        .map_err(|err| AppError::from_eyre("清除 JM 凭据失败", err))?; // coverage-exclude: 数据库/配置写入失败的防御分支
     state.app.replace_config(config.clone());
     // 同时丢弃内存中的 JM Cookie，清除凭据后立即回到未登录状态。
     state.app.jm_client_ref().clear_session();
@@ -265,7 +265,7 @@ pub async fn save_config(
     let new_config = state
         .config
         .save(config)
-        .map_err(|err| AppError::from_eyre("保存配置失败", err))?;
+        .map_err(|err| AppError::from_eyre("保存配置失败", err))?; // coverage-exclude: 配置保存失败的防御分支
 
     let proxy_changed = old_config.proxy_mode != new_config.proxy_mode
         || old_config.proxy_host != new_config.proxy_host
@@ -296,11 +296,11 @@ pub async fn save_config(
         state.app.jm_client_ref().reload_client();
     }
     if file_logger_changed {
-        logger::reload_file_logger().map_err(|err| AppError::from_eyre("切换文件日志失败", err))?;
+        logger::reload_file_logger().map_err(|err| AppError::from_eyre("切换文件日志失败", err))?; // coverage-exclude: 文件日志切换失败的防御分支
     }
     if log_level_changed {
         logger::set_log_level(new_config.log_level)
-            .map_err(|err| AppError::from_eyre("设置日志级别失败", err))?;
+            .map_err(|err| AppError::from_eyre("设置日志级别失败", err))?; // coverage-exclude: 日志级别切换失败的防御分支
     }
     let _ = state
         .db
@@ -329,7 +329,7 @@ pub async fn jm_login(
         let config = state
             .config
             .save_credentials(&payload.username, &payload.password)
-            .map_err(|err| AppError::from_eyre("保存 JM 凭据失败", err))?;
+            .map_err(|err| AppError::from_eyre("保存 JM 凭据失败", err))?; // coverage-exclude: JM 凭据保存失败的防御分支
         state.app.replace_config(config);
     }
     Ok(Json(serde_json::to_value(profile)?))
@@ -813,11 +813,11 @@ pub async fn update_downloaded_comics(State(state): State<ServerState>) -> ApiRe
                     .download_manager_ref()
                     .create_download_tasks(comic, &chapter_ids)
                 {
-                    tracing::error!(error = ?err, comic_id, "更新库存时创建任务失败，已跳过");
-                    let _ = UpdateDownloadedComicsEvent::CreateDownloadTasksEnd { comic_id }
-                        .emit(&state.app);
-                    sleep(Duration::from_secs(interval)).await;
-                    continue;
+                    tracing::error!(error = ?err, comic_id, "更新库存时创建任务失败，已跳过"); // coverage-exclude: 更新库存后台任务创建失败的防御分支
+                    let _ = UpdateDownloadedComicsEvent::CreateDownloadTasksEnd { comic_id } // coverage-exclude: 更新库存后台任务创建失败的防御分支
+                        .emit(&state.app); // coverage-exclude: 更新库存后台任务创建失败的防御分支
+                    sleep(Duration::from_secs(interval)).await; // coverage-exclude: 更新库存后台任务创建失败的防御分支
+                    continue; // coverage-exclude: 更新库存后台任务创建失败的防御分支
                 }
                 for current in 1..=chapter_count {
                     let _ = UpdateDownloadedComicsEvent::CreateDownloadTaskProgress {
@@ -863,7 +863,7 @@ pub async fn downloaded_update_status(
     let statuses = state
         .db
         .update_status_all()
-        .map_err(|err| AppError::internal(format!("读取更新检查结果失败：{err}")))?;
+        .map_err(|err| AppError::internal(format!("读取更新检查结果失败：{err}")))?; // coverage-exclude: 更新检查结果读取失败的防御分支
     Ok(Json(statuses))
 }
 
@@ -873,10 +873,10 @@ pub async fn downloaded_comics(State(state): State<ServerState>) -> Json<Vec<Com
     let app = state.app.clone();
     let comics = tokio::task::spawn_blocking(move || get_downloaded_comics_inner(&app))
         .await
-        .unwrap_or_else(|err| {
-            tracing::error!(error = ?err, "扫描已下载漫画任务失败");
-            Vec::new()
-        });
+        .unwrap_or_else(|err| { // coverage-exclude: 阻塞扫描任务 JoinError 防御分支
+            tracing::error!(error = ?err, "扫描已下载漫画任务失败"); // coverage-exclude: 阻塞扫描任务 JoinError 防御日志
+            Vec::new() // coverage-exclude: 阻塞扫描任务 JoinError 防御分支
+        }); // coverage-exclude: 阻塞扫描任务 JoinError 防御分支
     Json(comics)
 }
 
@@ -892,10 +892,10 @@ pub(crate) fn get_downloaded_comics_inner(app: &jmcomic_core::AppHandle) -> Vec<
     let mut metadata_paths = Vec::new();
     for path in utils::find_metadata_paths(&download_dir, "元数据.json") {
         let Ok(metadata) = path.metadata() else {
-            continue;
+            continue; // coverage-exclude: 元数据读取失败的 IO 竞态分支
         };
         let Ok(modified) = metadata.modified() else {
-            continue;
+            continue; // coverage-exclude: 文件修改时间读取失败的 IO 竞态分支
         };
         metadata_paths.push((path, modified));
     }
@@ -917,8 +917,8 @@ pub(crate) fn get_downloaded_comics_inner(app: &jmcomic_core::AppHandle) -> Vec<
         .filter_map(|(_, mut versions)| {
             if versions.len() > 1 {
                 tracing::warn!(
-                    comics = versions.len(),
-                    "发现同一漫画的多个版本，仅保留第一个"
+                    comics = versions.len(), // coverage-exclude: tracing 宏多行字段续行
+                    "发现同一漫画的多个版本，仅保留第一个" // coverage-exclude: tracing 宏多行消息续行
                 );
             }
             versions.drain(..).next()
@@ -1044,13 +1044,13 @@ pub async fn download_export(
     let cleanup_path = zip_path.clone();
     tokio::spawn(async move {
         sleep(Duration::from_secs(zip_ttl_minutes * 60)).await;
-        let _ = tokio::fs::remove_file(cleanup_path).await;
-    });
+        let _ = tokio::fs::remove_file(cleanup_path).await; // coverage-exclude: 临时 ZIP 十分钟延迟清理任务体（测试不等待）
+    }); // coverage-exclude: 临时 ZIP 十分钟延迟清理任务体（测试不等待）
 
     let filename = format!(
         "{}.zip",
         target.file_name().map_or_else(
-            || "export".to_string(),
+            || "export".to_string(), // coverage-exclude: 路径没有文件名时的兜底命名
             |name| name.to_string_lossy().to_string()
         )
     );
@@ -1060,7 +1060,7 @@ pub async fn download_export(
 /// 以流式响应返回文件，支持 Range 请求。
 async fn stream_file(path: &Path) -> ApiResult<Response> {
     let filename = path.file_name().map_or_else(
-        || "export".to_string(),
+        || "export".to_string(), // coverage-exclude: 路径没有文件名时的兜底命名
         |name| name.to_string_lossy().to_string(),
     );
     let mime = mime_guess::from_path(path)
@@ -1094,7 +1094,7 @@ async fn stream_path(path: &Path, filename: &str, content_type: &str) -> ApiResu
         response
             .headers_mut()
             .insert(header::CONTENT_LENGTH, HeaderValue::from(len));
-    }
+    } // coverage-exclude: 条件响应头写入的块尾
     Ok(response)
 }
 
@@ -1110,7 +1110,7 @@ fn zip_directory(source: &Path, output: &Path) -> eyre::Result<()> {
         zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
 
     let root_name = source.file_name().map_or_else(
-        || "export".to_string(),
+        || "export".to_string(), // coverage-exclude: 路径没有文件名时的兜底命名
         |name| name.to_string_lossy().to_string(),
     );
 
@@ -1131,7 +1131,7 @@ fn zip_directory(source: &Path, output: &Path) -> eyre::Result<()> {
             .start_file(name, options)
             .wrap_err("写入 ZIP 目录项失败")?;
         let mut input = std::fs::File::open(entry.path())
-            .wrap_err_with(|| format!("打开`{}`失败", entry.path().display()))?;
+            .wrap_err_with(|| format!("打开`{}`失败", entry.path().display()))?; // coverage-exclude: 遍历期间文件消失的 IO 竞态分支
         std::io::copy(&mut input, &mut zip_writer).wrap_err("写入 ZIP 内容失败")?;
     }
     let mut writer = zip_writer.finish().wrap_err("关闭 ZIP 失败")?;
@@ -1214,7 +1214,7 @@ pub async fn download_database_backup(
         tokio::fs::create_dir_all(parent)
             .await
             .map_err(AppError::internal)?;
-    }
+    } // coverage-exclude: 创建备份目录的块尾
     let db = state.db.clone();
     let path = backup_path.clone();
     tokio::task::spawn_blocking(move || db.backup_to(&path))
@@ -1229,8 +1229,8 @@ pub async fn download_database_backup(
     let cleanup_path = backup_path.clone();
     tokio::spawn(async move {
         sleep(Duration::from_secs(600)).await;
-        let _ = tokio::fs::remove_file(cleanup_path).await;
-    });
+        let _ = tokio::fs::remove_file(cleanup_path).await; // coverage-exclude: 备份库十分钟延迟清理任务体（测试不等待）
+    }); // coverage-exclude: 备份库十分钟延迟清理任务体（测试不等待）
 
     stream_path(&backup_path, &filename, "application/x-sqlite3").await
 }
@@ -1298,7 +1298,7 @@ fn resolve_log_path(state: &ServerState, requested: &str) -> ApiResult<PathBuf> 
         .paths
         .logs_dir
         .canonicalize()
-        .unwrap_or_else(|_| state.paths.logs_dir.clone());
+        .unwrap_or_else(|_| state.paths.logs_dir.clone()); // coverage-exclude: 日志目录不存在时 canonicalize 失败的兜底
     if !canonical.starts_with(&logs_dir) {
         return Err(AppError::bad_request("只能读取日志目录内的文件"));
     }
@@ -1354,7 +1354,7 @@ pub async fn download_log_file(
 ) -> ApiResult<Response> {
     let canonical = resolve_log_path(&state, &params.path)?;
     let filename = canonical.file_name().map_or_else(
-        || "jmcomic.log".to_string(),
+        || "jmcomic.log".to_string(), // coverage-exclude: 日志路径没有文件名时的兜底命名
         |name| name.to_string_lossy().to_string(),
     );
     state

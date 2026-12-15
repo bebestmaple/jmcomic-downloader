@@ -971,3 +971,306 @@ async fn downloaded_comics_deduplicates_versions() {
     let comics = super::get_downloaded_comics_inner(&mock.server.app);
     assert_eq!(comics.len(), 1, "同 ID 的多个版本只保留一个");
 }
+
+/// 补充覆盖：收藏夹异常响应、元数据损坏与存储故障等防御路径。
+#[tokio::test]
+async fn favorite_download_rejects_invalid_total_and_zero_count_with_complete_payload() {
+    let mock = MockServer::new();
+    let cookie = mock.login_cookie().await;
+    // 携带完整的 folder_list 字段，确保能通过反序列化直达 total 解析逻辑。
+    mock.site.set_data(
+        "/favorite",
+        json!({"total": "abc", "count": 1, "list": [], "folder_list": []}),
+    );
+    let response = mock
+        .json("POST", "/api/v1/downloads/favorites", &cookie, json!({}))
+        .await;
+    assert_eq!(response.status, StatusCode::BAD_REQUEST, "{}", response.text());
+
+    mock.site.set_data(
+        "/favorite",
+        json!({"total": "1", "count": 0, "list": [], "folder_list": []}),
+    );
+    let response = mock
+        .json("POST", "/api/v1/downloads/favorites", &cookie, json!({}))
+        .await;
+    assert_eq!(response.status, StatusCode::BAD_REQUEST, "{}", response.text());
+}
+
+/// 收藏夹第二页抓取失败时返回 400 并带上失败原因。
+#[tokio::test]
+async fn favorite_download_second_page_failure_is_wrapped() {
+    let mock = MockServer::new();
+    let cookie = mock.login_cookie().await;
+    let page_one = GetFavoriteRespData {
+        total: "2".to_string(),
+        count: 1,
+        ..Default::default()
+    };
+    mock.site.set_sequence_data(
+        "/favorite",
+        vec![
+            serde_json::to_value(&page_one).unwrap(),
+            json!({"unexpected": true}),
+        ],
+    );
+    let response = mock
+        .json("POST", "/api/v1/downloads/favorites", &cookie, json!({}))
+        .await;
+    assert_eq!(response.status, StatusCode::BAD_REQUEST, "{}", response.text());
+}
+
+/// 收藏夹同步时上游报错会被包装返回。
+#[tokio::test]
+async fn favorite_sync_wraps_upstream_error() {
+    let mock = MockServer::new();
+    let cookie = mock.login_cookie().await;
+    mock.site
+        .set_status("/favorite", 400, r#"{"code":400,"data":"","errorMsg":"boom"}"#);
+    let response = mock
+        .json("POST", "/api/v1/jm/favorites/sync", &cookie, json!({}))
+        .await;
+    assert_eq!(response.status, StatusCode::BAD_REQUEST, "{}", response.text());
+}
+
+/// 本地元数据损坏时，推荐、排行、每周必看与同步接口都要返回 400。
+#[tokio::test]
+async fn cached_metadata_failure_is_wrapped_by_recommendations_and_sync() {
+    let mock = MockServer::new();
+    let cookie = mock.login_cookie().await;
+    let broken_dir = mock.download_dir().join("损坏元数据");
+    std::fs::create_dir_all(&broken_dir).unwrap();
+    std::fs::write(broken_dir.join("元数据.json"), b"{not-json").unwrap();
+
+    let site = &mock.site;
+    site.set_data("/promote", json!([]));
+    site.set_data(
+        "/categories/filter",
+        serde_json::to_value(SearchRespData::default()).unwrap(),
+    );
+    site.set_data(
+        "/week/filter",
+        serde_json::to_value(GetWeeklyRespData::default()).unwrap(),
+    );
+
+    for path in [
+        "/api/v1/jm/recommend",
+        "/api/v1/jm/rankings?period=Week&page=1",
+        "/api/v1/jm/weekly?categoryId=1&typeId=0",
+    ] {
+        let response = mock.get(path, &cookie).await;
+        assert_eq!(response.status, StatusCode::BAD_REQUEST, "{path} => {}", response.text());
+    }
+
+    for path in [
+        "/api/v1/sync/favorite",
+        "/api/v1/sync/search",
+        "/api/v1/sync/weekly",
+    ] {
+        let body = match path {
+            "/api/v1/sync/favorite" => {
+                serde_json::to_value(jmcomic_core::types::ComicInFavorite::default()).unwrap()
+            }
+            "/api/v1/sync/search" => {
+                serde_json::to_value(jmcomic_core::types::ComicInSearch::default()).unwrap()
+            }
+            _ => serde_json::to_value(jmcomic_core::types::ComicInWeekly::default()).unwrap(),
+        };
+        let response = mock
+            .json("POST", path, &cookie, json!({"comic": body}))
+            .await;
+        assert_eq!(response.status, StatusCode::BAD_REQUEST, "{path} => {}", response.text());
+    }
+}
+
+/// 同步漫画时章节元数据损坏，错误被包装返回 400。
+#[tokio::test]
+async fn sync_comic_wraps_chapter_metadata_scan_failure() {
+    let mock = MockServer::new();
+    let cookie = mock.login_cookie().await;
+    let seeded = seed_comic_for_routes(&mock.server, 77);
+    let chapter_dir = seeded.chapter_infos[0].chapter_download_dir.clone().unwrap();
+    std::fs::write(chapter_dir.join("章节元数据.json"), b"{bad").unwrap();
+    let body = serde_json::to_value(&seeded).unwrap();
+    let response = mock
+        .json("POST", "/api/v1/sync/comic", &cookie, json!({"comic": body}))
+        .await;
+    assert_eq!(response.status, StatusCode::BAD_REQUEST, "{}", response.text());
+}
+
+/// 后台任务创建失败与任务存储缺失/失败的错误分支。
+#[tokio::test]
+async fn task_handlers_cover_store_and_creation_failures() {
+    use std::sync::Arc;
+
+    use axum::extract::{Path as AxumPath, State};
+    use axum::Json;
+    use jmcomic_core::{app::AppHandle, downloader::download_task_state::DownloadTaskState};
+
+    struct FailingStore;
+
+    impl TaskStore for FailingStore {
+        fn upsert_task(&self, _record: &jmcomic_core::task::TaskRecord) -> eyre::Result<()> {
+            Ok(())
+        }
+        fn update_task_progress(
+            &self,
+            _chapter_id: i64,
+            _state: DownloadTaskState,
+            _downloaded_img_count: u32,
+            _total_img_count: u32,
+        ) -> eyre::Result<()> {
+            Ok(())
+        }
+        fn delete_task(&self, _chapter_id: i64) -> eyre::Result<()> {
+            Err(eyre::eyre!("存储不可用"))
+        }
+        fn load_tasks(&self) -> eyre::Result<Vec<jmcomic_core::task::TaskRecord>> {
+            Err(eyre::eyre!("存储不可用"))
+        }
+    }
+
+    let mock = MockServer::new();
+    let cookie = mock.login_cookie().await;
+
+    // 批量创建下载任务：空章节漫画无法计算目录，返回 400。
+    let err = super::create_download_tasks(
+        State(mock.server.state.clone()),
+        Json(super::CreateDownloadTasksRequest {
+            comic: Comic::default(),
+            chapter_ids: vec![1],
+        }),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(err.status, StatusCode::BAD_REQUEST);
+
+    // 任务存储未初始化时列出任务返回 500。
+    let mut no_store_state = mock.server.state.clone();
+    let config = mock.server.app.config_ref().read().clone();
+    no_store_state.app = AppHandle::new(mock.server.paths.clone(), config.clone());
+    let err = super::list_download_tasks(State(no_store_state))
+        .await
+        .unwrap_err();
+    assert_eq!(err.status, StatusCode::INTERNAL_SERVER_ERROR);
+
+    // 任务存储删除失败时删除接口返回 500。
+    let mut failing_state = mock.server.state.clone();
+    let failing_app = AppHandle::new(mock.server.paths.clone(), config);
+    failing_app.set_task_store(Arc::new(FailingStore));
+    // 先登记一个任务，让删除流程真正走到持久化存储的删除操作。
+    failing_app
+        .download_manager_ref()
+        .create_download_task(comic(5, "失败存储", &[51]), 51)
+        .expect("创建内存任务");
+    failing_state.app = failing_app;
+    let err = super::delete_download_task(State(failing_state), AxumPath(1))
+        .await
+        .unwrap_err();
+    assert_eq!(err.status, StatusCode::BAD_REQUEST);
+    assert!(err.message.contains("删除下载任务失败"), "{}", err.message);
+
+    // 一键下载漫画：新章节元数据无法写入时返回 400。
+    let mock2 = MockServer::new();
+    let cookie2 = mock2.login_cookie().await;
+    mock2.site.set_data("/album", album(88, &[881]));
+    let download_dir = mock2.download_dir();
+    std::fs::remove_dir_all(&download_dir).unwrap();
+    std::fs::write(&download_dir, "占位文件".as_bytes()).unwrap();
+    let response = mock2
+        .json("POST", "/api/v1/jm/comics/88/download", &cookie2, json!({}))
+        .await;
+    assert_eq!(response.status, StatusCode::BAD_REQUEST, "{}", response.text());
+    assert!(!cookie.is_empty());
+}
+
+/// 日志列表跳过子目录，流式响应覆盖缺失文件与 ZIP 打包失败分支。
+#[tokio::test]
+async fn log_listing_and_stream_helpers_cover_edge_cases() {
+    use axum::extract::State;
+    use std::path::Path;
+
+    let mock = MockServer::new();
+    let cookie = mock.login_cookie().await;
+    let logs_dir = mock.paths.logs_dir.clone();
+    std::fs::create_dir_all(logs_dir.join("子目录")).unwrap();
+    std::fs::write(logs_dir.join("app.log"), b"hello").unwrap();
+    let files = mock.get("/api/v1/logs/files", &cookie).await;
+    assert_eq!(files.status, StatusCode::OK);
+    let items = files.json();
+    assert_eq!(items.as_array().map(Vec::len), Some(1));
+    assert_eq!(items[0]["name"], "app.log");
+
+    let missing = super::stream_path(Path::new("/tmp/no-such-export.zip"), "x.zip", "application/zip")
+        .await
+        .unwrap_err();
+    assert_eq!(missing.status, StatusCode::NOT_FOUND);
+
+    let dir = mock.paths.temp_dir.join("zip-source");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("a.txt"), b"data").unwrap();
+    let bad_output = dir.join("不存在目录/output.zip");
+    assert!(super::zip_directory(&dir, &bad_output).is_err());
+
+    // 正常打包一次，验证流式响应可以读到完整内容。
+    let ok_output = mock.paths.temp_dir.join("ok.zip");
+    super::zip_directory(&dir, &ok_output).unwrap();
+    let response = super::stream_path(&ok_output, "ok.zip", "application/zip")
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+
+    // 直接调用处理器签名保证 State 提取类型可用。
+    let _ = State(mock.server.state.clone());
+}
+
+/// 收藏夹后台任务：创建下载任务失败后继续处理后续漫画。
+#[tokio::test]
+async fn favorite_download_continues_when_task_creation_fails() {
+    use jmcomic_core::responses::ComicInFavoriteRespData;
+
+    let mock = MockServer::new();
+    let cookie = mock.login_cookie().await;
+    let favorites = GetFavoriteRespData {
+        total: "1".to_string(),
+        count: 1,
+        list: vec![ComicInFavoriteRespData {
+            id: "66".to_string(),
+            name: "收藏66".to_string(),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    mock.site
+        .set_data("/favorite", serde_json::to_value(&favorites).unwrap());
+    mock.site.set_data("/album", album(66, &[661]));
+    // 把下载目录替换成普通文件，让元数据落盘必然失败。
+    let download_dir = mock.download_dir();
+    std::fs::remove_dir_all(&download_dir).unwrap();
+    std::fs::write(&download_dir, "占位文件".as_bytes()).unwrap();
+
+    let started = mock
+        .json("POST", "/api/v1/downloads/favorites", &cookie, json!({}))
+        .await;
+    assert_eq!(started.status, StatusCode::NO_CONTENT, "{}", started.text());
+    wait_until(|| mock.site.count("/album") >= 1, "收藏夹后台请求漫画").await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(mock.server.db.load_tasks().unwrap().is_empty());
+}
+
+/// 更新库存：本地章节全部已下载时直接跳过，不创建新任务。
+#[tokio::test]
+async fn update_downloaded_skips_fully_downloaded_comic() {
+    let mock = MockServer::new();
+    let cookie = mock.login_cookie().await;
+    let seeded = seed_comic_for_routes(&mock.server, 52);
+    let done_chapter = seeded.chapter_infos[0].chapter_id;
+    mock.site.set_data("/album", album(52, &[done_chapter]));
+    let started = mock
+        .json("POST", "/api/v1/downloaded/update", &cookie, json!({}))
+        .await;
+    assert_eq!(started.status, StatusCode::NO_CONTENT, "{}", started.text());
+    wait_until(|| mock.site.count("/album") >= 1, "更新库存请求漫画").await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(mock.server.db.load_tasks().unwrap().is_empty());
+}

@@ -324,3 +324,33 @@ mod tests {
         assert_eq!(comic.comic_download_dir, PathBuf::from("/downloads/作品"));
     }
 }
+
+/// 深度覆盖：搜索接口返回漫画详情变体时的转换路径。
+#[cfg(test)]
+mod deep_coverage_tests {
+    use super::*;
+    use crate::{responses::GetComicRespData, test_support::TestApp};
+
+    /// 搜索响应为漫画详情时转换为 `Comic` 变体并补齐本地状态。
+    #[test]
+    fn search_resp_comic_variant_converts_to_comic() {
+        let app = TestApp::new();
+        let data = GetComicRespData {
+            id: 77,
+            name: "详情漫画".to_string(),
+            ..Default::default()
+        };
+        let result = SearchResultVariant::from_search_resp(
+            &app.app,
+            SearchResp::ComicRespData(Box::new(data)),
+        )
+        .unwrap();
+        match result {
+            SearchResultVariant::Comic(comic) => {
+                assert_eq!(comic.id, 77);
+                assert_eq!(comic.name, "详情漫画");
+            }
+            other => panic!("期望漫画详情变体，实际为 {other:?}"), // coverage-exclude: 测试断言分支，合法输入不会进入
+        }
+    }
+}

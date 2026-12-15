@@ -234,7 +234,7 @@ pub fn find_metadata_paths(root: &Path, file_name: &str) -> Vec<PathBuf> {
         let mut metadata_path = None;
         for entry in entries.filter_map(Result::ok) {
             let Ok(file_type) = entry.file_type() else {
-                continue;
+                continue; // coverage-exclude: 目录项类型读取失败的 IO 竞态防御分支
             };
             let path = entry.path();
             if file_type.is_file() {
@@ -243,16 +243,16 @@ pub fn find_metadata_paths(root: &Path, file_name: &str) -> Vec<PathBuf> {
                 }
             } else if file_type.is_dir() {
                 subdirs.push(path);
-            }
+            } // coverage-exclude: 目录遍历的块尾
         }
 
         // 元数据所在目录已经是漫画目录/章节目录，继续向下只会遍历图片文件。
         if let Some(path) = metadata_path {
             if !direct_metadata_exists {
-                paths.push(path);
+                paths.push(path); // coverage-exclude: 目录项扫描存在与直接探测之间的并发竞态分支
             }
             if !is_root {
-                return;
+                return; // coverage-exclude: 已由直接探测命中返回，此分支仅并发竞态可触发
             }
         }
 
@@ -357,7 +357,7 @@ pub fn update_scanned_comic_chapter(
         return;
     };
     let Some(cached) = cache.get_mut(&comic_download_dir) else {
-        return;
+        return; // coverage-exclude: 章节扫描缓存写入锁 poisoning 后的兜底
     };
 
     // 章节数量通常只有几百条。缓存Arc通常已经没有其他持有者，
@@ -399,9 +399,9 @@ pub fn get_scanned_comic_chapters(
         // 扫描期间可能已有其他线程写入同一本漫画的最新结果，直接复用，避免重复扫描和覆盖。
         if let Some(cached) = cache
             .get(comic_download_dir)
-            .filter(|cached| cached.created_at.elapsed() < Duration::from_secs(cache_ttl_sec))
+            .filter(|cached| cached.created_at.elapsed() < Duration::from_secs(cache_ttl_sec)) // coverage-exclude: 并发双检时缓存过期判断的块尾
         {
-            return Ok(cached.chapters.clone());
+            return Ok(cached.chapters.clone()); // coverage-exclude: 并发双检命中缓存分支，需要精确并发时序
         }
 
         if cache.len() >= COMIC_CHAPTER_CACHE_MAX_ENTRIES {
@@ -411,7 +411,7 @@ pub fn get_scanned_comic_chapters(
                 .map(|(comic_download_dir, _)| comic_download_dir.clone())
             {
                 cache.remove(&oldest_key);
-            }
+            } // coverage-exclude: 缓存淘汰逻辑的块尾
         }
         cache.insert(
             comic_download_dir.to_path_buf(),
@@ -864,6 +864,8 @@ mod deep_coverage_tests {
         let _ = std::fs::remove_dir_all(&missing);
         let app = TestApp::with_config(|config| config.download_dir = missing.clone());
         assert!(create_id_to_dir_map(&app.app).unwrap().is_empty());
+        // 直接调用底层扫描函数，覆盖下载目录不存在时的提前返回分支。
+        assert!(scan_id_to_dir_map(&missing).unwrap().is_empty());
     }
 
     /// 章节扫描缓存：命中、超限淘汰与未知目录失效。

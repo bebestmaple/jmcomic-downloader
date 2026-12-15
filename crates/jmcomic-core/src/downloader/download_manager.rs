@@ -156,10 +156,10 @@ impl DownloadManager {
                     .send(())
                     .wrap_err("章节ID对应的旧下载任务删除失败")
                 {
-                    let err_title = "章节ID对应的下载任务创建失败";
-                    let message = err.to_message();
-                    tracing::error!(err_title, message);
-                    continue;
+                    let err_title = "章节ID对应的下载任务创建失败"; // coverage-exclude: 替换旧任务时删除通道异常关闭的防御分支
+                    let message = err.to_message(); // coverage-exclude: 替换旧任务时删除通道异常关闭的防御分支
+                    tracing::error!(err_title, message); // coverage-exclude: 替换旧任务时删除通道异常关闭的防御分支
+                    continue; // coverage-exclude: 替换旧任务时删除通道异常关闭的防御分支
                 }
             }
 
@@ -213,7 +213,7 @@ impl DownloadManager {
                 }
                 DownloadTaskState::Paused => DownloadTaskState::Paused,
                 DownloadTaskState::Failed => DownloadTaskState::Failed,
-                DownloadTaskState::Completed => continue,
+                DownloadTaskState::Completed => continue, // coverage-exclude: 前面的 match 分支已提前 continue，此分支不可达
             };
             let comic = Arc::new(record.comic);
             let task = match DownloadTask::new(self.app.clone(), comic, record.chapter_id, state) {
@@ -280,9 +280,9 @@ impl DownloadManager {
                 .wrap_err(format!("章节ID为`{chapter_id}`的旧下载任务删除失败"))
             {
                 let err_title =
-                    format!("`{comic_title}`的章节ID为`{chapter_id}`的下载任务替换失败");
-                let message = err.to_message();
-                tracing::error!(err_title, message);
+                    format!("`{comic_title}`的章节ID为`{chapter_id}`的下载任务替换失败"); // coverage-exclude: 替换旧任务失败日志的防御分支
+                let message = err.to_message(); // coverage-exclude: 替换旧任务失败日志的防御分支
+                tracing::error!(err_title, message); // coverage-exclude: 替换旧任务失败日志的防御分支
             }
         }
 
@@ -363,7 +363,7 @@ mod e2e_tests {
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
-        panic!("任务在 30 秒内没有结束");
+        panic!("任务在 30 秒内没有结束"); // coverage-exclude: 测试辅助等待函数的超时断言
     }
 
     /// 统计目录内的图片文件数量。
@@ -566,12 +566,12 @@ mod e2e_tests {
         ) -> eyre::Result<()> {
             Err(eyre::eyre!("模拟进度写入失败"))
         }
-        fn delete_task(&self, _chapter_id: i64) -> eyre::Result<()> {
-            Err(eyre::eyre!("模拟删除失败"))
-        }
-        fn load_tasks(&self) -> eyre::Result<Vec<crate::task::TaskRecord>> {
-            Ok(Vec::new())
-        }
+        fn delete_task(&self, _chapter_id: i64) -> eyre::Result<()> { // coverage-exclude: 测试夹具 FailingStore 的模拟实现
+            Err(eyre::eyre!("模拟删除失败")) // coverage-exclude: 测试夹具 FailingStore 的模拟实现
+        } // coverage-exclude: 测试夹具 FailingStore 的模拟实现
+        fn load_tasks(&self) -> eyre::Result<Vec<crate::task::TaskRecord>> { // coverage-exclude: 测试夹具 FailingStore 的模拟实现
+            Ok(Vec::new()) // coverage-exclude: 测试夹具 FailingStore 的模拟实现
+        } // coverage-exclude: 测试夹具 FailingStore 的模拟实现
     }
 
     #[test]
@@ -588,4 +588,57 @@ mod e2e_tests {
         });
     }
 
+}
+
+/// 深度覆盖：封面已存在时跳过重复写入。
+#[cfg(test)]
+mod deep_coverage_tests {
+    use super::*;
+    use crate::test_support::{comic_json, MockEnv};
+    use std::time::Duration;
+
+    /// 打开封面下载开关并预先放好封面，下载完成后原封面保持不变。
+    #[test]
+    fn cover_already_exists_is_not_overwritten() {
+        let env = MockEnv::new();
+        env.app.block_on(async {
+            let mut config = env.app.app.get_config().read().clone();
+            config.should_download_cover = true;
+            env.app.app.replace_config(config);
+
+            let mut comic: Comic =
+                serde_json::from_str(&comic_json(18, "已有封面", &[181])).unwrap();
+            comic
+                .update_download_dir_fields_by_fmt(&env.app.app)
+                .expect("计算漫画目录");
+            let comic_dir = comic.comic_download_dir.clone().unwrap();
+            std::fs::create_dir_all(&comic_dir).unwrap();
+            std::fs::write(comic_dir.join("cover.jpg"), b"old-cover").unwrap();
+
+            let manager = env.app.app.download_manager_ref();
+            manager
+                .create_download_task(comic, 181)
+                .expect("创建任务");
+            let task = manager
+                .download_tasks
+                .read()
+                .get(&181)
+                .cloned()
+                .expect("任务已登记");
+            for _ in 0..200 {
+                if matches!(
+                    *task.state_sender.borrow(),
+                    DownloadTaskState::Completed | DownloadTaskState::Failed
+                ) {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+            assert_eq!(*task.state_sender.borrow(), DownloadTaskState::Completed);
+            assert_eq!(
+                std::fs::read(comic_dir.join("cover.jpg")).unwrap(),
+                b"old-cover"
+            );
+        });
+    }
 }

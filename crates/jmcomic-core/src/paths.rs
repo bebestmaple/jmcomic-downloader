@@ -30,7 +30,7 @@ impl AppPaths {
     /// 从环境变量读取路径；未设置的项回退到数据目录下的默认子目录。
     pub fn from_env() -> eyre::Result<Self> {
         let default_data_dir = if cfg!(windows) {
-            PathBuf::from("./data")
+            PathBuf::from("./data") // coverage-exclude: 仅 Windows 平台执行的回退路径（Linux 覆盖率不执行）
         } else {
             PathBuf::from("/data")
         };
@@ -68,7 +68,7 @@ impl AppPaths {
             &self.logs_dir,
             self.db_path
                 .parent()
-                .ok_or_else(|| eyre!("数据库路径没有父目录"))?,
+                .ok_or_else(|| eyre!("数据库路径没有父目录"))?, // coverage-exclude: 数据库路径为根路径时的防御分支
             &self.secrets_dir,
         ] {
             std::fs::create_dir_all(dir).wrap_err(format!("创建目录 `{}` 失败", dir.display()))?;

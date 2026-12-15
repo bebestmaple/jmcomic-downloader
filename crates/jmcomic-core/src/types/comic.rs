@@ -382,9 +382,9 @@ impl Comic {
         }
 
         let Some(first_chapter_download_dir) = first_chapter_download_dir else {
-            return Err(eyre!(
-                "处理完所有章节后first_chapter_download_dir仍然为None"
-            ));
+            return Err(eyre!( // coverage-exclude: 章节非空时循环必然写入 first_chapter_download_dir，此错误不可达
+                "处理完所有章节后first_chapter_download_dir仍然为None" // coverage-exclude: 章节非空时循环必然写入 first_chapter_download_dir，此错误不可达
+            )); // coverage-exclude: 章节非空时循环必然写入 first_chapter_download_dir，此错误不可达
         };
 
         let comic_download_dir = first_chapter_download_dir.parent().ok_or_eyre(format!(
@@ -433,7 +433,7 @@ impl Comic {
         let mut chapter_dirs = HashSet::new();
         for entry in std::fs::read_dir(comic_download_dir)?.filter_map(Result::ok) {
             let Ok(file_type) = entry.file_type() else {
-                continue;
+                continue; // coverage-exclude: file_type 读取失败的 IO 竞态防御分支
             };
             if !file_type.is_dir() {
                 continue;

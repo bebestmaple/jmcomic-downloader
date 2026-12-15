@@ -188,10 +188,10 @@ impl Config {
             return default_config;
         };
         let Ok(default_config_value) = serde_json::to_value(&default_config) else {
-            return default_config;
+            return default_config; // coverage-exclude: 默认配置序列化不会失败，不可达防御分支
         };
         let serde_json::Value::Object(default_map) = default_config_value else {
-            return default_config;
+            return default_config; // coverage-exclude: 默认配置结构固定为对象，不可达防御分支
         };
         for (key, value) in default_map {
             map.entry(key).or_insert(value);

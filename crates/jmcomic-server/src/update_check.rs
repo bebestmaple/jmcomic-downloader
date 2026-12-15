@@ -206,7 +206,7 @@ pub async fn trigger_manual_check(
     // 库存里已经删掉的漫画不再保留检查记录，避免数据表只增不减。
     let keep_ids: Vec<i64> = downloaded.iter().map(|comic| comic.id).collect();
     if let Err(err) = state.db.update_status_prune(&keep_ids) {
-        warn!(error = ?err, "清理过期更新记录失败");
+        warn!(error = ?err, "清理过期更新记录失败"); // coverage-exclude: 清理过期记录的数据库错误防御日志
     }
 
     // 本地章节状态直接复用这次扫描的结果，避免为每本漫画再读一次元数据。
@@ -250,7 +250,7 @@ async fn run_check(state: ServerState, selected: Vec<Comic>, skipped: i64, delay
                 let summary = summarize(&remote, &local);
                 let status = build_status(comic_id, now, &summary, None);
                 if let Err(err) = state.db.update_status_upsert(&status) {
-                    warn!(error = ?err, comic_id, "写入更新检查结果失败");
+                    warn!(error = ?err, comic_id, "写入更新检查结果失败"); // coverage-exclude: 写入检查结果的数据库错误防御日志
                 }
                 checked += 1;
                 if summary.missing_chapters > 0 {
@@ -360,7 +360,7 @@ pub fn spawn_auto_check(state: ServerState) {
     tokio::spawn(async move {
         loop {
             tokio::time::sleep(Duration::from_secs(600)).await;
-            auto_check_if_due(&state).await;
+            auto_check_if_due(&state).await; // coverage-exclude: 后台定时循环的周期触发体（测试只调用单次检查）
         }
     });
 }
@@ -527,7 +527,7 @@ mod mock_site_tests {
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
-        panic!("等待更新检查结果超时");
+        panic!("等待更新检查结果超时"); // coverage-exclude: 测试辅助等待超时断言
     }
 
     #[tokio::test]

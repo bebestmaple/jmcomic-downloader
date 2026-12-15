@@ -193,6 +193,16 @@ pnpm test             # 前端纯逻辑测试（Vitest）
 DATA_DIR=./data cargo run -p jmcomic-server
 ```
 
+后端测试与覆盖率门禁（需先安装 `cargo-llvm-cov` 与 `llvm-tools-preview`）：
+
+```bash
+cargo test --workspace
+cargo llvm-cov --workspace --lcov --output-path target/coverage/lcov.info --ignore-run-fail
+python3 scripts/coverage_gate.py target/coverage/lcov.info --min 99
+```
+
+门禁脚本会排除 `test_support.rs` 测试夹具，并剔除带 `// coverage-exclude: 原因` 标注的不可达防御分支后再计算行覆盖率，要求不低于 99%；CI 中同样执行该校验。
+
 直接运行服务端时用 `PORT` 改端口，例如 `PORT=8080 cargo run -p jmcomic-server`；默认监听 `9063`。
 
 非容器运行时如果不设置 `DATA_DIR`，Linux 默认使用 `/data`，Windows 默认使用 `./data`；本地开发建议显式设置 `DATA_DIR=./data`。静态文件目录默认为 `dist`，先执行 `pnpm run build`，再启动服务端，即可在 `http://localhost:9063` 访问完整页面。

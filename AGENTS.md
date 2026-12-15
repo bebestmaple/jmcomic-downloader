@@ -71,6 +71,7 @@
 - 项目由 Tauri 桌面版改造而来；桌面壳、Tauri 命令和前端直连调用已移除，不要恢复。
 - `reader` 分支已具备：Web 登录、SQLite 配置与任务持久化、搜索/推荐/书架续读/收藏/每周、章节下载、CBZ/PDF 导出、库存扫描、目录与 CBZ/ZIP 阅读、已下载漫画更新检查（只标注不下载）、SSE 进度、Docker/GHCR 发布和完整目录文档。
 - 质量目标是 99% 覆盖率；新增或修改逻辑必须补测试，不要以“历史代码没测”为理由跳过。前端纯逻辑用 `pnpm test`（Vitest），后端用 `cargo test --workspace`。
+- 后端覆盖率门禁为 `cargo llvm-cov --workspace --lcov --output-path target/coverage/lcov.info --ignore-run-fail && python3 scripts/coverage_gate.py target/coverage/lcov.info --min 99`。统计口径排除 `test_support.rs` 测试夹具；确实不可达的防御分支（锁中毒、并发竞态、平台专属分支、日志宏多行续行、测试专用断言等）可在行尾加 `// coverage-exclude: 原因` 标注，禁止用它掩盖可测逻辑，能补测试的优先补测试。
 - 明确不做：多用户、文件浏览、桌面端、元数据入库、内置 HTTPS、AVIF 服务端编码。
 - 更新检查只回答“站点有没有新章节”，绝不能顺手创建下载任务（那是 `POST /api/v1/downloaded/update` 的行为）；频率由 `comicUpdateCheckMinIntervalHours` / `BatchSize` / `DelaySec` / `CooldownMinutes` 控制，默认不自动跑（`AutoHours=0`）。
 - “更新库存”和“检查更新”都会逐本请求站点，二者必须共用 `JobKind::SiteScan` 互斥；新增库存类后台任务时也要占用它，否则会同时打两轮请求。
@@ -96,6 +97,7 @@
 | `src/` | Vue 3 前端源码 |
 | `docker/` | 容器入口脚本（PUID/PGID、降权运行） |
 | `docs/` | 部署、升级、备份与故障排查文档 |
+| `scripts/` | 覆盖率门禁等仓库辅助脚本（Python，CI 直接调用） |
 | `.github/workflows/` | CI、GHCR 镜像发布、Issue 自动关闭 |
 | `public/` | 原样拷贝到构建产物的静态文件 |
 | `dist/`、`target/`、`node_modules/` | 生成物，禁止手改 |
@@ -109,6 +111,9 @@
 cargo fmt --all
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
+# 后端覆盖率报告与 99% 门禁（需安装 cargo-llvm-cov 与 llvm-tools-preview）
+cargo llvm-cov --workspace --lcov --output-path target/coverage/lcov.info --ignore-run-fail
+python3 scripts/coverage_gate.py target/coverage/lcov.info --min 99
 
 # 前端
 pnpm install

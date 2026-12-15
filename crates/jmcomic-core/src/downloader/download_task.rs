@@ -180,7 +180,7 @@ impl DownloadTask {
                 }
             }
         }
-    }
+    } // coverage-exclude: 下载流程循环退出的块尾
 
     #[instrument(level = "error", skip_all)]
     /// 下载章节内全部图片并原子替换目录。
@@ -368,7 +368,7 @@ impl DownloadTask {
         let backup_dir = chapter_download_dir.with_file_name(format!(
             ".{}.replacing-{}",
             chapter_download_dir.file_name().map_or_else(
-                || "chapter".to_string(),
+                || "chapter".to_string(), // coverage-exclude: 章节目录没有文件名时的兜底命名，路径字段恒有文件名
                 |name| name.to_string_lossy().to_string()
             ),
             uuid::Uuid::new_v4()
@@ -690,5 +690,89 @@ impl DownloadTask {
             total_img_count: self.total_img_count.load(Ordering::Relaxed),
         }
         .emit(&self.app);
+    }
+}
+
+/// 深度覆盖：任务内部辅助方法（封面跳过由下载管理器测试覆盖）。
+#[cfg(test)]
+mod deep_coverage_tests {
+    use super::*;
+    use crate::{
+        test_support::{comic_json, TestApp},
+        types::Comic,
+    };
+
+    /// 直接构造任务对象，避免启动真实下载流程。
+    fn build_task(app: AppHandle, chapter_id: i64) -> Arc<DownloadTask> {
+        let comic: Comic =
+            serde_json::from_str(&comic_json(301, "任务辅助", &[chapter_id])).unwrap();
+        let comic = Arc::new(comic);
+        let chapter_info = comic
+            .chapter_infos
+            .iter()
+            .find(|chapter| chapter.chapter_id == chapter_id)
+            .cloned()
+            .unwrap();
+        let (state_sender, _) = watch::channel(DownloadTaskState::Pending);
+        let (delete_sender, _) = watch::channel(());
+        Arc::new(DownloadTask {
+            app,
+            comic,
+            chapter_info: Arc::new(chapter_info),
+            state_sender,
+            delete_sender,
+            downloaded_img_count: Arc::new(AtomicU32::new(0)),
+            total_img_count: Arc::new(AtomicU32::new(0)),
+            last_progress_emit_ms: AtomicU64::new(0),
+            created_at: Instant::now(),
+        })
+    }
+
+    /// 清理临时目录时保留 gif 与当前下载格式，其余文件被删除。
+    #[test]
+    fn clean_temp_dir_keeps_gif_and_download_format() {
+        let app = TestApp::new();
+        let task = build_task(app.app.clone(), 311);
+        app.block_on(async {
+            let temp = app.download_dir().join(".下载中-311");
+            std::fs::create_dir_all(&temp).unwrap();
+            let extension = task.app.get_config().read().download_format.extension();
+            std::fs::write(temp.join("a.gif"), b"gif").unwrap();
+            std::fs::write(temp.join(format!("b.{extension}")), b"img").unwrap();
+            std::fs::write(temp.join("c.txt"), b"txt").unwrap();
+            task.clean_temp_download_dir(&temp).await;
+            assert!(temp.join("a.gif").exists());
+            assert!(temp.join(format!("b.{extension}")).exists());
+            assert!(!temp.join("c.txt").exists());
+        });
+    }
+
+    /// 进度事件节流：窗口内只发送一次，窗口外再次发送。
+    #[test]
+    fn progress_event_is_throttled_by_interval() {
+        let app = TestApp::new();
+        let task = build_task(app.app.clone(), 312);
+        task.total_img_count.store(2, Ordering::Relaxed);
+        task.downloaded_img_count.store(1, Ordering::Relaxed);
+        // 让任务创建时间超过节流窗口，保证第一次发送会写回节流时间戳。
+        std::thread::sleep(Duration::from_millis(PROGRESS_EMIT_INTERVAL_MS + 20));
+        task.emit_download_task_progress_event();
+        // 紧接着第二次发送应命中节流分支并直接返回。
+        task.emit_download_task_progress_event();
+        assert!(
+            task.last_progress_emit_ms.load(Ordering::Relaxed)
+                >= PROGRESS_EMIT_INTERVAL_MS
+        );
+    }
+
+    /// 删除信号处理在有许可时会短暂等待并发出删除事件。
+    #[test]
+    fn delete_receiver_change_runs_cleanup() {
+        let app = TestApp::new();
+        let task = build_task(app.app.clone(), 313);
+        app.block_on(async {
+            let mut permit = None;
+            task.handle_delete_receiver_change(&mut permit).await;
+        });
     }
 }

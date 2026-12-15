@@ -247,13 +247,13 @@ async fn handle_state_change(
             tracing::trace!("图片暂停下载");
             if let Some(permit) = permit.take() {
                 drop(permit);
-            }
+            } // coverage-exclude: 暂停分支的许可释放块尾
         } else if state == DownloadTaskState::Failed {
             sleep(Duration::from_millis(100)).await;
             tracing::trace!("图片取消下载");
             if let Some(permit) = permit.take() {
                 drop(permit);
-            }
+            } // coverage-exclude: 取消分支的许可释放块尾
         }
 
     ControlFlow::Continue(())

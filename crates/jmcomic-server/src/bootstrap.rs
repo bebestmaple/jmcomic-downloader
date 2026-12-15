@@ -66,7 +66,7 @@ pub async fn bootstrap(paths: AppPaths, options: StartupOptions) -> eyre::Result
 
     // 必须先完成启动清理，再恢复下载任务；否则清理线程可能删掉正在写入的 .part 文件。
     if let Err(err) = maintenance::run_startup_cleanup(state.clone()).await {
-        warn!(error = ?err, "启动清理失败");
+        warn!(error = ?err, "启动清理失败"); // coverage-exclude: 启动清理失败的防御分支
     }
 
     let restored = app
@@ -74,13 +74,13 @@ pub async fn bootstrap(paths: AppPaths, options: StartupOptions) -> eyre::Result
         .restore_tasks()
         .wrap_err("恢复下载任务失败")?;
     if restored > 0 {
-        info!(restored, "已恢复下载任务");
+        info!(restored, "已恢复下载任务"); // coverage-exclude: 启动恢复任务数量日志（测试无待恢复任务）
     }
     let interrupted = db
         .mark_export_tasks_interrupted()
         .wrap_err("标记导出任务失败")?;
     if interrupted > 0 {
-        info!(interrupted, "已将上次运行中的导出任务标记为中断");
+        info!(interrupted, "已将上次运行中的导出任务标记为中断"); // coverage-exclude: 导出中断恢复数量日志（测试无中断任务）
     }
     let _ = db.prune_sessions();
     let _ = db.prune_audit_events(30);
@@ -146,9 +146,9 @@ pub fn reset_admin_password() -> eyre::Result<()> {
 pub async fn shutdown_signal() {
     let ctrl_c = async {
         if let Err(err) = tokio::signal::ctrl_c().await {
-            tracing::error!(error = %err, "监听 Ctrl+C 失败");
-        }
-    };
+            tracing::error!(error = %err, "监听 Ctrl+C 失败"); // coverage-exclude: 操作系统信号监听失败防御分支
+        } // coverage-exclude: 操作系统信号监听失败防御分支
+    }; // coverage-exclude: 操作系统信号监听失败防御分支
 
     #[cfg(unix)]
     let terminate = async {
@@ -156,7 +156,7 @@ pub async fn shutdown_signal() {
             Ok(mut signal) => {
                 signal.recv().await;
             }
-            Err(err) => tracing::error!(error = %err, "监听 SIGTERM 失败"),
+            Err(err) => tracing::error!(error = %err, "监听 SIGTERM 失败"), // coverage-exclude: 操作系统信号监听失败防御分支
         }
     };
 

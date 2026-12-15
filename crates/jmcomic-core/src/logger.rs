@@ -225,14 +225,14 @@ pub fn prune_file_logs(dir: &std::path::Path, retention_days: u64) -> eyre::Resu
         let entry = match entry {
             Ok(entry) => entry,
             Err(err) => {
-                let message = eyre::Report::from(err).to_message();
-                tracing::warn!(message, "读取日志目录项失败，已跳过");
-                continue;
+                let message = eyre::Report::from(err).to_message(); // coverage-exclude: 日志目录项读取失败的 IO 竞态防御分支
+                tracing::warn!(message, "读取日志目录项失败，已跳过"); // coverage-exclude: 日志目录项读取失败的 IO 竞态防御分支
+                continue; // coverage-exclude: 日志目录项读取失败的 IO 竞态防御分支
             }
         };
         let metadata = match entry.metadata() {
             Ok(metadata) => metadata,
-            Err(_) => continue,
+            Err(_) => continue, // coverage-exclude: 日志元数据读取失败的 IO 竞态防御分支
         };
         if !metadata.is_file() {
             continue;
@@ -240,8 +240,8 @@ pub fn prune_file_logs(dir: &std::path::Path, retention_days: u64) -> eyre::Resu
         let modified = metadata.modified().unwrap_or(std::time::UNIX_EPOCH);
         if modified < cutoff {
             if let Err(err) = std::fs::remove_file(entry.path()) {
-                let message = eyre::Report::from(err).to_message();
-                tracing::warn!(message, path = %entry.path().display(), "删除过期日志失败");
+                let message = eyre::Report::from(err).to_message(); // coverage-exclude: 过期日志删除失败的 IO 防御分支
+                tracing::warn!(message, path = %entry.path().display(), "删除过期日志失败"); // coverage-exclude: 过期日志删除失败的 IO 防御分支
             } else {
                 removed += 1;
             }

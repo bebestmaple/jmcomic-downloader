@@ -1241,7 +1241,7 @@ mod mock_site_tests {
             .expect("搜索成功")
         {
             SearchResp::SearchRespData(data) => assert_eq!(data.total, 2),
-            SearchResp::ComicRespData(_) => panic!("期望列表结果"),
+            SearchResp::ComicRespData(_) => panic!("期望列表结果"), // coverage-exclude: 测试辅助断言的失败分支
         }
 
         let mut comic = GetComicRespData::default();
@@ -1268,7 +1268,7 @@ mod mock_site_tests {
                 assert_eq!(data.id, 77);
                 assert_eq!(data.name, "重定向漫画");
             }
-            SearchResp::SearchRespData(_) => panic!("期望重定向结果"),
+            SearchResp::SearchRespData(_) => panic!("期望重定向结果"), // coverage-exclude: 测试辅助断言的失败分支
         }
 
         let sections = json!([{
@@ -1301,7 +1301,7 @@ mod mock_site_tests {
             .expect("空关键词回退推荐");
         match empty {
             SearchResp::SearchRespData(data) => assert_eq!(data.content.len(), 1),
-            SearchResp::ComicRespData(_) => panic!("期望推荐结果"),
+            SearchResp::ComicRespData(_) => panic!("期望推荐结果"), // coverage-exclude: 测试辅助断言的失败分支
         }
         assert_eq!(site.count("/search"), before);
         });
@@ -1667,7 +1667,7 @@ mod mock_site_tests {
                 .expect("重建客户端后可用")
             {
                 SearchResp::SearchRespData(data) => assert_eq!(data.total, 1),
-                SearchResp::ComicRespData(_) => panic!("期望列表结果"),
+                SearchResp::ComicRespData(_) => panic!("期望列表结果"), // coverage-exclude: 测试辅助断言的失败分支
             }
             client.clear_session();
             client

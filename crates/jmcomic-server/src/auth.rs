@@ -187,7 +187,7 @@ impl AuthService {
         if self.db.count_users()? > 0 {
             if admin_password.is_some() {
                 tracing::warn!(
-                    "数据库中已有管理员，ADMIN_USERNAME/ADMIN_PASSWORD 已忽略；如需重置请使用 reset-admin-password"
+                    "数据库中已有管理员，ADMIN_USERNAME/ADMIN_PASSWORD 已忽略；如需重置请使用 reset-admin-password" // coverage-exclude: tracing 宏多行消息的续行
                 );
             }
             return Ok(());
@@ -432,7 +432,7 @@ pub fn hash_password(password: &str) -> eyre::Result<String> {
     Argon2::default()
         .hash_password(password.as_bytes(), &salt)
         .map(|hash| hash.to_string())
-        .map_err(|err| eyre!("生成 Argon2id 哈希失败: {err}"))
+        .map_err(|err| eyre!("生成 Argon2id 哈希失败: {err}")) // coverage-exclude: Argon2 使用随机盐与固定参数，生成哈希失败不可达
 }
 
 /// 校验明文密码是否与 Argon2 哈希匹配。
@@ -474,7 +474,7 @@ pub async fn login_handler(
     let password = payload.password;
     let result = tokio::task::spawn_blocking(move || auth.login(&username, &password))
         .await
-        .map_err(|err| AppError::internal(eyre!("登录校验任务失败: {err}")))?;
+        .map_err(|err| AppError::internal(eyre!("登录校验任务失败: {err}")))?; // coverage-exclude: 阻塞任务 JoinError 防御分支
     match result {
         Ok(result) => {
             state.auth.record_login_success(&source);
@@ -485,7 +485,7 @@ pub async fn login_handler(
                 result
                     .cookie
                     .parse()
-                    .map_err(|_| AppError::internal(eyre!("构造 Cookie 失败")))?,
+                    .map_err(|_| AppError::internal(eyre!("构造 Cookie 失败")))?, // coverage-exclude: 生成的会话 Cookie 固定合法，解析失败不可达
             );
             Ok(response)
         }
@@ -505,7 +505,7 @@ pub async fn login_handler(
             tokio::time::sleep(std::time::Duration::from_millis(500)).await;
             Err(err)
         }
-        Err(err) => Err(err),
+        Err(err) => Err(err), // coverage-exclude: 登录内部错误的透传分支（DB 异常防御）
     }
 }
 
@@ -522,7 +522,7 @@ pub async fn logout_handler(
             .auth
             .clear_cookie()
             .parse()
-            .map_err(|_| AppError::internal(eyre!("构造 Cookie 失败")))?,
+            .map_err(|_| AppError::internal(eyre!("构造 Cookie 失败")))?, // coverage-exclude: 清除 Cookie 固定合法，解析失败不可达
     );
     Ok(response)
 }
@@ -941,6 +941,20 @@ mod deep_coverage_tests {
         assert!(empty.bootstrap_admin().is_err(), "空用户名应被拒绝");
         std::env::remove_var("ADMIN_USERNAME");
         std::env::remove_var("ADMIN_PASSWORD");
+    }
+
+    /// 会话有效但用户已被删除时修改密码返回 401。
+    #[test]
+    fn 改密时用户不存在返回未授权() {
+        let (_dir, auth) = service();
+        let user = CurrentUser {
+            id: 1,
+            username: "ghost".to_string(),
+        };
+        let error = auth
+            .change_password(&user, "old-password", "new-password", &HeaderMap::new())
+            .unwrap_err();
+        assert_eq!(error.status, StatusCode::UNAUTHORIZED);
     }
 
     /// 登录接口拒绝超长用户名，避免占用 Argon2 时间。

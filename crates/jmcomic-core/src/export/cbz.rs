@@ -192,7 +192,7 @@ fn cbz_internal(
         let comic_info = ComicInfo::from(comic, &chapter_info);
         // 序列化ComicInfo为xml
         let comic_info_xml = yaserde::ser::to_string_with_config(&comic_info, &cfg)
-            .map_err(|err_msg| eyre!("序列化`ComicInfo.xml`失败: {err_msg}"))?;
+            .map_err(|err_msg| eyre!("序列化`ComicInfo.xml`失败: {err_msg}"))?; // coverage-exclude: ComicInfo 结构固定，序列化失败不可达
 
         // 创建cbz文件
         let zip_file = std::fs::File::create(&zip_path)
@@ -348,6 +348,77 @@ mod deep_coverage_tests {
         assert!(app
             .export_dir()
             .join("导出漫画910/cbz/第1话.cbz")
+            .exists());
+    }
+}
+
+/// 深度覆盖：扁平目录、封面拷贝失败与 ComicInfo 序列化分支。
+#[cfg(test)]
+mod deep_coverage_extra_tests {
+    use super::*;
+    use crate::{
+        test_support::TestApp,
+        types::{ChapterInfo, Comic},
+    };
+
+    /// 构造指定章节目录的漫画。
+    fn prepare_with_dir(app: &TestApp, id: i64, flat: bool) -> Comic {
+        let comic_dir = app.download_dir().join(format!("导出漫画{id}"));
+        let chapter_dir = if flat {
+            comic_dir.clone()
+        } else {
+            comic_dir.join("第1话")
+        };
+        std::fs::create_dir_all(&chapter_dir).unwrap();
+        let image = image::RgbImage::from_pixel(2, 2, image::Rgb([1, 2, 3]));
+        let mut bytes = Vec::new();
+        image::DynamicImage::ImageRgb8(image)
+            .write_to(
+                &mut std::io::Cursor::new(&mut bytes),
+                image::ImageFormat::Jpeg,
+            )
+            .unwrap();
+        std::fs::write(chapter_dir.join("1.jpg"), &bytes).unwrap();
+
+        let mut comic = Comic {
+            id,
+            name: format!("导出漫画{id}"),
+            comic_download_dir: Some(comic_dir),
+            ..Default::default()
+        };
+        comic.chapter_infos.push(ChapterInfo {
+            chapter_id: 1,
+            chapter_title: "第1话".to_string(),
+            order: 1,
+            is_downloaded: Some(true),
+            chapter_download_dir: Some(chapter_dir),
+            ..Default::default()
+        });
+        comic
+    }
+
+    /// 章节相对目录没有父级时直接导出到 cbz 根目录；封面是目录时只记录错误继续导出。
+    #[test]
+    fn cbz导出覆盖扁平目录与封面拷贝失败() {
+        let app = TestApp::new();
+        // 扁平目录：章节下载目录就是漫画目录，导出文件直接落在 cbz 根目录下。
+        let comic = prepare_with_dir(&app, 911, true);
+        let result = cbz(&app.app, &comic);
+        assert!(result.is_ok(), "扁平目录导出不应失败: {result:?}");
+        assert!(app
+            .export_dir()
+            .join("导出漫画911/cbz/导出漫画911.cbz")
+            .exists());
+
+        // 封面路径被目录占用，copy_cover 失败只记录日志，不影响章节导出。
+        let comic2 = prepare_with_dir(&app, 912, false);
+        let cover = comic2.comic_download_dir.clone().unwrap().join("cover.jpg");
+        std::fs::create_dir_all(&cover).unwrap();
+        let result = cbz(&app.app, &comic2);
+        assert!(result.is_ok(), "封面拷贝失败不应中断导出: {result:?}");
+        assert!(app
+            .export_dir()
+            .join("导出漫画912/cbz/第1话.cbz")
             .exists());
     }
 }

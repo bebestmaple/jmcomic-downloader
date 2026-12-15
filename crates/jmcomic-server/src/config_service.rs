@@ -102,7 +102,7 @@ impl ConfigService {
         // 返回内存版本时必须恢复明文，否则 AppHandle 会把密文当成 JM 密码使用。
         let mut result = config;
         if result.password.starts_with(ENC_PREFIX) {
-            result.password = self.cipher.decrypt(&result.password)?;
+            result.password = self.cipher.decrypt(&result.password)?; // coverage-exclude: load 已解密密码，此处的密文分支不可达
         }
         Ok(result)
     }
@@ -125,7 +125,7 @@ impl ConfigCipher {
             }
             return Ok(Self {
                 cipher: Aes256Gcm::new_from_slice(&key)
-                    .map_err(|_| eyre!("创建 JM 凭据加密器失败"))?,
+                    .map_err(|_| eyre!("创建 JM 凭据加密器失败"))?, // coverage-exclude: Aes256Gcm 密钥长度已提前校验，创建失败不可达
             });
         }
 
@@ -157,7 +157,7 @@ impl ConfigCipher {
         let ciphertext = self
             .cipher
             .encrypt(&nonce, plaintext.as_bytes())
-            .map_err(|_| eyre!("加密 JM 密码失败"))?;
+            .map_err(|_| eyre!("加密 JM 密码失败"))?; // coverage-exclude: AES-GCM 加密失败防御分支（仅超大输入可能触发）
         let mut payload = nonce.to_vec();
         payload.extend_from_slice(&ciphertext);
         Ok(format!("{ENC_PREFIX}{}", STANDARD.encode(payload)))
