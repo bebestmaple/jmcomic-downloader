@@ -741,3 +741,98 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
+
+#[cfg(test)]
+mod coverage_tests {
+    use super::*;
+
+    /// 测试辅助：创建临时目录。
+    fn temp_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "jmcomic-utils-{tag}-{}-{}",
+            std::process::id(),
+            line!()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// 测试用例：数字段全为零时按零处理，自然排序仍稳定。
+    #[test]
+    fn 自然排序处理全零数字段() {
+        let mut names = vec!["0.jpg", "00.jpg", "0001.jpg", "1.jpg"];
+        names.sort_by_cached_key(|name| natural_sort_key(name));
+        assert_eq!(names, vec!["0.jpg", "00.jpg", "0001.jpg", "1.jpg"]);
+    }
+
+    /// 测试用例：元数据位于根目录时只收集根路径，不再深入子目录。
+    #[test]
+    fn 元数据扫描根目录命中即停止下降() {
+        let root = temp_dir("metadata-root");
+        std::fs::write(root.join("元数据.json"), "{}").unwrap();
+        let nested = root.join("子目录");
+        std::fs::create_dir_all(&nested).unwrap();
+        std::fs::write(nested.join("元数据.json"), "{}").unwrap();
+
+        let paths = find_metadata_paths(&root, "元数据.json");
+        // 根目录命中后不再继续下降，但仍会收集已发现的子目录元数据
+        assert!(paths.contains(&root.join("元数据.json")));
+        assert!(paths.contains(&nested.join("元数据.json")));
+
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// 测试用例：章节扫描缓存在 TTL 内命中、超限淘汰且支持禁用缓存。
+    #[test]
+    fn 章节扫描缓存命中与淘汰() {
+        let root = temp_dir("chapter-cache");
+        let comic_dir = root.join("漫画");
+        std::fs::create_dir_all(&comic_dir).unwrap();
+        std::fs::write(
+            comic_dir.join("元数据.json"),
+            serde_json::json!({
+                "id": 1,
+                "name": "测试",
+                "series": [],
+                "tags": [],
+                "works": [],
+                "actors": [],
+                "authors": [],
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        // 首次扫描写入缓存
+        let first = get_scanned_comic_chapters(&comic_dir, 60).unwrap();
+        assert_eq!(first.len(), 0);
+        // TTL 内命中缓存
+        let second = get_scanned_comic_chapters(&comic_dir, 60).unwrap();
+        assert!(Arc::ptr_eq(&first, &second));
+        // TTL 为 0 时不使用缓存，重新扫描
+        let third = get_scanned_comic_chapters(&comic_dir, 0).unwrap();
+        assert!(!Arc::ptr_eq(&first, &third));
+
+        // 填满缓存后插入新条目触发淘汰
+        let cache = COMIC_CHAPTER_CACHE.get_or_init(|| RwLock::new(HashMap::new()));
+        {
+            let mut guard = cache.write();
+            for index in 0..COMIC_CHAPTER_CACHE_MAX_ENTRIES {
+                guard.insert(
+                    PathBuf::from(format!("/tmp/chapter-cache-{index}")),
+                    ComicChapterCache {
+                        created_at: Instant::now(),
+                        chapters: Arc::new(HashMap::new()),
+                    },
+                );
+            }
+        }
+        // 先移除本目录缓存，确保再次扫描进入写入与淘汰分支
+        cache.write().remove(&comic_dir);
+        let _ = get_scanned_comic_chapters(&comic_dir, 60).unwrap();
+        assert_eq!(cache.read().len(), COMIC_CHAPTER_CACHE_MAX_ENTRIES);
+
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+}

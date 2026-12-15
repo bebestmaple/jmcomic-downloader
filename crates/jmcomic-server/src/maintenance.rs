@@ -831,4 +831,75 @@ mod coverage_tests {
         assert!(!export.exists());
         assert!(fresh.exists());
     }
+    /// 测试用例：备份目录与正式路径冲突时保留备份，不覆盖文件。
+    #[test]
+    fn 恢复章节目录遇到正式路径为文件时保留备份() {
+        let root = std::env::temp_dir().join(format!(
+            "jmcomic-recover-conflict-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let backup = root.join(".第1话.replacing-abc");
+        std::fs::create_dir_all(&backup).unwrap();
+        std::fs::write(root.join("第1话"), "occupied").unwrap();
+
+        let (recovered, discarded) = recover_chapter_backups(&root).unwrap();
+        assert_eq!((recovered, discarded), (0, 0));
+        assert!(backup.is_dir());
+        assert!(root.join("第1话").is_file());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// 测试用例：临时目录扫描只收集 `.下载中-` 前缀目录，并跳过普通文件。
+    #[test]
+    fn 临时目录扫描识别下载中前缀() {
+        let root = std::env::temp_dir().join(format!(
+            "jmcomic-temp-scan-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let nested = root.join("漫画").join("章节");
+        std::fs::create_dir_all(&nested).unwrap();
+        let active = nested.join(".下载中-123");
+        std::fs::create_dir_all(&active).unwrap();
+        std::fs::write(nested.join("cover.jpg"), b"x").unwrap();
+
+        let dirs = find_temp_dirs(&root).unwrap();
+        assert_eq!(dirs, vec![active]);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// 测试用例：备份清理跳过非 UTF-8 名称、扩展名不符与未过期文件。
+    #[test]
+    fn 备份清理过滤非法名称与未过期文件() {
+        use std::os::unix::ffi::OsStrExt;
+        let root = std::env::temp_dir().join(format!(
+            "jmcomic-backup-filter-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+        let stale = root.join("jmcomic-backup-old.db");
+        std::fs::write(&stale, b"x").unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&stale)
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+        std::fs::write(root.join("jmcomic-backup-old.txt"), b"x").unwrap();
+        std::fs::write(root.join("other.db"), b"x").unwrap();
+        let invalid = root.join(std::ffi::OsStr::from_bytes(b"jmcomic-backup-\xff.db"));
+        std::fs::write(&invalid, b"x").unwrap();
+
+        let removed = cleanup_old_backups(&root, std::time::Duration::from_secs(60)).unwrap();
+        assert_eq!(removed, 1);
+        assert!(!stale.exists());
+        assert!(invalid.exists());
+        assert!(root.join("jmcomic-backup-old.txt").exists());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
 }

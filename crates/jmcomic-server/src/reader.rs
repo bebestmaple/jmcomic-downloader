@@ -2942,17 +2942,6 @@ mod extra_tests {
         bytes
     }
 
-    /// 生成一张最小 PNG 图片。
-    fn png_bytes(width: u32, height: u32) -> Vec<u8> {
-        let image = image::RgbaImage::from_fn(width, height, |x, y| {
-            image::Rgba([(x % 256) as u8, (y % 256) as u8, 128, 255])
-        });
-        let mut bytes = Vec::new();
-        image::DynamicImage::ImageRgba8(image)
-            .write_to(&mut Cursor::new(&mut bytes), image::ImageFormat::Png)
-            .unwrap();
-        bytes
-    }
 
     /// 写入一本漫画（封面 + 一个章节目录），返回漫画对象。
     fn seed(server: &TestServer, id: i64, chapter_id: i64, pages: usize) -> Comic {
@@ -3759,6 +3748,91 @@ mod helper_tests {
         fs::remove_dir_all(&root).unwrap();
     }
 
+
+    /// 测试用例：章节缓存超过 TTL 后不再命中。
+    #[test]
+    fn 章节缓存过期后不再命中() {
+        let root = std::env::temp_dir().join(format!("jmcomic-ttl-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let key = ChapterCacheKey {
+            download_root: root.clone(),
+            comic_id: 1,
+            chapter_id: 2,
+        };
+        let cache = CHAPTER_CACHE.get_or_init(|| RwLock::new(HashMap::new()));
+        cache.write().unwrap().insert(
+            key,
+            ChapterCacheEntry {
+                source: ChapterSource::Directory(root.clone()),
+                created_at: Instant::now() - CHAPTER_CACHE_TTL - Duration::from_secs(1),
+            },
+        );
+        assert!(cached_chapter_source(&root, &root, 1, 2).is_none());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// 测试用例：导出扫描缓存与页面缓存超限时淘汰最旧条目。
+    #[test]
+    fn 导出扫描与页面缓存超限淘汰() {
+        let export_dir = std::env::temp_dir().join(format!("jmcomic-scan-evict-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&export_dir);
+        std::fs::create_dir_all(&export_dir).unwrap();
+        let scan = EXPORT_SCAN_CACHE.get_or_init(|| RwLock::new(HashMap::new()));
+        {
+            let mut guard = scan.write().unwrap();
+            for index in 0..CHAPTER_CACHE_MAX_ENTRIES {
+                guard.insert(
+                    PathBuf::from(format!("/tmp/scan-{index}")),
+                    ExportScanEntry {
+                        created_at: Instant::now(),
+                        archives: Arc::new(Vec::new()),
+                    },
+                );
+            }
+        }
+        let archives = scan_export_archives(&export_dir);
+        assert!(archives.is_empty());
+        assert!(scan.read().unwrap().contains_key(&export_dir));
+
+        let page_dir = std::env::temp_dir().join(format!("jmcomic-page-evict-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&page_dir);
+        std::fs::create_dir_all(&page_dir).unwrap();
+        std::fs::write(page_dir.join("0001.jpg"), b"x").unwrap();
+        let pages = PAGE_CACHE.get_or_init(|| RwLock::new(HashMap::new()));
+        {
+            let mut guard = pages.write().unwrap();
+            for index in 0..PAGE_CACHE_MAX_ENTRIES {
+                guard.insert(
+                    ChapterSource::Directory(PathBuf::from(format!("/tmp/page-{index}"))),
+                    PageCacheEntry {
+                        modified: None,
+                        created_at: Instant::now(),
+                        pages: Arc::new(Vec::new()),
+                    },
+                );
+            }
+        }
+        let collected = get_pages(&ChapterSource::Directory(page_dir.clone())).unwrap();
+        assert_eq!(collected.len(), 1);
+        assert!(pages.read().unwrap().contains_key(&ChapterSource::Directory(page_dir.clone())));
+
+        std::fs::remove_dir_all(&export_dir).unwrap();
+        std::fs::remove_dir_all(&page_dir).unwrap();
+    }
+
+    /// 测试用例：图片支持格式与 Accept 多段解析。
+    #[test]
+    fn 图片格式与接受头多段解析() {
+        for name in ["a.jpg", "b.PNG", "c.webp", "d.gif", "e.avif", "f.bmp"] {
+            assert!(is_supported_image(std::path::Path::new(name)), "{name}");
+        }
+        for name in ["a.txt", "b.json", "c"] {
+            assert!(!is_supported_image(std::path::Path::new(name)), "{name}");
+        }
+        assert!(accepts_image("text/html, image/webp;q=0.9", "image/webp"));
+        assert!(!accepts_image("text/html,image/webp;q=0", "image/webp"));
+    }
     /// 阅读页 URL 同时携带版本与媒体指纹。
     #[test]
     fn page_url_contains_version_and_token() {
@@ -4023,6 +4097,110 @@ mod branch_tests {
         std::fs::remove_dir_all(&root).unwrap();
     }
 
+
+    /// 封面缩略图：头部可解析但像素数据损坏、重编码体积不占优时回退原图。
+    #[test]
+    fn 封面损坏数据与重编码无收益时回退() {
+        let root = std::env::temp_dir().join(format!("jmcomic-cover-bad-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+
+        let valid = root.join("valid.png");
+        let image = RgbaImage::from_pixel(2, 2, Rgba([1, 2, 3, 255]));
+        image.save(&valid).unwrap();
+        let bytes = std::fs::read(&valid).unwrap();
+        // 保留 PNG 签名和 IHDR，截断像素数据：尺寸可读，解码必然失败。
+        let broken = root.join("broken.png");
+        std::fs::write(&broken, &bytes[..33]).unwrap();
+        assert!(ensure_cover_thumbnail(&broken, &root.join("b.jpg"), 1, 48).is_none());
+
+        // 目标宽度小于源图，但小尺寸 JPEG 重编码后体积反而更大。
+        assert!(ensure_cover_thumbnail(&valid, &root.join("tiny.jpg"), 1, 48).is_none());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// 图片服务：缺失、目录、空文件与格式选择全部分支。
+    #[tokio::test]
+    async fn 图片服务异常与格式选择分支() {
+        use jmcomic_core::config::ReaderImageTranscodeFormat;
+        use std::os::unix::ffi::OsStrExt;
+
+        let root = std::env::temp_dir().join(format!("jmcomic-serve-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let empty = root.join("empty.jpg");
+        std::fs::write(&empty, b"").unwrap();
+        let headers = HeaderMap::new();
+
+        let missing = serve_plain_image(root.join("missing.jpg"), headers.clone())
+            .await
+            .unwrap_err();
+        assert_eq!(missing.status, StatusCode::NOT_FOUND);
+        // 空文件走单独分支
+        let empty_err = serve_plain_image(empty.clone(), headers.clone())
+            .await
+            .unwrap_err();
+        assert_eq!(empty_err.status, StatusCode::NOT_FOUND);
+
+        let config = Config::default_for_dir(&root);
+        let query = PageImageQuery::default();
+        let dir_err = serve_image(&root, "x.jpg", "v", &headers, &config, &root, &query)
+            .await
+            .unwrap_err();
+        assert_eq!(dir_err.status, StatusCode::NOT_FOUND);
+        let empty_err = serve_image(&empty, "empty.jpg", "v", &headers, &config, &root, &query)
+            .await
+            .unwrap_err();
+        assert_eq!(empty_err.status, StatusCode::NOT_FOUND);
+        let missing_err = serve_image(
+            &root.join("none.jpg"),
+            "none.jpg",
+            "v",
+            &headers,
+            &config,
+            &root,
+            &query,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(missing_err.status, StatusCode::NOT_FOUND);
+
+        // 非 UTF-8 扩展名视为不支持
+        let weird = std::ffi::OsStr::from_bytes(b"cover.\xff");
+        assert!(!is_supported_image(std::path::Path::new(weird)));
+
+        // 显式格式与自动格式选择
+        let mut config = Config::default_for_dir(&root);
+        config.reader_image_transcode_enabled = true;
+        let png = root.join("a.png");
+        std::fs::write(&png, b"x").unwrap();
+        let bmp = root.join("a.bmp");
+        std::fs::write(&bmp, b"x").unwrap();
+        for (format, expected) in [
+            (ReaderImageTranscodeFormat::Jpeg, ImageTarget::Jpeg),
+            (ReaderImageTranscodeFormat::Webp, ImageTarget::Webp),
+            (ReaderImageTranscodeFormat::Png, ImageTarget::Png),
+        ] {
+            config.reader_image_transcode_format = format;
+            assert_eq!(choose_target(&config, &headers, &bmp), Some(expected));
+        }
+        config.reader_image_transcode_format = ReaderImageTranscodeFormat::Auto;
+        let mut accept = HeaderMap::new();
+        accept.insert(header::ACCEPT, "image/webp,image/jpeg".parse().unwrap());
+        assert_eq!(choose_target(&config, &accept, &png), Some(ImageTarget::Webp));
+        let jpg = root.join("a.jpg");
+        std::fs::write(&jpg, b"x").unwrap();
+        assert_eq!(choose_target(&config, &accept, &jpg), None);
+        let gif = root.join("a.gif");
+        std::fs::write(&gif, b"x").unwrap();
+        assert_eq!(choose_target(&config, &accept, &gif), Some(ImageTarget::Webp));
+
+        // Accept 中无等号参数、非法 q 值
+        assert!(!accepts_image("image/webp;foo,image/jpeg;q=bad", "image/jpeg"));
+        assert!(accepts_image("image/webp;foo", "image/webp"));
+
+        std::fs::remove_dir_all(&root).unwrap();
+    }
     /// 归档页面物化：扩展名缺失、缓存命中与解压失败。
     #[tokio::test]
     async fn materialize_archive_page_handles_cache_and_errors() {
