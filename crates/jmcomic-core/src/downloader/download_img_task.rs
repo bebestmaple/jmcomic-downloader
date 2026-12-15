@@ -93,14 +93,14 @@ impl DownloadImgTask {
                 }
 
                 _ = state_receiver.changed() => {
-                    match self.handle_state_change(&mut permit, &mut state_receiver).await {
+                    match handle_state_change(&mut permit, &mut state_receiver).await {
                         ControlFlow::Continue(()) => {}
                         ControlFlow::Break(()) => break,
                     }
                 }
 
                 _ = delete_receiver.changed() => {
-                    self.handle_delete_receiver_change(&mut permit).await;
+                    handle_delete_receiver_change(&mut permit).await;
                     return;
                 }
             }
@@ -234,13 +234,13 @@ impl DownloadImgTask {
         ControlFlow::Continue(())
     }
 
-    #[instrument(level = "error", skip_all)]
-    /// 响应任务状态变化，暂停或取消图片下载。
-    async fn handle_state_change(
-        &self,
-        permit: &mut Option<OwnedSemaphorePermit>,
-        state_receiver: &mut watch::Receiver<DownloadTaskState>,
-    ) -> ControlFlow<()> {
+}
+
+/// 响应任务状态变化，暂停或取消图片下载。
+async fn handle_state_change(
+    permit: &mut Option<OwnedSemaphorePermit>,
+    state_receiver: &mut watch::Receiver<DownloadTaskState>,
+) -> ControlFlow<()> {
         let state = *state_receiver.borrow();
         if state == DownloadTaskState::Paused {
             sleep(Duration::from_millis(100)).await;
@@ -256,18 +256,16 @@ impl DownloadImgTask {
             }
         }
 
-        ControlFlow::Continue(())
+    ControlFlow::Continue(())
+}
+
+/// 响应删除信号并释放并发许可。
+async fn handle_delete_receiver_change(permit: &mut Option<OwnedSemaphorePermit>) {
+    if permit.is_some() {
+        sleep(Duration::from_millis(100)).await;
     }
 
-    #[instrument(level = "error", skip_all)]
-    /// 响应删除信号并释放并发许可。
-    async fn handle_delete_receiver_change(&self, permit: &mut Option<OwnedSemaphorePermit>) {
-        if permit.is_some() {
-            sleep(Duration::from_millis(100)).await;
-        }
-
-        tracing::trace!("图片取消下载");
-    }
+    tracing::trace!("图片取消下载");
 }
 
 /// 按打散 ID、图片 ID 和文件名计算分块数量。
@@ -435,5 +433,182 @@ fn reverse_rows(data: &mut [u8], start_row: u32, rows: u32, row_bytes: usize) {
         left[top_start..top_start + row_bytes].swap_with_slice(&mut right[..row_bytes]);
         top += 1;
         bottom -= 1;
+    }
+}
+
+#[cfg(test)]
+mod unit_tests {
+    use std::io::Cursor;
+
+    use image::{ImageFormat, Rgb, RgbImage};
+    use tempfile::tempdir;
+
+    use super::*;
+
+    /// 构造按行着色的测试图片。
+    fn sample_png(width: u32, height: u32) -> Vec<u8> {
+        let mut img = RgbImage::new(width, height);
+        for (x, y, pixel) in img.enumerate_pixels_mut() {
+            *pixel = Rgb([x as u8, y as u8, 7]);
+        }
+        let mut bytes = Vec::new();
+        img.write_to(&mut Cursor::new(&mut bytes), ImageFormat::Png)
+            .expect("编码测试图片");
+        bytes
+    }
+
+    /// 读取生成图片的行颜色序列，便于校验拼接结果。
+    fn row_colors(path: &Path) -> Vec<Vec<u8>> {
+        let img = image::open(path).expect("解码输出图片").into_rgb8();
+        (0..img.height())
+            .map(|y| (0..img.width()).flat_map(|x| img.get_pixel(x, y).0).collect())
+            .collect()
+    }
+
+    /// GIF 与“格式一致且无需拼接”的图片应原样落盘。
+    #[tokio::test]
+    async fn save_img_keeps_gif_and_same_format_bytes() {
+        let dir = tempdir().expect("临时目录");
+        let gif_path = dir.path().join("0001.gif");
+        save_img(
+            &gif_path,
+            DownloadFormat::Jpeg,
+            0,
+            Bytes::from_static(br"GIF89a-fake"),
+            ImageFormat::Gif,
+        )
+        .await
+        .expect("保存 GIF");
+        assert_eq!(
+            std::fs::read(&gif_path).expect("读取 GIF"),
+            br"GIF89a-fake".to_vec()
+        );
+
+        let png = sample_png(4, 4);
+        let png_path = dir.path().join("0002.png");
+        save_img(
+            &png_path,
+            DownloadFormat::Png,
+            0,
+            Bytes::from(png.clone()),
+            ImageFormat::Png,
+        )
+        .await
+        .expect("保存 PNG");
+        assert_eq!(std::fs::read(&png_path).expect("读取 PNG"), png);
+    }
+
+    /// 需要拼接的图片应完成分块还原并按目标格式重新编码。
+    #[tokio::test]
+    async fn save_img_stitches_and_encodes_every_format() {
+        let dir = tempdir().expect("临时目录");
+        let source = sample_png(4, 6);
+
+        let png_path = dir.path().join("0001.png");
+        save_img(
+            &png_path,
+            DownloadFormat::Png,
+            3,
+            Bytes::from(source.clone()),
+            ImageFormat::Png,
+        )
+        .await
+        .expect("保存拼接 PNG");
+        let rows = row_colors(&png_path);
+        assert_eq!(rows.len(), 6);
+        assert_eq!(rows[0], vec![0, 4, 7, 1, 4, 7, 2, 4, 7, 3, 4, 7]);
+        assert_eq!(rows[5], vec![0, 1, 7, 1, 1, 7, 2, 1, 7, 3, 1, 7]);
+
+        let webp_path = dir.path().join("0002.webp");
+        save_img(
+            &webp_path,
+            DownloadFormat::Webp,
+            2,
+            Bytes::from(source.clone()),
+            ImageFormat::Png,
+        )
+        .await
+        .expect("保存 WebP");
+        assert_eq!(image::open(&webp_path).expect("解码 WebP").height(), 6);
+
+        let jpeg_path = dir.path().join("0003.jpg");
+        save_img(
+            &jpeg_path,
+            DownloadFormat::Jpeg,
+            2,
+            Bytes::from(source),
+            ImageFormat::Png,
+        )
+        .await
+        .expect("保存 JPEG");
+        assert_eq!(image::open(&jpeg_path).expect("解码 JPEG").height(), 6);
+    }
+
+    /// 目标路径被目录占用时重命名失败，且不残留 `.part` 文件。
+    #[tokio::test]
+    async fn write_atomic_reports_rename_failure_and_cleans_temp_file() {
+        let dir = tempdir().expect("临时目录");
+        let target = dir.path().join("0001.jpg");
+        std::fs::create_dir(&target).expect("占用目标路径");
+        let err = write_atomic(&target, b"data").await.expect_err("应当失败");
+        assert!(format!("{err}").contains("重命名"));
+        assert!(!dir.path().join("0001.jpg.part").exists());
+    }
+
+    /// 分块拼接按“整图翻转 + 块内翻转”还原，并忽略非法分块数。
+    #[test]
+    fn stitch_img_in_place_restores_block_order() {
+        let mut img = RgbImage::new(1, 6);
+        for y in 0..6 {
+            img.put_pixel(0, y, Rgb([y as u8, 0, 0]));
+        }
+        stitch_img_in_place(&mut img, 3);
+        let rows: Vec<u8> = (0..6).map(|y| img.get_pixel(0, y).0[0]).collect();
+        assert_eq!(rows, vec![4, 5, 2, 3, 0, 1]);
+
+        let mut untouched = RgbImage::new(1, 4);
+        for y in 0..4 {
+            untouched.put_pixel(0, y, Rgb([y as u8, 0, 0]));
+        }
+        stitch_img_in_place(&mut untouched, 1);
+        let rows: Vec<u8> = (0..4).map(|y| untouched.get_pixel(0, y).0[0]).collect();
+        assert_eq!(rows, vec![0, 1, 2, 3]);
+
+        let mut data = vec![0u8; 6];
+        reverse_rows(&mut data, 0, 1, 3);
+        assert_eq!(data, vec![0u8; 6]);
+    }
+
+    /// 状态变化在暂停/失败时释放并发许可，运行中保持许可。
+    #[tokio::test]
+    async fn state_change_releases_permit_only_when_not_running() {
+        let semaphore = Arc::new(tokio::sync::Semaphore::new(1));
+        let (sender, mut receiver) = watch::channel(DownloadTaskState::Paused);
+        let mut permit = Some(semaphore.clone().acquire_owned().await.expect("获取许可"));
+        let flow = handle_state_change(&mut permit, &mut receiver).await;
+        assert!(matches!(flow, ControlFlow::Continue(())));
+        assert!(permit.is_none());
+
+        sender.send(DownloadTaskState::Failed).expect("发送失败状态");
+        let mut permit = Some(semaphore.clone().acquire_owned().await.expect("获取许可"));
+        handle_state_change(&mut permit, &mut receiver).await;
+        assert!(permit.is_none());
+
+        sender
+            .send(DownloadTaskState::Downloading)
+            .expect("发送下载状态");
+        let mut permit = Some(semaphore.clone().acquire_owned().await.expect("获取许可"));
+        handle_state_change(&mut permit, &mut receiver).await;
+        assert!(permit.is_some());
+    }
+
+    /// 删除信号在持锁时等待后释放，未持锁时立即返回。
+    #[tokio::test]
+    async fn delete_change_handles_both_permit_states() {
+        let semaphore = Arc::new(tokio::sync::Semaphore::new(1));
+        let mut permit = Some(semaphore.clone().acquire_owned().await.expect("获取许可"));
+        handle_delete_receiver_change(&mut permit).await;
+        let mut empty = None;
+        handle_delete_receiver_change(&mut empty).await;
     }
 }

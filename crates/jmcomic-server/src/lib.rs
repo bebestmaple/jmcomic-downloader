@@ -22,4 +22,7 @@ mod api_tests;
 #[cfg(test)]
 pub mod test_support;
 
+#[cfg(test)]
+mod manager_tests;
+
 pub use router::{build_router, listen_addr, resolve_listen_addr, DEFAULT_PORT};

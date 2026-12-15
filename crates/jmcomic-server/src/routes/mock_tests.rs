@@ -584,3 +584,93 @@ async fn downloaded_list_and_events_stream() {
 fn default_page_is_one() {
     assert_eq!(super::default_page(), 1);
 }
+
+/// 上游全部只读接口在上游报错时都要返回统一的 400 包装错误。
+#[tokio::test]
+async fn upstream_failures_are_wrapped_for_every_endpoint() {
+    let mock = MockServer::new();
+    let cookie = mock.login_cookie().await;
+    let site = &mock.site;
+    for (upstream, api) in [
+        ("/search", "/api/v1/jm/search?keyword=test"),
+        ("/promote", "/api/v1/jm/recommend"),
+        ("/categories/filter", "/api/v1/jm/rankings?period=Week&page=1"),
+        ("/album", "/api/v1/jm/comics/5"),
+        ("/favorite", "/api/v1/jm/favorites/0?page=1"),
+        ("/week", "/api/v1/jm/weekly-info"),
+        ("/week/filter", "/api/v1/jm/weekly?categoryId=1&typeId=0"),
+        ("/login", "/api/v1/jm/profile"),
+    ] {
+        site.set_status(upstream, 400, r#"{"code":400,"data":"","errorMsg":"boom"}"#);
+        let response = mock.get(api, &cookie).await;
+        assert_eq!(response.status, StatusCode::BAD_REQUEST, "{api}");
+        assert_eq!(response.json()["error"]["code"], "operation_failed", "{api}");
+    }
+
+    // 创建下载任务同样受上游详情失败影响。
+    site.set_status("/album", 400, r#"{"code":400,"data":"","errorMsg":"boom"}"#);
+    let download = mock
+        .json("POST", "/api/v1/jm/comics/5/download", &cookie, json!({}))
+        .await;
+    assert_eq!(download.status, StatusCode::BAD_REQUEST);
+}
+
+/// 上游返回结构非法时，收藏夹与搜索接口要报错而不是返回半成品数据。
+#[tokio::test]
+async fn malformed_upstream_payloads_are_rejected() {
+    let mock = MockServer::new();
+    let cookie = mock.login_cookie().await;
+    let site = &mock.site;
+
+    site.set_data("/favorite", json!({"total": "abc", "content": []}));
+    let favorites = mock.get("/api/v1/jm/favorites/0?page=1", &cookie).await;
+    assert_eq!(favorites.status, StatusCode::BAD_REQUEST, "{}", favorites.text());
+
+    site.set_data("/search", json!({"total": 1, "content": [{"id": "not-a-number"}]}));
+    let search = mock.get("/api/v1/jm/search?keyword=x", &cookie).await;
+    assert_eq!(search.status, StatusCode::BAD_REQUEST, "{}", search.text());
+}
+
+/// 超过 32MB 的日志文件要求先下载或清理。
+#[tokio::test]
+async fn oversized_log_file_is_rejected() {
+    let mock = MockServer::new();
+    let cookie = mock.login_cookie().await;
+    let logs_dir = mock.paths.logs_dir.clone();
+    std::fs::create_dir_all(&logs_dir).unwrap();
+    let big = logs_dir.join("big.log");
+    let file = std::fs::File::create(&big).unwrap();
+    file.set_len(33 * 1024 * 1024).unwrap();
+    let path = big.to_string_lossy().to_string();
+    let response = mock
+        .get(&format!("/api/v1/logs/content?path={path}"), &cookie)
+        .await;
+    assert_eq!(response.status, StatusCode::BAD_REQUEST);
+    assert!(response.text().contains("32MB"));
+}
+
+/// 损坏的元数据会让库存同步报错，而不是覆盖用户数据。
+#[tokio::test]
+async fn sync_comic_rejects_corrupted_metadata() {
+    let mock = MockServer::new();
+    let cookie = mock.login_cookie().await;
+    let broken = mock.download_dir().join("坏元数据");
+    std::fs::create_dir_all(&broken).unwrap();
+    std::fs::write(broken.join("元数据.json"), b"{not-json").unwrap();
+    let comic: Comic = serde_json::from_str(&comic_json(1, "x", &[1])).expect("构造漫画");
+    let response = mock
+        .json(
+            "POST",
+            "/api/v1/sync/comic",
+            &cookie,
+            json!({"comic": serde_json::to_value(&comic).unwrap()}),
+        )
+        .await;
+    assert_eq!(response.status, StatusCode::BAD_REQUEST, "{}", response.text());
+}
+
+/// 事件类型在编译期可构造（覆盖 trait 断言辅助函数）。
+#[test]
+fn event_types_implement_event_trait() {
+    crate::routes::_assert_event_traits();
+}
