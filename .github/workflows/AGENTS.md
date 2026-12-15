@@ -3,7 +3,7 @@
 持续集成与发布流水线。
 
 - `ci.yml`：三个作业
-  1. 前端：安装 pnpm、`pnpm run build`。
+  1. 前端：安装 pnpm、`pnpm run build`、`pnpm test`。
   2. Rust：`cargo fmt --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace`。
   3. Docker：构建镜像并启动容器做健康检查冒烟。
 - `Publish.yml`：构建并推送多架构镜像到 `ghcr.io/bebestmaple/jmcomic-downloader`，使用 `concurrency` 避免同一 ref 并发发布。

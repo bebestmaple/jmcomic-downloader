@@ -111,6 +111,11 @@ function onReadingProgressChanged() {
   void loadBookshelf()
 }
 
+/** 书架卡片只需要小图，交给服务端生成并缓存缩略图。 */
+function coverThumbnail(url: string): string {
+  return `${url}?w=320`
+}
+
 /** 阅读页的大小换算成进度百分比，异常数据不显示为负数。 */
 function progressPercent(item: ContinueReadingItem): string {
   if (item.pageCount <= 0) {
@@ -196,7 +201,7 @@ onBeforeUnmount(() => {
             @click="openItem(item)">
             <div class="relative aspect-[3/4] overflow-hidden bg-[#f1f5f9]">
               <img
-                :src="item.coverUrl"
+                :src="coverThumbnail(item.coverUrl)"
                 :alt="item.comicName"
                 class="h-full w-full object-cover transition duration-300 group-hover:scale-[1.03]"
                 loading="lazy"

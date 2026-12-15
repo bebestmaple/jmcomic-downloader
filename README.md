@@ -111,6 +111,7 @@ Dockerfile 使用 BuildKit 缓存 Cargo 依赖和 pnpm 包；需要 Docker 23+�
 - 阅读器优先读取已下载的章节目录；目录不存在或没有图片时，自动回退到 `EXPORT_DIR` 中同章节的 CBZ/ZIP。归档页面清单直接读 ZIP 中央目录，跳过 `ComicInfo.xml`、目录项和加密项，按归档内路径的自然顺序排序（`2.jpg` 在 `10.jpg` 前，`第2卷` 在 `第10卷` 前，章节目录同样适用）；单页按需流式解压到 `DATA_DIR/cache/reader-images`，之后复用同一套 Range、ETag 和转码缓存，前端会在底栏显示“归档”标记。
 - 归档解压限制单页 256MB、单归档 1 万条目，并按 CPU 核数限制并发；缓存键包含归档 mtime、大小、条目下标、CRC 和文件名，归档被替换后不会串页。
 - 接口只接受漫画/章节 ID，章节目录和封面会校验必须位于 `DOWNLOAD_DIR` 内，归档会校验位于 `DOWNLOAD_DIR` 或 `EXPORT_DIR` 内，并跳过符号链接文件。
+- 本地封面支持 `?w=320` 缩略图，按原图宽高比缩放并缓存到 `DATA_DIR/cache/reader-images`；源图不比目标宽时直接返回原图。缩略图与阅读转码共用 TTL 和容量清理策略。
 
 继续阅读按游标分页返回（`items`/`hasMore`/`nextCursor`），并在返回前用真实文件确认章节仍可读（目录里有图片或归档仍存在），归档被移动或删除后不会再出现在列表里。
 
@@ -188,6 +189,7 @@ location / {
 ```bash
 pnpm install
 pnpm run dev          # 前端，默认 http://localhost:5005
+pnpm test             # 前端纯逻辑测试（Vitest）
 DATA_DIR=./data cargo run -p jmcomic-server
 ```
 

@@ -34,7 +34,7 @@ const readableTitle = computed(
 const coverSrc = computed(() =>
   coverFailed.value
     ? `https://cdn-msp2.jmapiproxy2.cc/media/albums/${props.comic.id}_3x4.jpg`
-    : `/api/v1/library/comics/${props.comic.id}/cover`,
+    : `/api/v1/library/comics/${props.comic.id}/cover?w=320`,
 )
 const readingContinue = computed(() => {
   if (props.continueItem === undefined) {

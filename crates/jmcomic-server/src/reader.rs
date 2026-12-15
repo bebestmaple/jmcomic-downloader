@@ -306,6 +306,14 @@ pub struct ContinueReadingPage {
     pub next_cursor: Option<String>,
 }
 
+/// 封面缩略图查询参数。
+#[derive(Debug, Default, Deserialize)]
+pub struct CoverQuery {
+    #[serde(default)]
+    /// 目标宽度；不传时返回原图。
+    pub w: Option<u32>,
+}
+
 /// 按 ID 读取单本本地漫画。书架续读只需要这一本，避免为了打开阅读器扫描整个库存。
 pub async fn comic(
     State(state): State<ServerState>,
@@ -322,13 +330,83 @@ pub async fn comic(
 pub async fn cover(
     State(state): State<ServerState>,
     AxumPath(comic_id): AxumPath<i64>,
+    Query(query): Query<CoverQuery>,
     headers: HeaderMap,
 ) -> ApiResult<Response> {
     let app = state.app.clone();
     let path = tokio::task::spawn_blocking(move || resolve_cover_sync(&app, comic_id))
         .await
         .map_err(AppError::internal)??;
+
+    // 书架一页有几十张封面，按卡片宽度生成缩略图，避免解码和传输原图。
+    if let Some(width) = query.w {
+        let width = width.clamp(64, 1024);
+        let metadata = tokio::fs::metadata(&path)
+            .await
+            .map_err(|_| AppError::not_found("封面不存在"))?;
+        let version = source_version(&metadata);
+        let cache_dir = state.paths.data_dir.join(READER_CACHE_DIR);
+        let cache_path = cache_dir.join(format!("cover-{comic_id}-{version}-w{width}.jpg"));
+        let source = path.clone();
+        let thumbnail = tokio::task::spawn_blocking(move || {
+            ensure_cover_thumbnail(&source, &cache_path, width)
+        })
+        .await
+        .map_err(AppError::internal)?;
+        if let Some(thumbnail) = thumbnail {
+            let etag = format!("\"{version}-w{width}\"");
+            return serve_file(
+                &thumbnail,
+                &headers,
+                &etag,
+                "image/jpeg",
+                CACHE_CONTROL_SHORT,
+                false,
+            )
+            .await;
+        }
+    }
+
     serve_plain_image(path, headers).await
+}
+
+/// 生成并缓存封面缩略图；源图本身不比目标宽时返回 `None`，继续使用原图。
+fn ensure_cover_thumbnail(source: &Path, cache_path: &Path, width: u32) -> Option<PathBuf> {
+    if cache_path.is_file() {
+        return Some(cache_path.to_path_buf());
+    }
+    let source_len = std::fs::metadata(source).ok()?.len();
+    let image = image::ImageReader::open(source)
+        .ok()?
+        .with_guessed_format()
+        .ok()?
+        .decode()
+        .ok()?;
+    let (source_width, source_height) = (image.width(), image.height());
+    if source_width <= width {
+        return None;
+    }
+    // 按原图比例计算高度，避免封面被拉伸；低配设备上优先用整数快速缩放。
+    let target_height =
+        (u64::from(source_height) * u64::from(width) / u64::from(source_width)).max(1) as u32;
+    let thumbnail = image.thumbnail(width, target_height).to_rgb8();
+    let mut bytes = Vec::new();
+    JpegEncoder::new_with_quality(&mut bytes, 82)
+        .write_image(
+            thumbnail.as_raw(),
+            thumbnail.width(),
+            thumbnail.height(),
+            ExtendedColorType::Rgb8,
+        )
+        .ok()?;
+    if bytes.is_empty() || bytes.len() as u64 >= source_len {
+        return None;
+    }
+    if let Some(parent) = cache_path.parent() {
+        std::fs::create_dir_all(parent).ok()?;
+    }
+    utils::write_file_atomically(cache_path, &bytes).ok()?;
+    Some(cache_path.to_path_buf())
 }
 
 /// 章节页面清单。按章节按需读取目录或归档，不在启动时扫描整库图片。
@@ -1990,9 +2068,9 @@ mod tests {
     use super::{
         accepts_image, archive_entry_cache_path, archive_stem_candidates, auto_target,
         cached_chapter_source, cleanup_reader_image_cache, collect_archive_pages,
-        collect_page_files, extract_archive_entry, find_archive_by_stem, insert_chapter_cache,
-        is_supported_image, parse_range, transcode_cache_path, transcode_image, ChapterSource,
-        ImageTarget,
+        collect_page_files, ensure_cover_thumbnail, extract_archive_entry, find_archive_by_stem,
+        insert_chapter_cache, is_supported_image, parse_range, transcode_cache_path,
+        transcode_image, ChapterSource, ImageTarget,
     };
     use jmcomic_core::config::{Config, ReaderImageTranscodeFormat};
     use std::{
@@ -2077,6 +2155,53 @@ mod tests {
             super::choose_target(&config, &headers, Path::new("0001.png")),
             None
         );
+    }
+
+    /// 封面缩略图按比例缩放并缓存，源图较小时不生成。
+    #[test]
+    fn cover_thumbnail_resizes_and_reuses_cache() {
+        let root = std::env::temp_dir().join(format!(
+            "jmcomic-cover-thumb-{}-{}",
+            std::process::id(),
+            line!()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let source_path = root.join("cover.jpg");
+        let mut source = image::RgbImage::new(800, 1200);
+        for (x, y, pixel) in source.enumerate_pixels_mut() {
+            *pixel = image::Rgb([
+                ((x * 31 + y * 17) % 251) as u8,
+                ((x * 13 + y * 47) % 241) as u8,
+                ((x * 71 + y * 11) % 239) as u8,
+            ]);
+        }
+        source.save(&source_path).unwrap();
+        let cache_path = root.join("cache").join("cover.jpg");
+
+        let thumbnail =
+            ensure_cover_thumbnail(&source_path, &cache_path, 200).expect("大封面应生成缩略图");
+        assert!(thumbnail.is_file());
+        let dimensions = image::ImageReader::open(&thumbnail)
+            .unwrap()
+            .into_dimensions()
+            .unwrap();
+        assert_eq!(dimensions.0, 200);
+        assert_eq!(dimensions.1, 300);
+
+        // 第二次直接命中缓存；即使源文件被删除也不应重新编码。
+        std::fs::remove_file(&source_path).unwrap();
+        assert_eq!(
+            ensure_cover_thumbnail(&source_path, &cache_path, 200),
+            Some(thumbnail)
+        );
+
+        let small_path = root.join("small.jpg");
+        image::RgbImage::from_pixel(8, 6, image::Rgb([1, 2, 3]))
+            .save(&small_path)
+            .unwrap();
+        assert!(ensure_cover_thumbnail(&small_path, &root.join("small-cache.jpg"), 320).is_none());
+
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     /// 测试辅助：transcode encodes small png and writes stable cache key。

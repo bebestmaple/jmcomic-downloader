@@ -372,6 +372,17 @@ async fn 封面接口返回图片并支持缓存头() {
     let server = TestServer::new();
     let cookie = server.login_cookie().await;
     seed_comic(&server, 778, &[11]);
+    // 放大封面，验证 `?w=` 会生成缩略图而不是返回原图。
+    let cover_path = server.download_dir().join("测试漫画778").join("cover.jpg");
+    let mut cover = image::RgbImage::new(640, 480);
+    for (x, y, pixel) in cover.enumerate_pixels_mut() {
+        *pixel = image::Rgb([
+            ((x * 31 + y * 17) % 251) as u8,
+            ((x * 13 + y * 47) % 241) as u8,
+            ((x * 71 + y * 11) % 239) as u8,
+        ]);
+    }
+    cover.save(&cover_path).unwrap();
 
     let response = server
         .get("/api/v1/library/comics/778/cover", &cookie)
@@ -380,6 +391,20 @@ async fn 封面接口返回图片并支持缓存头() {
     assert!(response.body.starts_with(&[0xFF, 0xD8]), "应返回 JPEG");
     assert_eq!(
         response.header("cache-control").as_deref(),
+        Some("private, max-age=600")
+    );
+
+    let thumbnail = server
+        .get("/api/v1/library/comics/778/cover?w=160", &cookie)
+        .await;
+    assert_eq!(thumbnail.status, StatusCode::OK);
+    assert!(thumbnail.body.starts_with(&[0xFF, 0xD8]), "缩略图应为 JPEG");
+    assert!(
+        thumbnail.body.len() < response.body.len(),
+        "缩略图应小于原图"
+    );
+    assert_eq!(
+        thumbnail.header("cache-control").as_deref(),
         Some("private, max-age=600")
     );
 
