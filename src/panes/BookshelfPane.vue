@@ -78,6 +78,18 @@ async function loadMore() {
   }
 }
 
+/** 滚动到接近底部时自动取下一页；加载中的重复触发由 loadMore 自身拦截。 */
+function onScroll(event: Event) {
+  const target = event.currentTarget
+  if (!(target instanceof HTMLElement)) {
+    return
+  }
+  if (target.scrollHeight - target.scrollTop - target.clientHeight > 320) {
+    return
+  }
+  void loadMore()
+}
+
 /** 从书架打开阅读器并续读。 */
 async function openItem(item: ContinueReadingItem) {
   if (openingId.value !== undefined) {
@@ -159,7 +171,7 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="flex h-full flex-col">
-    <div class="flex-1 overflow-auto px-4 pb-6 pt-4 lg:px-6 lg:pt-5">
+    <div class="flex-1 overflow-auto px-4 pb-6 pt-4 lg:px-6 lg:pt-5" @scroll.passive="onScroll">
       <div v-if="loading" class="flex min-h-[40vh] items-center justify-center">
         <n-spin size="medium" />
       </div>
@@ -190,7 +202,7 @@ onBeforeUnmount(() => {
           </n-button>
         </div>
 
-        <div class="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4 2xl:grid-cols-5">
+        <div class="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-5 2xl:grid-cols-6">
           <button
             v-for="item in items"
             :key="`${item.comicId}-${item.chapterId}`"

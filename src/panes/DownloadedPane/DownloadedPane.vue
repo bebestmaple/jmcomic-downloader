@@ -385,7 +385,7 @@ function useDropdown() {
 
       <div
         v-else
-        class="downloaded-pane-selection-container grid select-none grid-cols-2 gap-3 sm:grid-cols-3 sm:gap-4 xl:grid-cols-4 2xl:grid-cols-5"
+        class="downloaded-pane-selection-container grid select-none grid-cols-2 gap-3 sm:grid-cols-3 sm:gap-4 md:grid-cols-4 xl:grid-cols-5 2xl:grid-cols-6"
         @contextmenu="showDropdown">
         <DownloadedComicCard
           v-for="comic in currentPageComics"

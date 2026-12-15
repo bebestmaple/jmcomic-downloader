@@ -1,5 +1,5 @@
 <template>
-  <aside class="flex h-full w-full flex-col border-r border-[#e9edf2] bg-white">
+  <aside class="flex h-full w-full flex-col border-r border-[#e9edf2] bg-white pt-[env(safe-area-inset-top)]">
     <div class="flex h-16 shrink-0 items-center gap-3 border-b border-[#eef1f5] px-5">
       <img :src="appIcon" alt="JMComic" class="h-9 w-9 rounded-xl object-cover shadow-sm" />
       <div class="min-w-0">

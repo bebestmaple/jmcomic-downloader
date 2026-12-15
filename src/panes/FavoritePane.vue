@@ -168,7 +168,7 @@ function requestLogin() {
           <span class="text-[#cbd5e1]">·</span>
           <span>第 {{ pageSelected }} / {{ favoritePageCount || 1 }} 页</span>
         </div>
-        <div class="grid grid-cols-2 gap-4 sm:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5">
+        <div class="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-5 2xl:grid-cols-6">
           <ComicCard
             v-for="comicInFavorite in store.getFavoriteResult.list"
             :key="comicInFavorite.id"

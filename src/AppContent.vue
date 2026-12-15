@@ -193,7 +193,7 @@ onUnmounted(() => {
 
     <div class="flex min-w-0 flex-1 flex-col">
       <header
-        class="z-10 flex h-16 shrink-0 items-center gap-3 border-b border-[#e9edf2] bg-white/95 px-3 backdrop-blur lg:px-6">
+        class="z-10 flex h-[calc(4rem+env(safe-area-inset-top))] shrink-0 items-center gap-3 border-b border-[#e9edf2] bg-white/95 px-3 pt-[env(safe-area-inset-top)] backdrop-blur lg:px-6">
         <n-button quaternary circle class="lg:hidden" aria-label="打开导航" @click="mobileNavShowing = true">
           <template #icon>
             <n-icon :size="20"><PhList /></n-icon>

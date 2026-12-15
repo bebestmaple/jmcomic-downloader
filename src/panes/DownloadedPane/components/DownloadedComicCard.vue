@@ -143,29 +143,35 @@ async function exportComic(kind: 'cbz' | 'pdf') {
       </button>
       <div class="line-clamp-1 text-[11px] text-[#8a94a6]">作者：{{ authorText }}</div>
 
-      <div class="mt-auto flex items-center gap-1 pt-1">
-        <span class="min-w-0 flex-1 truncate text-[10px] text-[#9aa4b2]" :title="readableTitle">
+      <div class="mt-auto pt-1">
+        <!-- 手机卡片宽度有限，把章节数量单独放一行，避免和阅读/导出按钮挤在一起。 -->
+        <div class="mb-1 truncate text-[10px] text-[#9aa4b2] sm:hidden" :title="readableTitle">
           可阅读 {{ downloadedCount }} / {{ comic.chapterInfos.length }}
-        </span>
-        <n-button
-          size="tiny"
-          type="primary"
-          secondary
-          class="shrink-0"
-          :disabled="readingChapter === undefined"
-          @click.stop="startReading">
-          {{ readingLabel }}
-        </n-button>
-        <n-button quaternary circle size="tiny" :disabled="exporting" title="导出 CBZ" @click="exportComic('cbz')">
-          <template #icon>
-            <n-icon :size="15"><PhFileZip /></n-icon>
-          </template>
-        </n-button>
-        <n-button quaternary circle size="tiny" :disabled="exporting" title="导出 PDF" @click="exportComic('pdf')">
-          <template #icon>
-            <n-icon :size="15"><PhFilePdf /></n-icon>
-          </template>
-        </n-button>
+        </div>
+        <div class="flex items-center gap-1">
+          <span class="hidden min-w-0 flex-1 truncate text-[10px] text-[#9aa4b2] sm:block" :title="readableTitle">
+            可阅读 {{ downloadedCount }} / {{ comic.chapterInfos.length }}
+          </span>
+          <n-button
+            size="tiny"
+            type="primary"
+            secondary
+            class="shrink-0"
+            :disabled="readingChapter === undefined"
+            @click.stop="startReading">
+            {{ readingLabel }}
+          </n-button>
+          <n-button quaternary circle size="tiny" :disabled="exporting" title="导出 CBZ" @click="exportComic('cbz')">
+            <template #icon>
+              <n-icon :size="15"><PhFileZip /></n-icon>
+            </template>
+          </n-button>
+          <n-button quaternary circle size="tiny" :disabled="exporting" title="导出 PDF" @click="exportComic('pdf')">
+            <template #icon>
+              <n-icon :size="15"><PhFilePdf /></n-icon>
+            </template>
+          </n-button>
+        </div>
       </div>
     </div>
   </article>

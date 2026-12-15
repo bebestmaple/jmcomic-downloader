@@ -155,10 +155,10 @@ function clearSearch() {
 <template>
   <div class="flex h-full flex-col">
     <div class="shrink-0 px-4 pb-3 pt-4 lg:px-6 lg:pt-5">
-      <div class="flex flex-wrap items-center gap-2.5">
+      <div class="grid grid-cols-2 gap-2.5 min-[375px]:grid-cols-3 sm:flex sm:flex-wrap sm:items-center">
         <n-input
           v-model:value="searchInput"
-          class="min-w-[220px] flex-1"
+          class="col-span-2 w-full min-w-0 min-[375px]:col-span-3 sm:w-auto sm:min-w-[220px] sm:flex-1"
           size="large"
           round
           clearable
@@ -169,27 +169,32 @@ function clearSearch() {
           </template>
         </n-input>
         <n-select
-          class="w-[108px] shrink-0"
+          class="w-full sm:w-[108px] sm:shrink-0"
           :value="scopeSelected"
           :options="scopeOptions"
           :show-checkmark="false"
           size="large"
           @update:value="handleScopeChange" />
         <n-select
-          class="w-[120px] shrink-0"
+          class="w-full sm:w-[120px] sm:shrink-0"
           :value="timeSelected"
           :options="timeOptions"
           :show-checkmark="false"
           size="large"
           @update:value="handleTimeChange" />
         <n-select
-          class="w-[128px] shrink-0"
+          class="col-span-2 w-full min-[375px]:col-span-1 sm:w-[128px] sm:shrink-0"
           :value="sortSelected"
           :options="sortOptions"
           :show-checkmark="false"
           size="large"
           @update:value="handleSortChange" />
-        <n-button type="primary" size="large" class="shrink-0 px-6" :loading="searching" @click="runSearch(1)">
+        <n-button
+          type="primary"
+          size="large"
+          class="col-span-2 w-full min-[375px]:col-span-3 sm:w-auto sm:shrink-0 sm:px-6"
+          :loading="searching"
+          @click="runSearch(1)">
           <template #icon>
             <n-icon :size="18"><PhMagnifyingGlass /></n-icon>
           </template>
@@ -201,7 +206,7 @@ function clearSearch() {
     <div class="min-h-0 flex-1 overflow-auto px-4 pb-4 lg:px-6">
       <div
         v-if="searching && store.searchResult === undefined"
-        class="grid grid-cols-2 gap-4 sm:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5">
+        class="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-5 2xl:grid-cols-6">
         <div v-for="index in 10" :key="index" class="overflow-hidden rounded-2xl border border-[#e9edf2] bg-white">
           <n-skeleton height="220px" :sharp="false" />
           <div class="p-3">
@@ -245,7 +250,7 @@ function clearSearch() {
           <span v-if="searchPageCount > 1" class="text-[#cbd5e1]">·</span>
           <span v-if="searchPageCount > 1">第 {{ searchPage }} / {{ searchPageCount }} 页</span>
         </div>
-        <div class="grid grid-cols-2 gap-4 sm:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5">
+        <div class="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-5 2xl:grid-cols-6">
           <ComicCard
             v-for="comicInSearch in store.searchResult.content"
             :key="comicInSearch.id"

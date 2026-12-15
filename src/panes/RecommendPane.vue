@@ -149,19 +149,19 @@ onMounted(() => {
   <div class="flex h-full flex-col">
     <div class="shrink-0 border-b border-[#e9edf2] bg-white px-4 py-3 lg:px-6">
       <div class="flex flex-wrap items-center gap-3">
-        <div class="flex items-center gap-0.5 rounded-xl bg-[#f4f6f9] p-1">
+        <div class="flex max-w-full items-center gap-0.5 overflow-x-auto rounded-xl bg-[#f4f6f9] p-1">
           <button
             v-for="item in modes"
             :key="item.value"
             type="button"
-            class="flex h-8 items-center gap-1.5 rounded-lg border-0 px-3 text-[12px] font-600 transition-colors"
+            class="flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border-0 px-2 text-[12px] font-600 transition-colors sm:px-3"
             :class="
               mode === item.value
                 ? 'bg-white text-[#e85d04] shadow-sm'
                 : 'bg-transparent text-[#64748b] hover:text-[#162033]'
             "
             @click="selectMode(item.value)">
-            <n-icon :size="15" :class="mode === item.value ? 'text-[#f97316]' : 'text-[#94a3b8]'">
+            <n-icon :size="15" class="shrink-0" :class="mode === item.value ? 'text-[#f97316]' : 'text-[#94a3b8]'">
               <component :is="item.icon" />
             </n-icon>
             {{ item.label }}
@@ -197,7 +197,7 @@ onMounted(() => {
     </div>
 
     <div class="min-h-0 flex-1 overflow-auto px-4 py-4 lg:px-6">
-      <div v-if="showSkeleton" class="grid grid-cols-2 gap-4 sm:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5">
+      <div v-if="showSkeleton" class="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-5 2xl:grid-cols-6">
         <div v-for="index in 10" :key="index" class="overflow-hidden rounded-2xl border border-[#e9edf2] bg-white">
           <n-skeleton height="220px" :sharp="false" />
           <div class="p-3">
@@ -236,7 +236,7 @@ onMounted(() => {
       </div>
 
       <template v-else>
-        <div class="grid grid-cols-2 gap-4 sm:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5">
+        <div class="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-5 2xl:grid-cols-6">
           <ComicCard
             v-for="(comicInSearch, index) in currentResult.content"
             :key="comicInSearch.id"

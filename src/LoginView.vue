@@ -37,7 +37,8 @@ async function submit() {
 </script>
 
 <template>
-  <div class="relative flex min-h-screen items-center justify-center overflow-hidden bg-[#f5f6f8] px-4 py-10">
+  <div
+    class="relative flex min-h-screen items-center justify-center overflow-hidden bg-[#f5f6f8] px-4 pt-[calc(2.5rem+env(safe-area-inset-top))] pb-[calc(2.5rem+env(safe-area-inset-bottom))]">
     <div
       class="pointer-events-none absolute -left-24 top-[-120px] h-[360px] w-[360px] rounded-full bg-orange-300/25 blur-3xl" />
     <div
