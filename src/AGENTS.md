@@ -22,4 +22,7 @@ Vue 3 + TypeScript + Pinia + Naive UI + UnoCSS。构建产物是纯静态文件�
 - 新增接口先改后端，再同步 `bindings.ts` 类型与命令映射。
 - SSE 事件通过 `components/DownloadEventsBridge.vue` 等桥接组件写入 store，不要在每个页面重复订阅。
 - 样式优先使用 Naive UI 组件与 UnoCSS 原子类；阅读器有独立手势与全屏逻辑，改动要兼顾手机/平板。
-- 修改后执行 `pnpm test`（Vitest 纯逻辑测试）和 `pnpm run build`（含 `vue-tsc` 类型检查）。
+- 响应式约定：`<640px` 为手机，卡片 2 列；`sm` 起 3 列，`md` 起 4 列，`xl` 起 5 列，`2xl` 起 6 列。侧栏在 `lg` 以下收起为抽屉，工具栏在手机端必须换行或改成网格，不能产生横向滚动。
+- 顶部栏和阅读器使用 `env(safe-area-inset-*)` 适配刘海屏；`index.html` 的 viewport 已开启 `viewport-fit=cover`，新增全屏层时不要写死高度。
+- 阅读器点击分区逻辑在 `panes/ReaderPane/readerGestures.ts`，有独立 Vitest 用例；修改分区比例、RTL 或切章区域时要同步测试。
+- 修改后执行 `pnpm test`（Vitest 纯逻辑测试）和 `pnpm run build`（含 `vue-tsc` 类型检查）；布局改动至少检查 320px、390px、834px、1440px 四种宽度无横向溢出。
