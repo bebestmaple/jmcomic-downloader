@@ -16,7 +16,8 @@ export function readerTapAction(
   direction: 'ltr' | 'rtl',
   chapterZones = true,
 ): ReaderTapAction {
-  const clamped = Math.min(Math.max(ratio, 0), 1)
+  // 点击区域宽度异常时比例为 NaN，按中间点击处理，避免误触发切章。
+  const clamped = Number.isFinite(ratio) ? Math.min(Math.max(ratio, 0), 1) : 0.5
   if (!chapterZones) {
     if (clamped < 0.3) {
       return direction === 'rtl' ? 'nextPage' : 'previousPage'
