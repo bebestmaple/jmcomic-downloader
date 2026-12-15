@@ -1706,4 +1706,67 @@ mod coverage_tests {
         assert_eq!(tasks.len(), 1);
         assert_eq!(tasks[0].chapter_id, 105);
     }
+    /// 测试用例：空状态查询、缺失配置重建与数据库备份轮转。
+    #[test]
+    fn 空状态查询与备份轮转() {
+        let (dir, db) = open_db();
+        assert!(db.update_status_last_checked_at().unwrap().is_none());
+        assert!(db.app_state_get("missing").unwrap().is_none());
+
+        // 删除默认配置后重新打开数据库，应重新写入默认配置。
+        {
+            let conn = db.lock().unwrap();
+            conn.execute("DELETE FROM settings", []).unwrap();
+        }
+        let db_path = db.path.clone();
+        drop(db);
+        let paths = crate::test_support::test_paths(dir.path());
+        let reopened = Database::open(&db_path, &paths).unwrap();
+        assert!(reopened.app_state_get("missing").unwrap().is_none());
+        drop(reopened);
+
+        // 不存在的数据库文件不需要备份。
+        backup_database(&dir.path().join("missing.db")).unwrap();
+
+        // 备份文件超过 3 个时轮转删除最旧的。
+        let parent = db_path.parent().unwrap();
+        let file_name = db_path.file_name().unwrap().to_string_lossy();
+        for index in 0..6 {
+            std::fs::write(parent.join(format!("{file_name}.bak-00000{index}")), b"x").unwrap();
+        }
+        backup_database(&db_path).unwrap();
+        let backups = std::fs::read_dir(parent)
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|entry| {
+                entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with(&format!("{file_name}.bak-"))
+            })
+            .count();
+        assert_eq!(backups, 3);
+    }
+
+    /// 测试用例：压缩快照解压成功但 JSON 非法时跳过该任务。
+    #[test]
+    fn 快照解析失败时跳过任务() {
+        let (_dir, db) = open_db();
+        let chapter = sample_task(200);
+        let chapter_json =
+            encode_task_json(&serde_json::to_string(&chapter.chapter_info).unwrap()).unwrap();
+        {
+            let conn = db.lock().unwrap();
+            conn.execute(
+                "INSERT INTO download_tasks
+                    (chapter_id, comic_id, comic_name, comic_json, chapter_json, state,
+                     downloaded_img_count, total_img_count, error, created_at, updated_at)
+                 VALUES (200, 7, '漫画', ?1, ?2, 'Pending', 0, 0, NULL, 1, 1)",
+                params![encode_task_json("not-json").unwrap(), chapter_json],
+            )
+            .unwrap();
+        }
+        assert!(db.load_tasks().unwrap().is_empty());
+    }
+
 }

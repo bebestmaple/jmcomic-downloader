@@ -504,3 +504,59 @@ fn merge_pdf_file(chapter_pdf_paths: Vec<PathBuf>, pdf_path: &Path) -> eyre::Res
         .wrap_err(format!("保存`{}`失败", pdf_path.display()))?;
     Ok(())
 }
+
+#[cfg(test)]
+mod coverage_tests {
+    use super::*;
+    use crate::test_support::MockEnv;
+
+    /// 测试用例：同一本漫画导出锁被占用时直接报错，且不阻塞。
+    #[test]
+    fn 导出锁占用时立即失败() {
+        let env = MockEnv::new();
+        let comic = Comic {
+            id: 9001,
+            name: "锁测试".to_string(),
+            ..Default::default()
+        };
+        assert!(env.app.app.get_export_lock().try_acquire(comic.id));
+        let err = pdf(&env.app.app, &comic).unwrap_err().to_string();
+        assert!(err.contains("正在导出"));
+        let err = pdf_chapters(&env.app.app, &comic, vec![1])
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("正在导出"));
+        env.app.app.get_export_lock().release(comic.id);
+    }
+
+    /// 测试用例：空漫画导出失败时触发合并错误事件并释放导出锁。
+    #[test]
+    fn 空漫画导出失败后释放锁() {
+        let env = MockEnv::new();
+        let comic = Comic {
+            id: 9002,
+            name: "空漫画".to_string(),
+            ..Default::default()
+        };
+        assert!(pdf(&env.app.app, &comic).is_err());
+        assert!(env.app.app.get_export_lock().try_acquire(comic.id));
+        env.app.app.get_export_lock().release(comic.id);
+    }
+
+    /// 测试用例：生成 PDF 时跳过不存在的图片，正常图片仍能写入。
+    #[test]
+    fn 生成PDF跳过缺失图片() {
+        let root = std::env::temp_dir().join(format!("jmcomic-pdf-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let image_path = root.join("001.png");
+        let image = image::RgbaImage::from_pixel(4, 4, image::Rgba([10, 20, 30, 255]));
+        image.save(&image_path).unwrap();
+        let pdf_path = root.join("out.pdf");
+        create_pdf(vec![root.join("missing.jpg"), image_path], &pdf_path).unwrap();
+        assert!(pdf_path.is_file());
+        assert!(std::fs::metadata(&pdf_path).unwrap().len() > 0);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+}
+

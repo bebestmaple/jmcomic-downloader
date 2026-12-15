@@ -611,4 +611,15 @@ mod unit_tests {
         let mut empty = None;
         handle_delete_receiver_change(&mut empty).await;
     }
+    /// 分块数量：未混淆、固定 10 块、按 MD5 取模的 10/8 块分支。
+    #[test]
+    fn calculate_block_num_covers_scramble_ranges() {
+        assert_eq!(calculate_block_num(1_000_000, 100, "0001.jpg"), 0);
+        assert_eq!(calculate_block_num(0, 268_849, "0001.jpg"), 10);
+        let value = calculate_block_num(0, 300_000, "0001.jpg");
+        assert!(value >= 2 && value <= 20 && value % 2 == 0);
+        let value = calculate_block_num(0, 500_000, "0001.jpg");
+        assert!(value >= 2 && value <= 16 && value % 2 == 0);
+    }
+
 }

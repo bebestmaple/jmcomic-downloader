@@ -550,4 +550,42 @@ mod e2e_tests {
         });
     }
 
+    /// 始终失败的任务存储，用于覆盖创建与进度持久化的异常分支。
+    struct FailingStore;
+
+    impl crate::task::TaskStore for FailingStore {
+        fn upsert_task(&self, _record: &crate::task::TaskRecord) -> eyre::Result<()> {
+            Err(eyre::eyre!("模拟写入失败"))
+        }
+        fn update_task_progress(
+            &self,
+            _chapter_id: i64,
+            _state: crate::downloader::download_task_state::DownloadTaskState,
+            _downloaded: u32,
+            _total: u32,
+        ) -> eyre::Result<()> {
+            Err(eyre::eyre!("模拟进度写入失败"))
+        }
+        fn delete_task(&self, _chapter_id: i64) -> eyre::Result<()> {
+            Err(eyre::eyre!("模拟删除失败"))
+        }
+        fn load_tasks(&self) -> eyre::Result<Vec<crate::task::TaskRecord>> {
+            Ok(Vec::new())
+        }
+    }
+
+    #[test]
+    fn create_and_run_with_failing_store() {
+        let env = MockEnv::new();
+        env.app.app.set_task_store(std::sync::Arc::new(FailingStore));
+        env.app.block_on(async {
+            let manager = env.app.app.download_manager_ref();
+            manager
+                .create_download_tasks(comic(21, "持久化失败", &[211]), &[211])
+                .expect("批量任务创建不应因单条持久化失败而中断");
+            let task = manager.download_tasks.read().get(&211).cloned().expect("登记");
+            let _ = wait_final_state(&task).await;
+        });
+    }
+
 }
