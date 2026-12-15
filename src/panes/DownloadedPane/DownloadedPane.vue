@@ -303,7 +303,7 @@ function useDropdown() {
 <template>
   <div v-if="store.config !== undefined" class="flex h-full flex-col">
     <div class="shrink-0 px-4 pb-2 pt-3 lg:px-6 lg:pt-4">
-      <div class="flex flex-wrap items-center gap-2">
+      <div class="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center">
         <div class="w-full shrink-0 sm:w-[260px]">
           <n-input
             v-model:value="query"
@@ -317,20 +317,25 @@ function useDropdown() {
           </n-input>
         </div>
 
-        <n-select
-          v-model:value="sortMode"
-          size="small"
-          :options="sortOptions"
-          class="w-[150px] shrink-0"
-          title="最近/最早下载按漫画目录元数据文件的修改时间排序" />
+        <!-- 手机端排序、全选、更新库存共处一行，排序框按剩余宽度收缩，避免工具栏拆成三行。 -->
+        <div class="flex min-w-0 items-center gap-2">
+          <n-select
+            v-model:value="sortMode"
+            size="small"
+            :options="sortOptions"
+            class="min-w-[104px] flex-1 sm:w-[150px] sm:flex-none"
+            title="最近/最早下载按漫画目录元数据文件的修改时间排序" />
 
-        <span class="hidden text-[11px] text-[#8a94a6] sm:inline">共 {{ filteredComics.length }} 本</span>
+          <span class="hidden shrink-0 text-[11px] text-[#8a94a6] sm:inline">
+            共 {{ filteredComics.length }} 本
+          </span>
 
-        <div class="ml-auto flex items-center gap-1.5">
-          <n-button size="small" quaternary :disabled="currentPageComics.length === 0" @click="selectAllOnPage">
-            全选本页
-          </n-button>
-          <update-downloaded-comics-button />
+          <div class="ml-auto flex shrink-0 items-center gap-1.5">
+            <n-button size="small" quaternary :disabled="currentPageComics.length === 0" @click="selectAllOnPage">
+              全选本页
+            </n-button>
+            <update-downloaded-comics-button />
+          </div>
         </div>
       </div>
 
@@ -385,7 +390,7 @@ function useDropdown() {
 
       <div
         v-else
-        class="downloaded-pane-selection-container grid select-none grid-cols-2 gap-3 sm:grid-cols-3 sm:gap-4 md:grid-cols-4 xl:grid-cols-5 2xl:grid-cols-6"
+        class="downloaded-pane-selection-container grid select-none grid-cols-2 gap-3 sm:grid-cols-3 sm:gap-4 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 2xl:grid-cols-6"
         @contextmenu="showDropdown">
         <DownloadedComicCard
           v-for="comic in currentPageComics"

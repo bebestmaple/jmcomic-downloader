@@ -1,7 +1,7 @@
 <script setup lang="tsx">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { commands } from './bindings.ts'
-import { NAvatar, NButton, NDropdown, NDrawer, NDrawerContent, NIcon, useMessage } from 'naive-ui'
+import { NAvatar, NButton, NDropdown, NIcon, useMessage } from 'naive-ui'
 import type { DropdownOption } from 'naive-ui'
 import LoginDialog from './dialogs/LoginDialog.vue'
 import RecommendPane from './panes/RecommendPane.vue'
@@ -11,13 +11,15 @@ import ChapterPane from './panes/ChapterPane/ChapterPane.vue'
 import ProgressesPane from './panes/ProgressesPane/ProgressesPane.vue'
 import FavoritePane from './panes/FavoritePane.vue'
 import AboutDialog from './dialogs/AboutDialog.vue'
-import { PhCaretDown, PhDownloadSimple, PhGearSix, PhList } from '@phosphor-icons/vue'
+import { PhCaretDown, PhDownloadSimple, PhGearSix } from '@phosphor-icons/vue'
 import DownloadedPane from './panes/DownloadedPane/DownloadedPane.vue'
 import { useStore } from './store.ts'
 import LogDialog from './dialogs/LogDialog.vue'
 import WeeklyPane from './panes/WeeklyPane.vue'
 import SettingsDialog from './dialogs/SettingsDialog/SettingsDialog.vue'
 import AppNav from './components/AppNav.vue'
+import MobileTabBar from './components/MobileTabBar.vue'
+import MobileMoreSheet from './components/MobileMoreSheet.vue'
 import DownloadEventsBridge from './components/DownloadEventsBridge.vue'
 import ReaderPane from './panes/ReaderPane/ReaderPane.vue'
 import type { CurrentTabName } from './types.ts'
@@ -51,7 +53,7 @@ async function restoreJmProfile() {
 const loginDialogShowing = ref(false)
 const aboutDialogShowing = ref(false)
 const logViewerShowing = ref(false)
-const mobileNavShowing = ref(false)
+const moreSheetShowing = ref(false)
 
 // 配置项较多，输入过程中合并短时间内的连续修改，避免每次按键都写 SQLite。
 let saveConfigTimer: number | undefined
@@ -150,10 +152,15 @@ function handleUserMenu(key: string | number) {
   }
 }
 
-/** 切换主页面，并关闭移动端导航抽屉。 */
+/** 切换主页面，并关闭手机端“更多”面板。 */
 function selectTab(tab: CurrentTabName) {
   store.currentTabName = tab
-  mobileNavShowing.value = false
+  moreSheetShowing.value = false
+}
+
+/** 打开设置弹窗；手机端“更多”面板和右上角菜单都走这里。 */
+function openSettingsDialog() {
+  store.settingsDialogShowing = true
 }
 
 /** 打开 JM 账号登录弹窗。 */
@@ -182,7 +189,7 @@ onUnmounted(() => {
   <div v-if="store.config !== undefined" class="flex h-[100dvh] overflow-hidden bg-[#f5f6f8] text-[#172033]">
     <DownloadEventsBridge />
 
-    <aside class="hidden w-[236px] shrink-0 lg:flex">
+    <aside class="hidden w-[76px] shrink-0 md:flex lg:w-[236px]">
       <AppNav
         :current-tab="store.currentTabName"
         :picked-comic-name="store.pickedComic?.name"
@@ -194,12 +201,6 @@ onUnmounted(() => {
     <div class="flex min-w-0 flex-1 flex-col">
       <header
         class="z-10 flex h-[calc(4rem+env(safe-area-inset-top))] shrink-0 items-center gap-3 border-b border-[#e9edf2] bg-white/95 px-3 pt-[env(safe-area-inset-top)] backdrop-blur lg:px-6">
-        <n-button quaternary circle class="lg:hidden" aria-label="打开导航" @click="mobileNavShowing = true">
-          <template #icon>
-            <n-icon :size="20"><PhList /></n-icon>
-          </template>
-        </n-button>
-
         <div class="min-w-0 flex-1">
           <h1 class="truncate text-[16px] font-700 tracking-tight text-[#162033]">{{ pageMeta.title }}</h1>
           <p class="mt-0.5 truncate text-[11px] leading-4 text-[#8a94a6]">{{ pageMeta.subtitle }}</p>
@@ -224,7 +225,7 @@ onUnmounted(() => {
           </span>
         </button>
 
-        <n-button quaternary circle aria-label="设置" title="设置" @click="store.settingsDialogShowing = true">
+        <n-button quaternary circle aria-label="设置" title="设置" @click="openSettingsDialog">
           <template #icon>
             <n-icon :size="20"><PhGearSix /></n-icon>
           </template>
@@ -264,18 +265,25 @@ onUnmounted(() => {
         <ProgressesPane v-else-if="store.currentTabName === 'progress'" />
         <ChapterPane v-else-if="store.currentTabName === 'chapter'" />
       </main>
+
+      <MobileTabBar
+        :current-tab="store.currentTabName"
+        :active-task-count="activeTaskCount"
+        @select="selectTab"
+        @more="moreSheetShowing = true" />
     </div>
 
-    <n-drawer v-model:show="mobileNavShowing" placement="left" :width="280">
-      <n-drawer-content body-content-style="padding: 0; height: 100%;" :native-scrollbar="true">
-        <AppNav
-          :current-tab="store.currentTabName"
-          :picked-comic-name="store.pickedComic?.name"
-          :picked-comic-id="store.pickedComic?.id"
-          :active-task-count="activeTaskCount"
-          @select="selectTab" />
-      </n-drawer-content>
-    </n-drawer>
+    <MobileMoreSheet
+      v-model:showing="moreSheetShowing"
+      :current-tab="store.currentTabName"
+      :picked-comic-name="store.pickedComic?.name"
+      :picked-comic-id="store.pickedComic?.id"
+      :active-task-count="activeTaskCount"
+      @select="selectTab"
+      @settings="openSettingsDialog"
+      @logs="logViewerShowing = true"
+      @about="aboutDialogShowing = true"
+      @logout="logout()" />
 
     <LoginDialog v-model:showing="loginDialogShowing" />
     <SettingsDialog v-model:showing="store.settingsDialogShowing" />

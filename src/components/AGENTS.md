@@ -4,7 +4,10 @@
 
 | 文件 | 作用 |
 | --- | --- |
-| `AppNav.vue` | 顶部/侧边导航（推荐、搜索、书架、收藏、每周、库存、任务）与当前漫画入口；章节详情不占导航项 |
+| `AppNav.vue` | 侧边导航（推荐、搜索、书架、收藏、每周、库存、任务）与当前漫画入口；`md`–`lg` 收缩成图标栏，`lg` 起显示完整文案；章节详情不占导航项 |
+| `navItems.ts` | 导航项唯一数据源：`NAV_ITEMS`、手机主标签 `MOBILE_PRIMARY_TABS`、`findNavItem`；新增页面只改这里 |
+| `MobileTabBar.vue` | 手机（`<md`）底部标签栏：推荐/书架/搜索/库存 + “更多”，带任务小红点与安全区适配 |
+| `MobileMoreSheet.vue` | 手机“更多”底部面板：收藏夹、每周必看、下载任务、当前漫画、设置/日志/关于/退出登录 |
 | `ComicCard.vue` | 漫画网格卡片（封面、标题、下载状态、操作） |
 | `DownloadAllFavoriteButton.vue` | 一键下载收藏夹按钮与运行状态 |
 | `DownloadEventsBridge.vue` | 订阅下载/导出 SSE 并同步 store |

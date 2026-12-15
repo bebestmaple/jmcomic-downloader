@@ -136,3 +136,14 @@ select {
     display: none;
   }
 }
+
+/* 手机屏幕放不下“页码 + 跳页输入框”，隐藏跳页控件只保留页码，避免整页出现横向滚动。 */
+@media (max-width: 640px) {
+  .n-pagination .n-pagination-quick-jumper {
+    display: none;
+  }
+
+  .n-pagination {
+    justify-content: center;
+  }
+}

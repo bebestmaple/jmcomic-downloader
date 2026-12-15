@@ -206,7 +206,7 @@ function clearSearch() {
     <div class="min-h-0 flex-1 overflow-auto px-4 pb-4 lg:px-6">
       <div
         v-if="searching && store.searchResult === undefined"
-        class="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-5 2xl:grid-cols-6">
+        class="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 2xl:grid-cols-6">
         <div v-for="index in 10" :key="index" class="overflow-hidden rounded-2xl border border-[#e9edf2] bg-white">
           <n-skeleton height="220px" :sharp="false" />
           <div class="p-3">
@@ -250,7 +250,7 @@ function clearSearch() {
           <span v-if="searchPageCount > 1" class="text-[#cbd5e1]">·</span>
           <span v-if="searchPageCount > 1">第 {{ searchPage }} / {{ searchPageCount }} 页</span>
         </div>
-        <div class="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-5 2xl:grid-cols-6">
+        <div class="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 2xl:grid-cols-6">
           <ComicCard
             v-for="comicInSearch in store.searchResult.content"
             :key="comicInSearch.id"

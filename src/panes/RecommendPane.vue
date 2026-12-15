@@ -197,7 +197,7 @@ onMounted(() => {
     </div>
 
     <div class="min-h-0 flex-1 overflow-auto px-4 py-4 lg:px-6">
-      <div v-if="showSkeleton" class="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-5 2xl:grid-cols-6">
+      <div v-if="showSkeleton" class="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 2xl:grid-cols-6">
         <div v-for="index in 10" :key="index" class="overflow-hidden rounded-2xl border border-[#e9edf2] bg-white">
           <n-skeleton height="220px" :sharp="false" />
           <div class="p-3">
@@ -236,7 +236,7 @@ onMounted(() => {
       </div>
 
       <template v-else>
-        <div class="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-5 2xl:grid-cols-6">
+        <div class="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 2xl:grid-cols-6">
           <ComicCard
             v-for="(comicInSearch, index) in currentResult.content"
             :key="comicInSearch.id"
