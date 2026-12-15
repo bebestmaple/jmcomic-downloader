@@ -22,4 +22,4 @@ Vue 3 + TypeScript + Pinia + Naive UI + UnoCSS。构建产物是纯静态文件�
 - 新增接口先改后端，再同步 `bindings.ts` 类型与命令映射。
 - SSE 事件通过 `components/DownloadEventsBridge.vue` 等桥接组件写入 store，不要在每个页面重复订阅。
 - 样式优先使用 Naive UI 组件与 UnoCSS 原子类；阅读器有独立手势与全屏逻辑，改动要兼顾手机/平板。
-- 修改后执行 `pnpm run build`（含 `vue-tsc` 类型检查）。
+- 修改后执行 `pnpm test`（Vitest 纯逻辑测试）和 `pnpm run build`（含 `vue-tsc` 类型检查）。
