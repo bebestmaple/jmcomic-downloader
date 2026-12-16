@@ -1,6 +1,7 @@
 //! 入口进程级测试：启动真实二进制、健康检查与优雅退出。
 
 use std::{
+    fs::File,
     io::{Read, Write},
     net::{TcpListener, TcpStream},
     path::{Path, PathBuf},
@@ -135,5 +136,84 @@ fn reset_password_subcommand_runs() {
         .output()
         .expect("执行重置密码");
     assert!(!failed.status.success());
+    let _ = std::fs::remove_dir_all(root);
+}
+
+/// 生成一份带正确 SHA-256 清单的测试备份 ZIP。
+fn write_backup_zip(path: &Path, db_bytes: &[u8]) {
+    use sha2::{Digest, Sha256};
+
+    let digest = Sha256::digest(db_bytes);
+    let sha256: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+    let manifest = format!(
+        r#"{{"formatVersion":2,"createdAt":"2026-01-01T00:00:00+08:00","appVersion":"test","files":[{{"path":"db/jmcomic.db","sizeBytes":{},"sha256":"{}"}}],"includesSecretKey":false,"restoreHint":"hint"}}"#,
+        db_bytes.len(),
+        sha256
+    );
+    let file = File::create(path).unwrap();
+    let mut writer = zip::ZipWriter::new(file);
+    let options =
+        zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+    writer.start_file("manifest.json", options).unwrap();
+    writer.write_all(manifest.as_bytes()).unwrap();
+    writer.start_file("db/jmcomic.db", options).unwrap();
+    writer.write_all(db_bytes).unwrap();
+    writer.finish().unwrap();
+}
+
+/// 恢复备份子命令校验参数、恢复数据库，并在归档损坏时保留现有数据。
+#[test]
+fn restore_backup_subcommand_restores_database_and_validates_archive() {
+    let root = temp_root("restore-cli");
+    let db_bytes = b"SQLite format 3\0restored-from-cli";
+    let archive = root.join("backup.zip");
+    write_backup_zip(&archive, db_bytes);
+
+    // 子命令错误信息需要读取 stderr/stdout，因此不复用把输出重定向到 null 的 command()。
+    let restore_command = |root: &Path| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_jmcomic-server"));
+        cmd.env("DATA_DIR", root.join("data"))
+            .env("DOWNLOAD_DIR", root.join("downloads"))
+            .env("EXPORT_DIR", root.join("exports"))
+            .env("STATIC_DIR", root.join("static"))
+            .env("DB_PATH", root.join("data/db/jmcomic.sqlite"))
+            .arg("restore-backup");
+        cmd
+    };
+
+    // 缺少参数或传入多余参数都返回用法错误；进程不会启动 HTTP 服务。
+    let missing = restore_command(&root).output().expect("执行恢复命令");
+    assert!(!missing.status.success());
+    assert!(String::from_utf8_lossy(&missing.stderr).contains("用法"));
+
+    let extra = restore_command(&root)
+        .arg(&archive)
+        .arg("extra")
+        .output()
+        .expect("执行恢复命令");
+    assert!(!extra.status.success());
+    assert!(String::from_utf8_lossy(&extra.stderr).contains("用法"));
+
+    let success = restore_command(&root)
+        .arg(&archive)
+        .output()
+        .expect("执行恢复命令");
+    assert!(
+        success.status.success(),
+        "恢复失败: {}",
+        String::from_utf8_lossy(&success.stderr)
+    );
+    assert!(String::from_utf8_lossy(&success.stdout).contains("备份恢复完成"));
+    let db_path = root.join("data/db/jmcomic.sqlite");
+    assert_eq!(std::fs::read(&db_path).unwrap(), db_bytes);
+
+    // 篡改归档中的数据库内容后恢复失败，现有数据库保持不变。
+    std::fs::write(&archive, b"not a zip").unwrap();
+    let failed = restore_command(&root)
+        .arg(&archive)
+        .output()
+        .expect("执行恢复命令");
+    assert!(!failed.status.success());
+    assert_eq!(std::fs::read(&db_path).unwrap(), db_bytes);
     let _ = std::fs::remove_dir_all(root);
 }

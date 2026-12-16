@@ -10,13 +10,14 @@
 | `lib.rs` | 模块导出、`build_router`、监听地址解析 |
 | `router.rs` | 路由表、安全响应头、SPA 回退、健康检查 |
 | `routes.rs` | 配置、JM 代理、下载任务、库存、导出、日志、同步、存储接口 |
+| `backup.rs` | 完整备份清单 v2 与 SHA-256 校验、ZIP 构建、备份归档校验与原子恢复 |
 | `library.rs` | 本地库存删除：整本/章节目录校验与删除、活动任务拦截、进度/缓存清理、审计 |
 | `reader.rs` | 阅读页面清单、图片流、封面缩略图、转码缓存、阅读进度、继续阅读游标分页 |
 | `cache.rs` | 上游只读浏览接口的短 TTL 内存缓存（`UPSTREAM_CACHE_TTL_SEC`，默认 60 秒，0 禁用） |
 | `storage.rs` | 各数据目录存储占用统计、60 秒单飞缓存与文件系统磁盘余量/低空间判定 |
 | `auth.rs` | 管理员创建、登录、会话、限流、改密、重置密码 |
 | `db.rs` | SQLite 表结构、迁移、配置/用户/会话/任务/进度/审计读写 |
-| `config_service.rs` | 配置读写、字段加密、旧配置迁移与脱敏 |
+| `config_service.rs` | 配置读写、字段加密、旧配置迁移与脱敏、`LOW_RESOURCE_MODE` 预设接入 |
 | `maintenance.rs` | 启动清理、每日维护、手动清理（导出/备份/缓存/临时文件）与清理报告 |
 | `state.rs` | `ServerState`、后台任务单飞锁、任务类型 |
 | `error.rs` | 统一 JSON 错误与权限提示 |
@@ -31,7 +32,7 @@
 - 阅读图片和封面缩略图缓存位于 `<data>/cache/reader-images`，可按 TTL/容量清理。
 - 继续阅读用 `(updated_at, comic_id)` 游标分页；接口返回 `items`/`hasMore`/`nextCursor`，不要改回 offset。
 - 上游只读接口结果可进 `state.upstream_cache`；登录、清凭据、同步收藏夹、保存配置后要清空缓存，失败响应不缓存。
-- 完整备份接口 `/api/v1/admin/backup` 输出 ZIP（`manifest.json` + `db/jmcomic.db` + `secrets/jm.key`），不是裸 SQLite 文件。
+- 完整备份接口 `/api/v1/admin/backup` 输出 ZIP（`manifest.json` + `db/jmcomic.db` + `secrets/jm.key`），不是裸 SQLite 文件；`manifest.json` 为 `formatVersion=2`，每个条目含 `sizeBytes` 与 `sha256`。恢复走 `bootstrap.rs::restore_backup_command` / `backup.rs::restore_backup_archive`，需要先停服获取实例锁，兼容 v1 旧归档。
 - 存储接口：`GET /api/v1/admin/storage` 返回各分区占用、下载目录所在磁盘容量与 `lowSpace` 标记；详情来自 `state.storage_cache`（60 秒 TTL，过期后台单飞刷新），清理缓存或删除漫画后要 `invalidate()`。`POST /api/v1/admin/storage/cleanup` 按当前保留策略手动清理并写审计。
 - 库存删除接口：`DELETE /api/v1/library/comics/:comic_id` 删除整本，`DELETE /api/v1/library/comics/:comic_id/chapters/:chapter_id` 删除单章，由 `library.rs` 实现；存在活动下载任务返回 409 `download_in_progress`，目标必须 canonicalize 后位于允许根目录，成功后清理阅读进度、内存阅读缓存、封面缓存（整本）与存储缓存，已导出文件不动。
 - 安全响应头由 `router.rs::apply_security_headers` 统一添加：除 nosniff/X-Frame-Options/Referrer-Policy/Permissions-Policy 外还包含 CSP，允许同源脚本与内联样式、同源/data/blob 图片以及两个封面 CDN 域名；新增外链域必须同步更新 `CONTENT_SECURITY_POLICY`。

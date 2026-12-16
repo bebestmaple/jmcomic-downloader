@@ -16,7 +16,7 @@
 | 文件 | 作用 |
 | --- | --- |
 | `app.rs` | 应用级共享状态与配置热替换 |
-| `config.rs` | 配置结构、默认值、字段归一化 |
+| `config.rs` | 配置结构、默认值、字段归一化与 `LOW_RESOURCE_MODE` 低配预设 |
 | `paths.rs` | `AppPaths` 与 `DATA_DIR` 等环境变量 |
 | `jm_client.rs` | 登录、搜索、详情、收藏、章节、图片下载 |
 | `api_failover.rs` | 多域名探测、失败转移、首选线路记忆 |

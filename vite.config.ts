@@ -19,7 +19,6 @@ export default defineConfig(async () => ({
       output: {
         manualChunks: {
           vue: ['vue', 'pinia'],
-          naive: ['naive-ui'],
           icons: ['@phosphor-icons/vue'],
         },
       },

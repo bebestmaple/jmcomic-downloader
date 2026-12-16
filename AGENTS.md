@@ -43,6 +43,7 @@
 - API 统一在 `/api/v1` 下，错误返回 `{"error":{"code","message"}}`；前端依赖这个结构做提示和 401 跳转。
 - 实时进度用 SSE，不用 WebSocket：只有服务端单向推送，HTTP 反向代理更容易透传；客户端落后时发 `resync`，断线后重拉任务快照，不做事件回放。
 - 前端页面按标签懒挂载，下载/导出进度统一走 SSE 桥接组件，不在每个页面重复订阅。
+- Vite 只固定拆分 `vue`/`pinia` 与图标库分块，不把 `naive-ui` 整包打成单 chunk，让组件按页面懒加载拆包并避免 500KB 警告。
 
 ### 数据与任务生命周期
 
@@ -53,6 +54,7 @@
 - 维护任务启动时先跑一次，之后默认每 24 小时一次：孤儿临时目录 24 小时、临时 ZIP、过期导出、日志、7 天前已结束的下载快照、30 天前审计/导出记录。
 - 库存扫描支持 `dir_fmt` 允许的任意层级分类目录。现有递归扫描是为这个需求设计的，不要为了“更快”直接换成只扫一层；优化前先读 `utils.rs` 的扫描说明。
 - SQLite 使用 WAL；不要把数据库放在 NFS/SMB 等网络文件系统上。备份至少包含 `db/jmcomic.db` 与 `secrets/jm.key`。
+- 完整备份归档格式为 `formatVersion=2`：`manifest.json` 记录每个条目的 `path`/`sizeBytes`/`sha256`，构建时边写 ZIP 边流式计算摘要；实现集中在 `crates/jmcomic-server/src/backup.rs`。恢复命令 `jmcomic-server restore-backup <zip>` 需要服务停止（会获取实例锁），校验路径白名单、大小、SHA-256 与 SQLite 文件头后先暂存再原子替换，失败回滚且不改现有数据，兼容旧版 `formatVersion=1` 无校验归档。
 - 本地库存删除接口：`DELETE /api/v1/library/comics/:comic_id` 删除整本下载目录，`DELETE /api/v1/library/comics/:comic_id/chapters/:chapter_id` 只删除该章节目录。必须校验目标目录 canonicalize 后位于下载根目录/漫画目录内；存在 Pending/Downloading/Paused 任务时返回 409 `download_in_progress`。删除成功后同步清空阅读进度、内存阅读缓存、整本删除时清理封面缩略图缓存、写审计事件（`delete_downloaded_comic` / `delete_downloaded_chapter`）并失效存储概览缓存；已导出的 PDF/CBZ 不删除。
 
 ### 阅读器决策
@@ -67,14 +69,15 @@
 
 - 默认端口 `9063`；`SERVER_ADDR` 优先级高于 `PORT`。
 - 容器入口按 `PUID`/`PGID` 修正 `/data` 属主后降权运行；`auto` 只做浅层检查，避免每次启动遍历整库；`DATA_CHOWN=never` 可跳过。
+- `LOW_RESOURCE_MODE=true`（或 `1/yes/on`）会在配置加载与保存归一化后套用低配预设（`Config::apply_low_resource_preset`）：收敛并发、关闭转码、限制缓存与更新检查频率，且不会放大用户已设得更保守的值。
 - 镜像发布到 GHCR，支持 amd64/arm64；CI 对纯 Markdown 变更走 `paths-ignore`，紧急跳过可用 `[skip ci]`。
 - 当前主线是 `reader` 分支；`main`、`web` 是历史分支，不要在新功能上并行维护三套实现。
 
 ### 当前状态
 
 - 项目由 Tauri 桌面版改造而来；桌面壳、Tauri 命令和前端直连调用已移除，不要恢复。
-- `reader` 分支已具备：Web 登录、SQLite 配置与任务持久化、搜索/推荐/书架续读/收藏/每周、章节下载、CBZ/PDF 导出、库存扫描与删除（章节/整本/批量）、目录与 CBZ/ZIP 阅读、已下载漫画更新检查（只标注不下载）、存储概览（缓存 + 磁盘余量与低空间预警）、CSP 安全头、Playwright 冒烟与 Webtoon 接缝视觉回归、SSE 进度、Docker/GHCR 发布和完整目录文档。
-- 质量目标是 99% 覆盖率；新增或修改逻辑必须补测试，不要以“历史代码没测”为理由跳过。前端纯逻辑用 `pnpm test`（Vitest），后端用 `cargo test --workspace`。
+- `reader` 分支已具备：Web 登录、SQLite 配置与任务持久化、搜索/推荐/书架续读/收藏/每周、章节下载、CBZ/PDF 导出、库存扫描与删除（章节/整本/批量）、目录与 CBZ/ZIP 阅读、已下载漫画更新检查（只标注不下载）、存储概览（缓存 + 磁盘余量与低空间预警）、CSP 安全头、带 SHA-256 校验的备份与 `restore-backup` 命令、`LOW_RESOURCE_MODE` 低配预设、Playwright 冒烟与 Webtoon 接缝视觉回归、SSE 进度、Docker/GHCR 发布和完整目录文档。
+- 质量目标是 99% 覆盖率；新增或修改逻辑必须补测试，不要以“历史代码没测”为理由跳过。前端用 `pnpm test`（Vitest，纯逻辑测试默认 node 环境；需要挂载组件的测试在文件首行写 `// @vitest-environment happy-dom`，用 `@vue/test-utils` 并 mock `bindings.ts`），后端用 `cargo test --workspace`。
 - 后端覆盖率门禁为 `mkdir -p target/coverage && cargo llvm-cov --workspace --lcov --output-path target/coverage/lcov.info --ignore-run-fail && python3 scripts/coverage_gate.py target/coverage/lcov.info --min 99`。统计口径排除 `test_support.rs` 测试夹具；确实不可达的防御分支（锁中毒、并发竞态、平台专属分支、日志宏多行续行、测试专用断言等）可在行尾加 `// coverage-exclude: 原因` 标注，禁止用它掩盖可测逻辑，能补测试的优先补测试。
 - 明确不做：多用户、文件浏览、桌面端、元数据入库、内置 HTTPS、AVIF 服务端编码。
 - 更新检查只回答“站点有没有新章节”，绝不能顺手创建下载任务（那是 `POST /api/v1/downloaded/update` 的行为）；频率由 `comicUpdateCheckMinIntervalHours` / `BatchSize` / `DelaySec` / `CooldownMinutes` 控制，默认不自动跑（`AutoHours=0`）。

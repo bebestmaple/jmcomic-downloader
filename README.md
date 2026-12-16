@@ -153,6 +153,7 @@ Dockerfile 使用 BuildKit 缓存 Cargo 依赖和 pnpm 包；需要 Docker 23+�
 | `JM_SECRET_KEY` | 无 | Base64 编码的 32 字节密钥；不设置则自动生成 `jm.key` |
 | `COOKIE_SECURE` | `false` | 通过 HTTPS 反向代理访问时设为 `true` |
 | `TRUST_PROXY` | `false` | 仅当应用位于可信反向代理之后时设为 `true`，才会信任 `X-Real-IP` / `X-Forwarded-For` 作为登录限流来源；直连暴露时保持 `false` |
+| `LOW_RESOURCE_MODE` | `false` | 设为 `true` 时启用低配 NAS/ARM 预设：降低章节/图片/PDF 导出并发、关闭阅读转码、限制图片缓存与更新检查频率；用户已设置得更保守时不会反向放大 |
 
 ## 反向代理与 HTTPS
 
@@ -184,7 +185,9 @@ location / {
 
 ## 备份与升级
 
-也可以在 Web 设置页点击“下载完整备份”，后端会用 `VACUUM INTO` 生成一致性快照（包含 WAL 中尚未落盘的数据），并与 `secrets/jm.key` 一起打包为 ZIP（内含 `manifest.json`、`db/jmcomic.db`、`secrets/jm.key`），解压覆盖到 `data` 目录即可恢复。归档含凭据密钥，请妥善保管。
+也可以在 Web 设置页点击“下载完整备份”，后端会用 `VACUUM INTO` 生成一致性快照（包含 WAL 中尚未落盘的数据），并与 `secrets/jm.key` 一起打包为 ZIP。归档内 `manifest.json` 的 `formatVersion` 为 `2`，逐个记录 `db/jmcomic.db` 与 `secrets/jm.key` 的 `sizeBytes` 和 `sha256`，恢复前会校验大小、摘要与 SQLite 文件头。归档含凭据密钥，请妥善保管。
+
+恢复推荐先停止服务，再运行 `jmcomic-server restore-backup <备份.zip>`（Docker 部署见 `docs/deploy.md`）。命令会校验归档并原子替换数据库与密钥，兼容旧版无校验清单；也可以手动解压覆盖到 `data` 目录。
 
 升级前备份整个 `/data`，至少包含 `db/jmcomic.db` 和 `secrets/jm.key`。SQLite 使用 WAL 模式，在线备份请同时复制 `jmcomic.db`、`jmcomic.db-wal`、`jmcomic.db-shm`，或先停止容器再复制。不要将 SQLite 放在 NFS/SMB 等网络文件系统上。
 
@@ -195,7 +198,7 @@ location / {
 ```bash
 pnpm install
 pnpm run dev          # 前端，默认 http://localhost:5005
-pnpm test             # 前端纯逻辑测试（Vitest）
+pnpm test             # 前端纯逻辑与组件交互测试（Vitest + @vue/test-utils + happy-dom）
 DATA_DIR=./data cargo run -p jmcomic-server
 ```
 

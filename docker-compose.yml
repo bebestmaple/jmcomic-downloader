@@ -20,6 +20,8 @@ services:
       TRUST_PROXY: ${TRUST_PROXY:-false}
       # 上游搜索/推荐/排行/详情等只读接口的短缓存秒数，0 表示禁用
       UPSTREAM_CACHE_TTL_SEC: ${UPSTREAM_CACHE_TTL_SEC:-60}
+      # 低配 NAS/ARM（树莓派、香橙派、双核小内存）设为 true：自动压低并发、关闭图片转码并收紧缓存
+      LOW_RESOURCE_MODE: ${LOW_RESOURCE_MODE:-false}
       # 容器内运行用户；与宿主机数据目录属主保持一致即可，不需要手动 chown
       PUID: ${PUID:-1000}
       PGID: ${PGID:-1000}

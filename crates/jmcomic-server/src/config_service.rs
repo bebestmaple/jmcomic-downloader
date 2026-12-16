@@ -28,6 +28,18 @@ impl ConfigService {
         Self { db, paths, cipher }
     }
 
+    /// 读取 `LOW_RESOURCE_MODE` 环境变量，兼容常见布尔写法。
+    fn low_resource_mode_enabled() -> bool {
+        std::env::var("LOW_RESOURCE_MODE")
+            .map(|value| {
+                matches!(
+                    value.trim().to_ascii_lowercase().as_str(),
+                    "1" | "true" | "yes" | "on"
+                )
+            })
+            .unwrap_or(false)
+    }
+
     /// 从数据库加载配置；缺失或损坏时回退到默认值。
     pub fn load(&self) -> eyre::Result<Config> {
         let raw = self.db.load_config_json()?;
@@ -45,6 +57,10 @@ impl ConfigService {
         }
         config.apply_paths(&self.paths);
         config.normalize();
+        if Self::low_resource_mode_enabled() {
+            config.apply_low_resource_preset();
+            tracing::info!("低配资源预设已启用（LOW_RESOURCE_MODE）");
+        }
         Ok(config)
     }
 
@@ -93,6 +109,9 @@ impl ConfigService {
     pub fn save(&self, mut config: Config) -> eyre::Result<Config> {
         config.apply_paths(&self.paths);
         config.normalize();
+        if Self::low_resource_mode_enabled() {
+            config.apply_low_resource_preset();
+        }
         let existing = self.load()?;
         // JM 凭据只能由登录接口和清除接口修改，普通配置保存一律沿用数据库中的值。
         // 这样即使前端还拿着一份旧配置（或清空密码），也不会把凭据写回去。
@@ -262,6 +281,55 @@ mod tests {
         assert!(cleared.password.is_empty());
         assert!(service.load().unwrap().password.is_empty());
 
+        let _ = std::fs::remove_dir_all(&paths.data_dir);
+    }
+
+    /// 启用低配资源模式后加载与保存都会收敛到保守值。
+    #[test]
+    fn 低配资源模式加载与保存都会收敛配置() {
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+        let paths = temporary_paths();
+        let db = Database::open(&paths.db_path, &paths).unwrap();
+        let cipher = ConfigCipher::load_or_create(&paths.secrets_dir).unwrap();
+        let service = ConfigService::new(db, paths.clone(), cipher);
+
+        std::env::set_var("LOW_RESOURCE_MODE", "true");
+        let loaded = service.load().unwrap();
+        assert_eq!(loaded.chapter_concurrency, 2);
+        assert_eq!(loaded.img_concurrency, 4);
+        assert_eq!(loaded.create_pdf_concurrency, 1);
+        assert!(!loaded.reader_image_transcode_enabled);
+
+        let mut aggressive = loaded.clone();
+        aggressive.chapter_concurrency = 64;
+        aggressive.img_concurrency = 64;
+        aggressive.reader_image_transcode_enabled = true;
+        aggressive.reader_image_cache_max_mb = 4096;
+        let saved = service.save(aggressive).unwrap();
+        assert_eq!(saved.chapter_concurrency, 2);
+        assert_eq!(saved.img_concurrency, 4);
+        assert_eq!(saved.reader_image_cache_max_mb, 256);
+        assert!(!saved.reader_image_transcode_enabled);
+
+        // 关闭环境变量后，数据库里保存的是已经收敛后的值。
+        std::env::remove_var("LOW_RESOURCE_MODE");
+        let reloaded = service.load().unwrap();
+        assert_eq!(reloaded.chapter_concurrency, 2);
+        assert_eq!(reloaded.img_concurrency, 4);
+        assert!(!reloaded.reader_image_transcode_enabled);
+
+        // 常见非真值写法与大小写兼容。
+        for (raw, enabled) in [
+            ("1", true),
+            ("YES", true),
+            ("on", true),
+            ("false", false),
+            ("0", false),
+        ] {
+            std::env::set_var("LOW_RESOURCE_MODE", raw);
+            assert_eq!(ConfigService::low_resource_mode_enabled(), enabled, "{raw}");
+        }
+        std::env::remove_var("LOW_RESOURCE_MODE");
         let _ = std::fs::remove_dir_all(&paths.data_dir);
     }
 

@@ -14,7 +14,7 @@
 | 端口 | 默认 `9063`，可改 | `ss -lntp \| grep 9063` |
 | 磁盘 | 下载目录 + 导出目录 + 缓存 | `df -h` |
 
-低配设备（1 核 512MB）可以跑，但阅读时开启图片转码会明显吃 CPU，建议保持默认关闭。
+低配设备（1 核 512MB）可以跑，但阅读时开启图片转码会明显吃 CPU，建议保持默认关闭；也可以在 `.env` 增加 `LOW_RESOURCE_MODE=true` 一键套用保守的并发、缓存、转码与更新检查预设。
 
 ## 2. 获取镜像
 
@@ -80,6 +80,8 @@ services:
       ADMIN_USERNAME: ${ADMIN_USERNAME}
       ADMIN_PASSWORD: ${ADMIN_PASSWORD}
       PORT: "9063"
+      # 低配 NAS / ARM 设备可设为 true，自动收紧并发与缓存
+      LOW_RESOURCE_MODE: "false"
       TZ: Asia/Shanghai
     volumes:
       # 配置、数据库、日志、阅读缓存都在这一个目录里
@@ -188,6 +190,7 @@ curl -s http://127.0.0.1:9063/health
 | `UPSTREAM_CACHE_TTL_SEC` | `60` | 搜索、推荐、排行、详情、收藏夹、每周必看、用户资料等只读接口的进程内缓存秒数；`0` 禁用。登录、清凭据、同步收藏夹和保存配置会自动清空缓存 |
 | `PUID` / `PGID` | `1000` / `1000` | 容器内运行用户，与宿主机目录属主对齐即可 |
 | `DATA_CHOWN` | `auto` | 启动时是否修正 `/data` 属主：`auto` / `always` / `never` |
+| `LOW_RESOURCE_MODE` | `false` | 设为 `true`/`1`/`yes`/`on` 启用低配 NAS/ARM 预设：章节并发 2、图片并发 4、PDF 导出并发 1、关闭阅读转码、图片缓存上限 256MB、目录扫描缓存至少 60 秒、更新检查单批最多 10 本且间隔至少 10 秒；已手动调得更保守的值不会被放大 |
 | `TZ` | 镜像内为 `Asia/Shanghai` | 影响日志时间与定时任务 |
 
 已经把漫画下载在别的盘上时，单独挂一个卷即可：
@@ -260,11 +263,23 @@ docker compose logs -f --tail 50
 1. 登录后在「设置 → 服务端设置」点「下载完整备份」，后端用 `VACUUM INTO` 生成一致性快照（包含尚未落盘的 WAL 数据），再连同 `secrets/jm.key` 打包成 `jmcomic-backup-*.zip`。若密钥来自 `JM_SECRET_KEY` 环境变量，归档里同样会写入 `secrets/jm.key`，方便换机恢复。
 2. 停机复制整个 `data`：`docker compose stop && tar czf backup.tgz data && docker compose start`。
 
-备份 ZIP 的目录结构与 `data` 一致：`manifest.json`（格式版本、生成时间与文件清单）、`db/jmcomic.db`、`secrets/jm.key`。归档包含凭据加密密钥，请与数据库同等谨慎保管。
+备份 ZIP 的目录结构与 `data` 一致：`manifest.json`（`formatVersion=2`，含生成时间及每个文件的 `path`/`sizeBytes`/`sha256`）、`db/jmcomic.db`、`secrets/jm.key`。归档包含凭据加密密钥，请与数据库同等谨慎保管。
 
 如果直接热拷贝文件，WAL 模式下要同时复制 `jmcomic.db`、`jmcomic.db-wal`、`jmcomic.db-shm` 三个文件，否则可能拿到不一致的状态。
 
-恢复：停容器 → 解压备份 ZIP 覆盖 `data`（或把备份目录放回原位）→ 启动（入口脚本会把属主修正成 `PUID:PGID`）。若运行环境设置了 `JM_SECRET_KEY`，恢复后请保持原来的值或取消该变量以使用归档中的 `secrets/jm.key`。**`jm.key` 丢了不会影响登录，但已保存的 JM 账号密码解不开**，需要在设置页重新登录一次 JM。
+恢复推荐使用内置校验命令（服务必须停止，实例锁会拒绝并发运行）。把备份 ZIP 放到数据目录后执行：
+
+```bash
+cd /srv/jmcomic
+docker compose stop
+cp /path/to/jmcomic-backup-xxxx.zip ./data/
+docker compose run --rm jmcomic restore-backup /data/jmcomic-backup-xxxx.zip
+docker compose start
+```
+
+命令会校验 `manifest.json` 中每个文件的大小与 SHA-256、确认数据库文件头合法，支持兼容旧版 `formatVersion=1` 的无校验归档；校验全部通过后才替换数据库与 `secrets/jm.key`，并清理旧的 `-wal`/`-shm`/`-journal` 文件；失败不会改动现有数据。Docker 外的裸部署可直接运行 `jmcomic-server restore-backup <备份.zip>`。
+
+也可以手动恢复：停容器 → 解压备份 ZIP 覆盖 `data`（或把备份目录放回原位）→ 启动（入口脚本会把属主修正成 `PUID:PGID`）。若运行环境设置了 `JM_SECRET_KEY`，恢复后请保持原来的值或取消该变量以使用归档中的 `secrets/jm.key`。**`jm.key` 丢了不会影响登录，但已保存的 JM 账号密码解不开**，需要在设置页重新登录一次 JM。
 
 SQLite 不要放在 NFS/SMB 上，网络文件系统的锁语义会让数据库损坏；下载目录放网络盘只是慢，数据库放网络盘会出事。
 
@@ -278,6 +293,7 @@ SQLite 不要放在 NFS/SMB 上，网络文件系统的锁语义会让数据库�
 - 「设置 → 服务端」的存储占用会显示下载目录所在磁盘可用空间；可用低于 10% 或 5 GiB 时会标红提示。统计结果缓存 60 秒并在后台单飞刷新，清理缓存或删除漫画后会立即刷新。
 - 空间不足时可以在「本地库存」卡片上删除不需要的章节或整本漫画（支持勾选批量删除）；删除只清理 `downloads/` 原图，已导出的 PDF/CBZ 不受影响，进行中的下载任务需先取消或等待结束。
 - 导出 PDF/CBZ 是 CPU + 磁盘密集操作，低配设备上一次只导出一本。
+- 不想逐项调整时设置环境变量 `LOW_RESOURCE_MODE=true`（见第 5 节），重启后自动应用低配预设；已设置得更保守的配置不会被放大。
 
 日常维护默认每 24 小时跑一次，启动时也会跑一次；它会清理超期导出、临时 ZIP、日志和阅读缓存，不需要额外配置 cron。
 
@@ -328,4 +344,5 @@ docker compose exec -e ADMIN_PASSWORD='新密码' jmcomic \
 - [ ] 设置页「服务端」能看到存储占用明细、磁盘可用空间与低空间状态，「清理过期缓存」可执行
 - [ ] 本地库存可删除单章/整本漫画，删除后磁盘文件、阅读进度和书架记录同步消失，已导出文件不受影响
 - [ ] 手机与桌面 Webtoon 模式相邻页面之间没有明显黑线，页面无横向滚动
-- [ ] 设置页能下载完整备份，ZIP 可解压并包含 `manifest.json`、`db/jmcomic.db`、`secrets/jm.key`
+- [ ] 设置页能下载完整备份，ZIP 可解压并包含 `manifest.json`（`formatVersion=2`，含 `sizeBytes`/`sha256`）、`db/jmcomic.db`、`secrets/jm.key`
+- [ ] 停服后 `docker compose run --rm jmcomic restore-backup /data/<备份.zip>` 能校验并恢复成功

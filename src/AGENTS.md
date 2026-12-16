@@ -12,6 +12,7 @@ Vue 3 + TypeScript + Pinia + Naive UI + UnoCSS。构建产物是纯静态文件�
 - `auth.ts`：会话失效事件与统一 401 处理。
 - `types.ts`：前端本地类型。
 - `utils/`：通用纯函数与 Vitest 用例（如 `formatBytes.ts` 容量格式化）。
+- `*.component.test.ts`：组件交互测试，用 `@vue/test-utils` + happy-dom（文件首行 `// @vitest-environment happy-dom`），通过 mock `bindings.ts` 隔离网络请求。
 
 ## 页面
 
@@ -29,4 +30,5 @@ Vue 3 + TypeScript + Pinia + Naive UI + UnoCSS。构建产物是纯静态文件�
 - 顶部栏和阅读器使用 `env(safe-area-inset-*)` 适配刘海屏；`index.html` 的 viewport 已开启 `viewport-fit=cover`，新增全屏层时不要写死高度。
 - 阅读器点击分区逻辑在 `panes/ReaderPane/readerGestures.ts`，有独立 Vitest 用例；修改分区比例、RTL 或切章区域时要同步测试。
 - 本地库存删除必须二次确认并提示“阅读进度同步清除，已导出 PDF/CBZ 不受影响”；删除成功后刷新库存、继续阅读与更新状态。章节删除成功后重新拉取漫画详情，避免 stale 状态残留。
-- 修改后执行 `pnpm test`（Vitest 纯逻辑测试）和 `pnpm run build`（含 `vue-tsc` 类型检查）；布局改动至少检查 320px、390px、834px、1440px 四种宽度无横向溢出。
+- 修改后执行 `pnpm test`（Vitest 纯逻辑 + 组件交互测试）和 `pnpm run build`（含 `vue-tsc` 类型检查）；布局改动至少检查 320px、390px、834px、1440px 四种宽度无横向溢出。
+- `vite.config.ts` 只固定拆分 `vue`/`pinia` 与 `@phosphor-icons/vue`；不要重新把 `naive-ui` 合并成单 chunk，否则会产生 >500KB 警告并拖慢首屏。

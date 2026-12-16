@@ -3,7 +3,7 @@
 //! 把启动逻辑放在库里而不是 `main.rs`，可以针对单实例锁、自动登录、
 //! 管理员重置等分支写测试，避免这些关键路径只能靠人工验证。
 
-use std::{fs::OpenOptions, sync::Arc};
+use std::{fs::OpenOptions, path::Path, sync::Arc};
 
 use eyre::{eyre, WrapErr};
 use fs2::FileExt;
@@ -130,6 +130,29 @@ pub fn acquire_instance_lock(paths: &AppPaths) -> eyre::Result<std::fs::File> {
         )
     })?;
     Ok(file)
+}
+
+/// 从备份归档恢复数据库与密钥（命令行子命令入口）。
+///
+/// 必须先停止正在运行的服务：先抢占单实例锁，确保不会在服务写入数据库时替换文件。
+pub fn restore_backup_command(archive_path: &Path) -> eyre::Result<crate::backup::RestoreSummary> {
+    let paths = AppPaths::from_env()?;
+    let _lock = acquire_instance_lock(&paths)?;
+    let summary = crate::backup::restore_backup_archive(archive_path, &paths)?;
+    println!(
+        "备份恢复完成：格式版本 {}，数据库 {} 字节{}",
+        summary.format_version,
+        summary.database_bytes,
+        if summary.restored_secret_key {
+            "，已恢复加密密钥"
+        } else {
+            "，未包含加密密钥（保留现有密钥）"
+        }
+    );
+    if summary.legacy_without_checksums {
+        println!("提示：该备份是旧版格式，没有 SHA-256 校验信息");
+    }
+    Ok(summary)
 }
 
 /// 重置管理员密码并输出提示。
@@ -284,6 +307,75 @@ mod tests {
         assert!(format!("{error:#}").contains("已有另一个"));
         drop(first);
         acquire_instance_lock(&paths).expect("释放后可以重新加锁");
+    }
+
+    #[test]
+    fn restore_backup_command_requires_lock_and_restores_files() {
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+        let dir = tempfile::tempdir().expect("创建临时目录");
+        std::env::set_var("DATA_DIR", dir.path());
+        std::env::remove_var("DB_PATH");
+        std::env::remove_var("SECRETS_DIR");
+        let paths = AppPaths::from_env().expect("解析路径");
+        let new_db = b"SQLite format 3\0new-db".to_vec();
+        let source_db = paths.temp_dir.join("source.db");
+        std::fs::write(&source_db, &new_db).unwrap();
+        std::fs::write(paths.secrets_dir.join("jm.key"), b"new-key").unwrap();
+        let archive = paths.temp_dir.join("backup.zip");
+        crate::backup::build_backup_archive(
+            &source_db,
+            &paths.secrets_dir,
+            &archive,
+            "2026-01-01T00:00:00+08:00",
+            None,
+        )
+        .unwrap();
+        std::fs::write(&paths.db_path, b"SQLite format 3\0old-db").unwrap();
+        std::fs::write(paths.secrets_dir.join("jm.key"), b"old-key").unwrap();
+
+        // 实例锁被占用时拒绝恢复，避免服务运行中替换数据库。
+        let lock = acquire_instance_lock(&paths).expect("加锁");
+        let error = restore_backup_command(&archive).expect_err("运行中不允许恢复");
+        assert!(format!("{error:#}").contains("已有另一个"));
+        drop(lock);
+
+        let summary = restore_backup_command(&archive).expect("恢复成功");
+        assert!(!summary.legacy_without_checksums);
+        assert!(summary.restored_secret_key);
+        assert_eq!(std::fs::read(&paths.db_path).unwrap(), new_db);
+        assert_eq!(
+            std::fs::read(paths.secrets_dir.join("jm.key")).unwrap(),
+            b"new-key"
+        );
+
+        // 旧版 v1 且不含密钥的归档走提示分支，同时保留现有密钥。
+        let legacy_archive = paths.temp_dir.join("legacy.zip");
+        let file = std::fs::File::create(&legacy_archive).unwrap();
+        let mut writer = zip::ZipWriter::new(file);
+        let options = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Stored);
+        writer.start_file("manifest.json", options).unwrap();
+        std::io::Write::write_all(
+            &mut writer,
+            br#"{"formatVersion":1,"files":["db/jmcomic.db"]}"#,
+        )
+        .unwrap();
+        writer.start_file("db/jmcomic.db", options).unwrap();
+        std::io::Write::write_all(&mut writer, b"SQLite format 3\0legacy-db").unwrap();
+        writer.finish().unwrap();
+        let summary = restore_backup_command(&legacy_archive).expect("旧版恢复成功");
+        assert!(summary.legacy_without_checksums);
+        assert!(!summary.restored_secret_key);
+        assert_eq!(
+            std::fs::read(&paths.db_path).unwrap(),
+            b"SQLite format 3\0legacy-db"
+        );
+        assert_eq!(
+            std::fs::read(paths.secrets_dir.join("jm.key")).unwrap(),
+            b"new-key"
+        );
+
+        std::env::remove_var("DATA_DIR");
     }
 
     #[tokio::test]

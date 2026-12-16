@@ -11,8 +11,22 @@ use tracing::info;
 #[tokio::main]
 /// 启动服务端。
 async fn main() -> eyre::Result<()> {
-    if std::env::args().nth(1).as_deref() == Some("reset-admin-password") {
-        return bootstrap::reset_admin_password();
+    let mut args = std::env::args().skip(1);
+    match args.next().as_deref() {
+        Some("reset-admin-password") => return bootstrap::reset_admin_password(),
+        Some("restore-backup") => {
+            let archive = args
+                .next()
+                .ok_or_else(|| eyre::eyre!("用法: jmcomic-server restore-backup <备份.zip>"))?;
+            if args.next().is_some() {
+                return Err(eyre::eyre!(
+                    "用法: jmcomic-server restore-backup <备份.zip>"
+                ));
+            }
+            bootstrap::restore_backup_command(std::path::Path::new(&archive))?;
+            return Ok(());
+        }
+        _ => {}
     }
 
     let paths = AppPaths::from_env()?;

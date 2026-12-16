@@ -178,6 +178,25 @@ impl Config {
         }
     }
 
+    /// 应用低配 NAS / ARM 设备预设：压低并发、关闭图片转码并收紧缓存上限。
+    ///
+    /// 由部署环境变量 `LOW_RESOURCE_MODE=true` 触发，在归一化之后执行；
+    /// 只收紧不超过上限的参数，用户已设置得更保守时保持原值。
+    pub fn apply_low_resource_preset(&mut self) {
+        self.chapter_concurrency = self.chapter_concurrency.min(2);
+        self.img_concurrency = self.img_concurrency.min(4);
+        self.create_pdf_concurrency = self.create_pdf_concurrency.min(1);
+        // 目录扫描缓存至少保留 60 秒，减少低配设备反复遍历大库存。
+        self.dir_scan_cache_ttl_sec = self.dir_scan_cache_ttl_sec.max(60);
+        self.reader_image_transcode_enabled = false;
+        self.reader_image_max_pixels_megapixels = self.reader_image_max_pixels_megapixels.min(24);
+        if self.reader_image_cache_max_mb == 0 || self.reader_image_cache_max_mb > 256 {
+            self.reader_image_cache_max_mb = 256;
+        }
+        self.comic_update_check_batch_size = self.comic_update_check_batch_size.min(10);
+        self.comic_update_check_delay_sec = self.comic_update_check_delay_sec.max(10);
+    }
+
     /// 从数据库中的 JSON 恢复配置；缺失字段用当前版本默认值补齐。
     pub fn from_json(config_string: &str, paths: &AppPaths) -> Self {
         let default_config = Config::default_for(paths);
@@ -511,6 +530,51 @@ mod tests {
         assert_eq!(value["dirScanCacheTtlSec"], 30);
         assert_eq!(value["readerImageTranscodeFormat"], "Auto");
         assert_eq!(value["readerImageCacheTtlHours"], 24);
+    }
+
+    /// 低配资源预设会压低并发和缓存上限，已更保守的设置保持不变。
+    #[test]
+    fn low_resource_preset_clamps_aggressive_values() {
+        let mut config = Config::default_for_dir(Path::new("."));
+        config.normalize();
+        config.reader_image_transcode_enabled = true;
+        config.chapter_concurrency = 256;
+        config.img_concurrency = 256;
+        config.create_pdf_concurrency = 8;
+        config.dir_scan_cache_ttl_sec = 0;
+        config.reader_image_cache_max_mb = 0;
+        config.reader_image_max_pixels_megapixels = 200;
+        config.comic_update_check_batch_size = 200;
+        config.comic_update_check_delay_sec = 1;
+
+        config.apply_low_resource_preset();
+
+        assert_eq!(config.chapter_concurrency, 2);
+        assert_eq!(config.img_concurrency, 4);
+        assert_eq!(config.create_pdf_concurrency, 1);
+        assert_eq!(config.dir_scan_cache_ttl_sec, 60);
+        assert!(!config.reader_image_transcode_enabled);
+        assert_eq!(config.reader_image_cache_max_mb, 256);
+        assert_eq!(config.reader_image_max_pixels_megapixels, 24);
+        assert_eq!(config.comic_update_check_batch_size, 10);
+        assert_eq!(config.comic_update_check_delay_sec, 10);
+
+        // 已设置得更保守的值不被放宽。
+        config.chapter_concurrency = 1;
+        config.img_concurrency = 2;
+        config.dir_scan_cache_ttl_sec = 120;
+        config.reader_image_cache_max_mb = 64;
+        config.reader_image_max_pixels_megapixels = 12;
+        config.comic_update_check_batch_size = 5;
+        config.comic_update_check_delay_sec = 30;
+        config.apply_low_resource_preset();
+        assert_eq!(config.chapter_concurrency, 1);
+        assert_eq!(config.img_concurrency, 2);
+        assert_eq!(config.dir_scan_cache_ttl_sec, 120);
+        assert_eq!(config.reader_image_cache_max_mb, 64);
+        assert_eq!(config.reader_image_max_pixels_megapixels, 12);
+        assert_eq!(config.comic_update_check_batch_size, 5);
+        assert_eq!(config.comic_update_check_delay_sec, 30);
     }
 
     /// 测试辅助：normalize clamps invalid values。

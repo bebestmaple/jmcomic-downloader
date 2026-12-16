@@ -975,13 +975,20 @@ async fn 备份接口返回_sqlite_文件() {
     )
     .unwrap();
     let manifest: serde_json::Value = serde_json::from_str(&manifest_text).unwrap();
-    assert_eq!(manifest["formatVersion"], 1);
+    assert_eq!(manifest["formatVersion"], 2);
     assert_eq!(manifest["includesSecretKey"], true);
-    assert!(manifest["files"]
-        .as_array()
-        .unwrap()
+    let files = manifest["files"].as_array().unwrap();
+    let key_entry = files
         .iter()
-        .any(|item| item == "secrets/jm.key"));
+        .find(|item| item["path"] == "secrets/jm.key")
+        .expect("清单应记录密钥文件");
+    assert!(key_entry["sizeBytes"].as_u64().unwrap() > 0);
+    assert_eq!(key_entry["sha256"].as_str().unwrap().len(), 64);
+    assert!(key_entry["sha256"]
+        .as_str()
+        .unwrap()
+        .bytes()
+        .all(|byte| byte.is_ascii_hexdigit()));
 
     let mut db_bytes = Vec::new();
     std::io::Read::read_to_end(

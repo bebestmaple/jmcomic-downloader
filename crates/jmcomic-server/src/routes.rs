@@ -1,6 +1,6 @@
 use std::{
     convert::Infallible,
-    io::{BufRead, BufReader, Write},
+    io::{BufRead, BufReader},
     path::{Path, PathBuf},
     sync::Arc,
     time::Duration,
@@ -42,6 +42,7 @@ use tracing::{instrument, Instrument};
 
 use crate::{
     auth::CurrentUser,
+    backup,
     error::{ApiResult, AppError},
     state::ServerState,
 };
@@ -1269,93 +1270,6 @@ async fn run_export(
     }
 }
 
-/// 完整备份归档的清单信息，写入 ZIP 根目录的 `manifest.json`。
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct BackupManifest {
-    /// 归档格式版本，当前固定为 1。
-    format_version: u32,
-    /// 备份生成时间（RFC 3339）。
-    created_at: String,
-    /// 生成备份的应用版本。
-    app_version: &'static str,
-    /// 归档内包含的文件列表。
-    files: Vec<&'static str>,
-    /// 是否包含 `secrets/jm.key` 密钥文件。
-    includes_secret_key: bool,
-    /// 恢复说明。
-    restore_hint: &'static str,
-}
-
-/// 解析备份使用的加密密钥：优先 `JM_SECRET_KEY` 环境变量，其次 `secrets/jm.key` 文件。
-fn resolve_backup_key(secrets_dir: &Path, env_key: Option<&str>) -> eyre::Result<Option<String>> {
-    if let Some(value) = env_key.map(str::trim).filter(|value| !value.is_empty()) {
-        return Ok(Some(value.to_string()));
-    }
-    let path = secrets_dir.join("jm.key");
-    match std::fs::read_to_string(&path) {
-        Ok(value) => Ok(Some(value.trim().to_string())),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(err) => Err(err).wrap_err_with(|| format!("读取 `{}` 失败", path.display())),
-    }
-}
-
-/// 将数据库快照与密钥打包为 ZIP 归档，目录布局与 data 目录一致，方便直接解压恢复。
-fn build_backup_archive(
-    db_file: &Path,
-    secrets_dir: &Path,
-    archive_path: &Path,
-    created_at: &str,
-    env_key: Option<&str>,
-) -> eyre::Result<()> {
-    let key = resolve_backup_key(secrets_dir, env_key)?;
-    let mut files = vec!["db/jmcomic.db"];
-    if key.is_some() {
-        files.push("secrets/jm.key");
-    }
-    let manifest = BackupManifest {
-        format_version: 1,
-        created_at: created_at.to_string(),
-        app_version: option_env!("APP_VERSION").unwrap_or("dev"),
-        files,
-        includes_secret_key: key.is_some(),
-        restore_hint: "停止服务后，将归档中的 db/jmcomic.db 与 secrets/jm.key 解压覆盖到 data 目录，再启动服务",
-    };
-
-    let file = std::fs::File::create(archive_path)
-        .wrap_err_with(|| format!("创建备份归档 `{}` 失败", archive_path.display()))?;
-    // 大缓冲减少小写入次数；数据库使用 Deflate 压缩，NAS 上可显著降低归档体积。
-    let mut writer = zip::ZipWriter::new(std::io::BufWriter::with_capacity(1024 * 1024, file));
-    let stored =
-        zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
-    let deflated = zip::write::SimpleFileOptions::default()
-        .compression_method(zip::CompressionMethod::Deflated);
-    let manifest_json = serde_json::to_string_pretty(&manifest).wrap_err("序列化备份清单失败")?;
-    writer
-        .start_file("manifest.json", stored)
-        .wrap_err("写入备份清单失败")?;
-    writer
-        .write_all(manifest_json.as_bytes())
-        .wrap_err("写入备份清单失败")?;
-
-    writer
-        .start_file("db/jmcomic.db", deflated)
-        .wrap_err("写入数据库归档项失败")?;
-    let mut db_input = std::fs::File::open(db_file)
-        .wrap_err_with(|| format!("打开数据库快照 `{}` 失败", db_file.display()))?;
-    std::io::copy(&mut db_input, &mut writer).wrap_err("写入数据库归档内容失败")?;
-
-    if let Some(key) = key {
-        writer
-            .start_file("secrets/jm.key", deflated)
-            .wrap_err("写入密钥归档项失败")?;
-        writer.write_all(key.as_bytes()).wrap_err("写入密钥失败")?;
-    }
-    let mut file = writer.finish().wrap_err("关闭备份归档失败")?;
-    file.flush().wrap_err("刷新备份归档失败")?;
-    Ok(())
-}
-
 /// 获取各数据目录的存储占用概览。
 pub async fn storage_overview(
     State(state): State<ServerState>,
@@ -1413,7 +1327,7 @@ pub async fn download_database_backup(
     let archive_target = archive_path.clone();
     tokio::task::spawn_blocking(move || -> eyre::Result<()> {
         db.backup_to(&db_temp_path)?;
-        let result = build_backup_archive(
+        let result = backup::build_backup_archive(
             &db_temp_path,
             &secrets_dir,
             &archive_target,
@@ -1975,92 +1889,5 @@ mod coverage_tests {
         let comics = get_downloaded_comics_inner(&server.app);
         assert_eq!(comics.len(), 1);
         assert_eq!(comics[0].id, 902);
-    }
-
-    /// 测试用例：解析备份密钥时环境变量优先，其次文件，缺失返回 None，读取异常报错。
-    #[test]
-    fn 解析备份密钥覆盖环境变量与文件分支() {
-        let server = TestServer::new();
-        let secret = server.paths.secrets_dir.clone();
-        // 环境变量优先于文件内容，并会裁剪首尾空白。
-        assert_eq!(
-            resolve_backup_key(&secret, Some("  env-key  "))
-                .unwrap()
-                .as_deref(),
-            Some("env-key")
-        );
-        // 环境变量为空时回退读取 secrets/jm.key。
-        let from_file = resolve_backup_key(&secret, Some("   ")).unwrap().unwrap();
-        assert_eq!(
-            from_file,
-            std::fs::read_to_string(secret.join("jm.key"))
-                .unwrap()
-                .trim()
-        );
-        // 文件不存在时不包含密钥。
-        let missing_dir = server.paths.temp_dir.join("不存在的密钥目录");
-        assert_eq!(resolve_backup_key(&missing_dir, None).unwrap(), None);
-        // jm.key 是目录时读取失败应返回错误。
-        let broken_dir = server.paths.temp_dir.join("损坏的密钥目录");
-        std::fs::create_dir_all(broken_dir.join("jm.key")).unwrap();
-        assert!(resolve_backup_key(&broken_dir, None).is_err());
-    }
-
-    /// 测试用例：构建备份归档时缺少密钥也不报错，并记录清单字段。
-    #[test]
-    fn 构建备份归档支持缺少密钥场景() {
-        let server = TestServer::new();
-        let db_file = server.paths.temp_dir.join("db-input.sqlite");
-        std::fs::write(&db_file, b"SQLite format 3\0test").unwrap();
-        let secret_dir = server.paths.temp_dir.join("无密钥目录");
-        let archive_path = server.paths.temp_dir.join("备份.zip");
-        build_backup_archive(
-            &db_file,
-            &secret_dir,
-            &archive_path,
-            "2026-01-01T00:00:00+08:00",
-            None,
-        )
-        .unwrap();
-        let mut archive =
-            zip::ZipArchive::new(std::fs::File::open(&archive_path).unwrap()).unwrap();
-        let mut manifest_text = String::new();
-        std::io::Read::read_to_string(
-            &mut archive.by_name("manifest.json").unwrap(),
-            &mut manifest_text,
-        )
-        .unwrap();
-        let manifest: serde_json::Value = serde_json::from_str(&manifest_text).unwrap();
-        assert_eq!(manifest["formatVersion"], 1);
-        assert_eq!(manifest["includesSecretKey"], false);
-        assert_eq!(manifest["files"], serde_json::json!(["db/jmcomic.db"]));
-        assert!(archive.by_name("secrets/jm.key").is_err());
-    }
-
-    /// 测试用例：数据库快照不存在或归档路径不可写时返回错误。
-    #[test]
-    fn 构建备份归档失败时返回错误() {
-        let server = TestServer::new();
-        let missing = server.paths.temp_dir.join("不存在.sqlite");
-        let archive_path = server.paths.temp_dir.join("失败备份.zip");
-        assert!(build_backup_archive(
-            &missing,
-            &server.paths.secrets_dir,
-            &archive_path,
-            "2026-01-01T00:00:00+08:00",
-            Some("env-key"),
-        )
-        .is_err());
-        let db_file = server.paths.temp_dir.join("input-ok.sqlite");
-        std::fs::write(&db_file, b"SQLite format 3").unwrap();
-        let bad_target = server.paths.temp_dir.join("不存在目录/备份.zip");
-        assert!(build_backup_archive(
-            &db_file,
-            &server.paths.secrets_dir,
-            &bad_target,
-            "2026-01-01T00:00:00+08:00",
-            Some("env-key"),
-        )
-        .is_err());
     }
 }

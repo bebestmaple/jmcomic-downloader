@@ -257,7 +257,14 @@ def smoke_desktop(browser, base_url: str, username: str, password: str, download
     download.save_as(str(backup_path))
     with ZipFile(backup_path) as archive:
         names = set(archive.namelist())
+        manifest = json.loads(archive.read("manifest.json").decode("utf-8"))
     assert {"manifest.json", "db/jmcomic.db", "secrets/jm.key"}.issubset(names), names
+    assert manifest["formatVersion"] == 2, manifest
+    manifest_files = {item["path"]: item for item in manifest["files"]}
+    assert {"db/jmcomic.db", "secrets/jm.key"}.issubset(manifest_files), manifest
+    for entry in manifest_files.values():
+        assert entry["sizeBytes"] > 0, entry
+        assert re.fullmatch(r"[0-9a-f]{64}", entry["sha256"]), entry
     assert not page_errors, f"页面脚本错误: {page_errors}"
     context.close()
 
