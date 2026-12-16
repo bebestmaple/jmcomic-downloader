@@ -1553,9 +1553,13 @@ onBeforeUnmount(() => {
   line-height: 0;
 }
 
-/* 相邻页向上重叠 1px：不同 DPR 下图片高度取整会在页与页之间留下发丝黑线。 */
+/*
+ * 相邻页向上重叠 2px：不同 DPR（例如 125%、133%、2.625x）下图片高度取整会产生缝隙；
+ * content-visibility 还会让每页独立合成，分数像素边缘抗锯齿会透出底色，1px 重叠仍可能看到发丝黑线。
+ * 2px 在高分屏和分数缩放屏幕上都能覆盖取整误差与边缘抗锯齿，同时保留 content-visibility 的长章节渲染优化。
+ */
 .webtoon-page + .webtoon-page {
-  margin-top: -1px;
+  margin-top: -2px;
 }
 
 .webtoon-page img {
