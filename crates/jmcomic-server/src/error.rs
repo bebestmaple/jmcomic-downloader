@@ -146,14 +146,20 @@ mod tests {
     /// 测试用例：常用构造器返回对应的状态码与错误码。
     #[test]
     fn 常用构造器返回对应状态码() {
-        assert_eq!(AppError::bad_request("参数错误").status, StatusCode::BAD_REQUEST);
+        assert_eq!(
+            AppError::bad_request("参数错误").status,
+            StatusCode::BAD_REQUEST
+        );
         assert_eq!(AppError::bad_request("参数错误").code, "bad_request");
         assert_eq!(
             AppError::unauthorized("请先登录").status,
             StatusCode::UNAUTHORIZED
         );
         assert_eq!(AppError::not_found("不存在").code, "not_found");
-        assert_eq!(AppError::forbidden("禁止访问").status, StatusCode::FORBIDDEN);
+        assert_eq!(
+            AppError::forbidden("禁止访问").status,
+            StatusCode::FORBIDDEN
+        );
         let internal = AppError::internal("数据库炸了");
         assert_eq!(internal.status, StatusCode::INTERNAL_SERVER_ERROR);
         assert_eq!(internal.message, "服务端内部错误");
@@ -181,9 +187,8 @@ mod tests {
         let sqlite_error = AppError::from(rusqlite::Error::InvalidQuery);
         assert_eq!(sqlite_error.code, "internal_error");
 
-        let json_error = AppError::from(
-            serde_json::from_str::<serde_json::Value>("not json").unwrap_err(),
-        );
+        let json_error =
+            AppError::from(serde_json::from_str::<serde_json::Value>("not json").unwrap_err());
         assert_eq!(json_error.status, StatusCode::INTERNAL_SERVER_ERROR);
     }
 }

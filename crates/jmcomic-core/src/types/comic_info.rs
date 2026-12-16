@@ -7,7 +7,15 @@ use super::{ChapterInfo, Comic};
 /// <https://wiki.kavitareader.com/guides/metadata/comics>/
 /// Kavita 等漫画库识别的 ComicInfo.xml 元数据。
 #[derive(
-    Default, Debug, Clone, PartialEq, Serialize, Deserialize, Type, YaSerialize, YaDeserialize, // coverage-exclude: derive 宏展开行，无可执行分支
+    Default,
+    Debug,
+    Clone,
+    PartialEq,
+    Serialize,
+    Deserialize,
+    Type,
+    YaSerialize,
+    YaDeserialize, // coverage-exclude: derive 宏展开行，无可执行分支
 )]
 /// ComicInfo.xml 的漫画元数据文件结构。
 #[serde(rename_all = "camelCase")]

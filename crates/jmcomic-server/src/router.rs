@@ -281,7 +281,8 @@ async fn health(State(state): State<ServerState>) -> Response {
 
     if let Err(err) = state.db.ping() {
         warn!(error = ?err, "健康检查失败"); // coverage-exclude: 健康检查数据库失败的防御日志
-        return ( // coverage-exclude: 健康检查失败的 503 响应对应分支
+        return (
+            // coverage-exclude: 健康检查失败的 503 响应对应分支
             axum::http::StatusCode::SERVICE_UNAVAILABLE, // coverage-exclude: 健康检查失败的 503 响应对应分支
             axum::Json(serde_json::json!({"status": "unhealthy"})), // coverage-exclude: 健康检查失败的 503 响应对应分支
         ) // coverage-exclude: 健康检查失败的 503 响应对应分支
@@ -313,7 +314,10 @@ mod tests {
 
         let deep_link = server.get("/comics/123", "").await;
         assert_eq!(deep_link.status, axum::http::StatusCode::OK);
-        assert_eq!(deep_link.header("cache-control").as_deref(), Some("no-cache"));
+        assert_eq!(
+            deep_link.header("cache-control").as_deref(),
+            Some("no-cache")
+        );
 
         let asset = server.get("/assets/app.js", "").await;
         assert_eq!(asset.status, axum::http::StatusCode::OK);
@@ -415,5 +419,4 @@ mod tests {
         assert_eq!(super::resolve_listen_addr().unwrap(), "0.0.0.0:9999");
         std::env::remove_var("PORT");
     }
-
 }

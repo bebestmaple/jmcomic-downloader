@@ -345,10 +345,7 @@ mod deep_coverage_tests {
 
         let result = cbz(&app.app, &comic);
         assert!(result.is_ok(), "缺少封面不应导致失败: {result:?}");
-        assert!(app
-            .export_dir()
-            .join("导出漫画910/cbz/第1话.cbz")
-            .exists());
+        assert!(app.export_dir().join("导出漫画910/cbz/第1话.cbz").exists());
     }
 }
 
@@ -416,9 +413,6 @@ mod deep_coverage_extra_tests {
         std::fs::create_dir_all(&cover).unwrap();
         let result = cbz(&app.app, &comic2);
         assert!(result.is_ok(), "封面拷贝失败不应中断导出: {result:?}");
-        assert!(app
-            .export_dir()
-            .join("导出漫画912/cbz/第1话.cbz")
-            .exists());
+        assert!(app.export_dir().join("导出漫画912/cbz/第1话.cbz").exists());
     }
 }

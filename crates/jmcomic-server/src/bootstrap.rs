@@ -195,6 +195,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[allow(clippy::await_holding_lock)] // 测试需要在整个异步启动期间串行化环境变量读写
     async fn bootstrap_initializes_state_without_background() {
         let _guard = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
         std::env::set_var("ADMIN_USERNAME", "admin");
@@ -212,7 +213,12 @@ mod tests {
 
         assert_eq!(state.db.count_users().expect("统计管理员"), 1);
         assert_eq!(state.paths.data_dir, paths.data_dir);
-        assert!(state.app.download_manager_ref().download_tasks.read().is_empty());
+        assert!(state
+            .app
+            .download_manager_ref()
+            .download_tasks
+            .read()
+            .is_empty());
         std::env::remove_var("ADMIN_USERNAME");
         std::env::remove_var("ADMIN_PASSWORD");
     }
@@ -220,8 +226,10 @@ mod tests {
     #[tokio::test]
     async fn auto_login_handles_all_branches() {
         let site = MockJmSite::start();
-        let mut profile = jmcomic_core::responses::GetUserProfileRespData::default();
-        profile.username = "auto".to_string();
+        let profile = jmcomic_core::responses::GetUserProfileRespData {
+            username: "auto".to_string(),
+            ..Default::default()
+        };
         site.set_data("/login", serde_json::to_value(&profile).unwrap());
 
         let dir = tempfile::tempdir().expect("创建临时目录");
@@ -288,7 +296,8 @@ mod tests {
 
         let db = Database::open(&paths.db_path, &paths).expect("打开数据库");
         let auth = AuthService::new(db);
-        auth.create_admin("admin", "old-password").expect("创建管理员");
+        auth.create_admin("admin", "old-password")
+            .expect("创建管理员");
 
         std::env::set_var("ADMIN_PASSWORD", "new-password-1");
         reset_admin_password().expect("重置成功");

@@ -532,16 +532,29 @@ async fn 自动检查跳过时写入审计() {
     // 上次自动检查在 10 小时前，已到间隔。
     server
         .db
-        .app_state_set("comic_update_auto_checked_at", &(now - 10 * 3600).to_string())
+        .app_state_set(
+            "comic_update_auto_checked_at",
+            &(now - 10 * 3600).to_string(),
+        )
         .unwrap();
 
     crate::update_check::auto_check_if_due(&server.state()).await;
-    assert_eq!(server.db.count_audit_events("auto_check_skipped").unwrap(), 1);
-    assert!(server.db.app_state_get("comic_update_auto_skip_audited_at").unwrap().is_some());
+    assert_eq!(
+        server.db.count_audit_events("auto_check_skipped").unwrap(),
+        1
+    );
+    assert!(server
+        .db
+        .app_state_get("comic_update_auto_skip_audited_at")
+        .unwrap()
+        .is_some());
 
     // 十分钟内再来一次，审计不应重复写入。
     crate::update_check::auto_check_if_due(&server.state()).await;
-    assert_eq!(server.db.count_audit_events("auto_check_skipped").unwrap(), 1);
+    assert_eq!(
+        server.db.count_audit_events("auto_check_skipped").unwrap(),
+        1
+    );
 }
 
 #[tokio::test]
@@ -556,7 +569,13 @@ async fn 更新检查接口需要登录() {
         )
         .await;
     assert_eq!(response.status, StatusCode::UNAUTHORIZED);
-    let response = server.send(Request::get("/api/v1/downloaded/updates").body(Body::empty()).unwrap()).await;
+    let response = server
+        .send(
+            Request::get("/api/v1/downloaded/updates")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
     assert_eq!(response.status, StatusCode::UNAUTHORIZED);
 }
 

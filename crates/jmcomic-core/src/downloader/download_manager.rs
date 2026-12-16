@@ -503,7 +503,9 @@ mod e2e_tests {
             // 不存在任务的暂停/恢复/删除都应当报错或安全返回。
             assert!(manager.pause_download_task(9999).is_err());
             assert!(manager.resume_download_task(9999).is_err());
-            manager.delete_download_task(9999).expect("删除不存在的任务");
+            manager
+                .delete_download_task(9999)
+                .expect("删除不存在的任务");
 
             manager.update_concurrency(2, 3);
             assert_eq!(manager.chapter_sem().available_permits(), 2);
@@ -539,7 +541,12 @@ mod e2e_tests {
             manager
                 .create_download_task(comic(15, "单本替换", &[141]), 141)
                 .expect("创建任务");
-            let task = manager.download_tasks.read().get(&141).cloned().expect("登记");
+            let task = manager
+                .download_tasks
+                .read()
+                .get(&141)
+                .cloned()
+                .expect("登记");
             assert_eq!(wait_final_state(&task).await, DownloadTaskState::Completed);
 
             // 已结束的任务允许重新创建，旧任务会被移除并替换。
@@ -566,10 +573,12 @@ mod e2e_tests {
         ) -> eyre::Result<()> {
             Err(eyre::eyre!("模拟进度写入失败"))
         }
-        fn delete_task(&self, _chapter_id: i64) -> eyre::Result<()> { // coverage-exclude: 测试夹具 FailingStore 的模拟实现
+        fn delete_task(&self, _chapter_id: i64) -> eyre::Result<()> {
+            // coverage-exclude: 测试夹具 FailingStore 的模拟实现
             Err(eyre::eyre!("模拟删除失败")) // coverage-exclude: 测试夹具 FailingStore 的模拟实现
         } // coverage-exclude: 测试夹具 FailingStore 的模拟实现
-        fn load_tasks(&self) -> eyre::Result<Vec<crate::task::TaskRecord>> { // coverage-exclude: 测试夹具 FailingStore 的模拟实现
+        fn load_tasks(&self) -> eyre::Result<Vec<crate::task::TaskRecord>> {
+            // coverage-exclude: 测试夹具 FailingStore 的模拟实现
             Ok(Vec::new()) // coverage-exclude: 测试夹具 FailingStore 的模拟实现
         } // coverage-exclude: 测试夹具 FailingStore 的模拟实现
     }
@@ -577,17 +586,23 @@ mod e2e_tests {
     #[test]
     fn create_and_run_with_failing_store() {
         let env = MockEnv::new();
-        env.app.app.set_task_store(std::sync::Arc::new(FailingStore));
+        env.app
+            .app
+            .set_task_store(std::sync::Arc::new(FailingStore));
         env.app.block_on(async {
             let manager = env.app.app.download_manager_ref();
             manager
                 .create_download_tasks(comic(21, "持久化失败", &[211]), &[211])
                 .expect("批量任务创建不应因单条持久化失败而中断");
-            let task = manager.download_tasks.read().get(&211).cloned().expect("登记");
+            let task = manager
+                .download_tasks
+                .read()
+                .get(&211)
+                .cloned()
+                .expect("登记");
             let _ = wait_final_state(&task).await;
         });
     }
-
 }
 
 /// 深度覆盖：封面已存在时跳过重复写入。
@@ -616,9 +631,7 @@ mod deep_coverage_tests {
             std::fs::write(comic_dir.join("cover.jpg"), b"old-cover").unwrap();
 
             let manager = env.app.app.download_manager_ref();
-            manager
-                .create_download_task(comic, 181)
-                .expect("创建任务");
+            manager.create_download_task(comic, 181).expect("创建任务");
             let task = manager
                 .download_tasks
                 .read()

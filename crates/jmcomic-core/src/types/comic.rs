@@ -382,7 +382,8 @@ impl Comic {
         }
 
         let Some(first_chapter_download_dir) = first_chapter_download_dir else {
-            return Err(eyre!( // coverage-exclude: 章节非空时循环必然写入 first_chapter_download_dir，此错误不可达
+            return Err(eyre!(
+                // coverage-exclude: 章节非空时循环必然写入 first_chapter_download_dir，此错误不可达
                 "处理完所有章节后first_chapter_download_dir仍然为None" // coverage-exclude: 章节非空时循环必然写入 first_chapter_download_dir，此错误不可达
             )); // coverage-exclude: 章节非空时循环必然写入 first_chapter_download_dir，此错误不可达
         };

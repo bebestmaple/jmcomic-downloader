@@ -315,9 +315,15 @@ mod tests {
         let cipher = ConfigCipher::load_or_create(&paths.secrets_dir).unwrap();
 
         assert!(cipher.decrypt("明文密码").is_err());
-        assert!(cipher.decrypt(&format!("{}!!!", super::ENC_PREFIX)).is_err());
         assert!(cipher
-            .decrypt(&format!("{}{}", super::ENC_PREFIX, STANDARD.encode([0_u8; 4])))
+            .decrypt(&format!("{}!!!", super::ENC_PREFIX))
+            .is_err());
+        assert!(cipher
+            .decrypt(&format!(
+                "{}{}",
+                super::ENC_PREFIX,
+                STANDARD.encode([0_u8; 4])
+            ))
             .is_err());
 
         let encrypted = cipher.encrypt("原始密码").unwrap();

@@ -10,7 +10,11 @@ use jmcomic_core::{
 use crate::test_support::MockServer;
 
 /// 构造指定章节与状态的持久化快照。
-fn record(app: &jmcomic_core::app::AppHandle, chapter_id: i64, state: DownloadTaskState) -> TaskRecord {
+fn record(
+    app: &jmcomic_core::app::AppHandle,
+    chapter_id: i64,
+    state: DownloadTaskState,
+) -> TaskRecord {
     let mut comic: Comic =
         serde_json::from_str(&comic_json(900 + chapter_id, "恢复测试", &[chapter_id]))
             .expect("构造漫画");
@@ -71,7 +75,9 @@ async fn restore_tasks_handles_every_state_and_invalid_records() {
 
     // 已存在的章节再次恢复不会重复登记。
     assert_eq!(
-        app.download_manager_ref().restore_tasks().expect("再次恢复"),
+        app.download_manager_ref()
+            .restore_tasks()
+            .expect("再次恢复"),
         0
     );
 }
@@ -89,16 +95,12 @@ async fn batch_create_replaces_finished_tasks() {
 
     // 等待任务结束，模拟用户重新下载已经成功过的章节。
     for _ in 0..600 {
-        let done = manager
-            .download_tasks
-            .read()
-            .get(&701)
-            .is_none_or(|task| {
-                matches!(
-                    *task.state_sender.borrow(),
-                    DownloadTaskState::Completed | DownloadTaskState::Failed
-                )
-            });
+        let done = manager.download_tasks.read().get(&701).is_none_or(|task| {
+            matches!(
+                *task.state_sender.borrow(),
+                DownloadTaskState::Completed | DownloadTaskState::Failed
+            )
+        });
         if done {
             break;
         }

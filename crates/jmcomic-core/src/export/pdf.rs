@@ -545,7 +545,7 @@ mod coverage_tests {
 
     /// 测试用例：生成 PDF 时跳过不存在的图片，正常图片仍能写入。
     #[test]
-    fn 生成PDF跳过缺失图片() {
+    fn 生成_pdf_跳过缺失图片() {
         let root = std::env::temp_dir().join(format!("jmcomic-pdf-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
@@ -614,9 +614,7 @@ mod deep_coverage_tests {
 
         // 预先放一个同名 PDF，命中 SkipExisting。
         let chapter_dir = comic.chapter_infos[0].chapter_download_dir.clone().unwrap();
-        let existing = app
-            .export_dir()
-            .join("PDF漫画920/pdf/第1话.pdf");
+        let existing = app.export_dir().join("PDF漫画920/pdf/第1话.pdf");
         std::fs::create_dir_all(existing.parent().unwrap()).unwrap();
         create_pdf(vec![chapter_dir.join("1.jpg")], &existing).unwrap();
 
@@ -689,6 +687,9 @@ mod deep_coverage_extra_tests {
         let comic2 = prepare_with_dir(&app, 922, true);
         let result = pdf(&app.app, &comic2);
         assert!(result.is_ok(), "扁平目录导出不应失败: {result:?}");
-        assert!(app.export_dir().join("PDF漫画922/pdf/PDF漫画922.pdf").exists());
+        assert!(app
+            .export_dir()
+            .join("PDF漫画922/pdf/PDF漫画922.pdf")
+            .exists());
     }
 }

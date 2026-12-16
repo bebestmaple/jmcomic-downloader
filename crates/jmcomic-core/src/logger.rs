@@ -241,7 +241,8 @@ pub fn prune_file_logs(dir: &std::path::Path, retention_days: u64) -> eyre::Resu
         if modified < cutoff {
             if let Err(err) = std::fs::remove_file(entry.path()) {
                 let message = eyre::Report::from(err).to_message(); // coverage-exclude: 过期日志删除失败的 IO 防御分支
-                tracing::warn!(message, path = %entry.path().display(), "删除过期日志失败"); // coverage-exclude: 过期日志删除失败的 IO 防御分支
+                tracing::warn!(message, path = %entry.path().display(), "删除过期日志失败");
+            // coverage-exclude: 过期日志删除失败的 IO 防御分支
             } else {
                 removed += 1;
             }
@@ -344,10 +345,9 @@ mod tests {
         let mut config = test_app.app.get_config().read().clone();
         config.enable_file_logger = false;
         test_app.app.replace_config(config);
-        let (_layer, guard) = super::create_file_layer::<tracing_subscriber::Registry>(
-            &test_app.app,
-        )
-        .expect("创建 sink 层");
+        let (_layer, guard) =
+            super::create_file_layer::<tracing_subscriber::Registry>(&test_app.app)
+                .expect("创建 sink 层");
         assert!(guard.is_none());
 
         let mut writer = super::LogEventWriter {
@@ -357,5 +357,4 @@ mod tests {
         assert_eq!(writer.write(b"{\"message\":\"x\"}").unwrap(), 15);
         writer.flush().unwrap();
     }
-
 }

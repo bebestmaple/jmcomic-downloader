@@ -3,7 +3,7 @@
 use std::{
     io::{Read, Write},
     net::{TcpListener, TcpStream},
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::{Command, Stdio},
     time::{Duration, Instant},
 };
@@ -32,7 +32,7 @@ fn free_port() -> u16 {
 }
 
 /// 给入口进程设置隔离的运行环境。
-fn command(root: &PathBuf, port: u16) -> Command {
+fn command(root: &Path, port: u16) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_jmcomic-server"));
     command
         .env("DATA_DIR", root.join("data"))
@@ -56,7 +56,8 @@ fn wait_health(port: u16) {
     while Instant::now() < deadline {
         if let Ok(mut stream) = TcpStream::connect(("127.0.0.1", port)) {
             let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
-            let _ = stream.write_all(b"GET /health HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
+            let _ = stream
+                .write_all(b"GET /health HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
             let mut response = String::new();
             let _ = stream.read_to_string(&mut response);
             if response.contains("200 OK") {

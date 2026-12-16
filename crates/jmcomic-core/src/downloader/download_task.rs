@@ -759,10 +759,7 @@ mod deep_coverage_tests {
         task.emit_download_task_progress_event();
         // 紧接着第二次发送应命中节流分支并直接返回。
         task.emit_download_task_progress_event();
-        assert!(
-            task.last_progress_emit_ms.load(Ordering::Relaxed)
-                >= PROGRESS_EMIT_INTERVAL_MS
-        );
+        assert!(task.last_progress_emit_ms.load(Ordering::Relaxed) >= PROGRESS_EMIT_INTERVAL_MS);
     }
 
     /// 删除信号处理在有许可时会短暂等待并发出删除事件。

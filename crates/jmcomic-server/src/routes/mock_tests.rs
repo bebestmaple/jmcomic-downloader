@@ -29,18 +29,20 @@ fn comic(id: i64, name: &str, chapters: &[i64]) -> Comic {
 
 /// 构造漫画详情接口的响应。
 fn album(comic_id: i64, chapter_ids: &[i64]) -> Value {
-    let mut data = GetComicRespData::default();
-    data.id = comic_id;
-    data.name = format!("桩漫画{comic_id}");
-    data.series = chapter_ids
-        .iter()
-        .enumerate()
-        .map(|(index, id)| SeriesRespData {
-            id: id.to_string(),
-            name: format!("第{}话", index + 1),
-            sort: (index + 1).to_string(),
-        })
-        .collect();
+    let data = GetComicRespData {
+        id: comic_id,
+        name: format!("桩漫画{comic_id}"),
+        series: chapter_ids
+            .iter()
+            .enumerate()
+            .map(|(index, id)| SeriesRespData {
+                id: id.to_string(),
+                name: format!("第{}话", index + 1),
+                sort: (index + 1).to_string(),
+            })
+            .collect(),
+        ..Default::default()
+    };
     serde_json::to_value(data).expect("序列化漫画详情")
 }
 
@@ -61,14 +63,18 @@ async fn upstream_endpoints_return_data() {
     let cookie = mock.login_cookie().await;
     let site = &mock.site;
 
-    let mut search = SearchRespData::default();
-    search.total = 2;
+    let search = SearchRespData {
+        total: 2,
+        ..Default::default()
+    };
     site.set_data("/search", serde_json::to_value(&search).unwrap());
     site.set_data("/promote", json!([{"content": []}]));
     site.set_data("/categories/filter", serde_json::to_value(&search).unwrap());
     site.set_data("/album", album(7, &[70]));
-    let mut favorites = GetFavoriteRespData::default();
-    favorites.total = "0".to_string();
+    let favorites = GetFavoriteRespData {
+        total: "0".to_string(),
+        ..Default::default()
+    };
     site.set_data("/favorite", serde_json::to_value(&favorites).unwrap());
     site.set_data(
         "/week",
@@ -78,8 +84,10 @@ async fn upstream_endpoints_return_data() {
         "/week/filter",
         serde_json::to_value(GetWeeklyRespData::default()).unwrap(),
     );
-    let mut profile = GetUserProfileRespData::default();
-    profile.username = "tester".to_string();
+    let profile = GetUserProfileRespData {
+        username: "tester".to_string(),
+        ..Default::default()
+    };
     site.set_data("/login", serde_json::to_value(&profile).unwrap());
 
     for path in [
@@ -93,7 +101,12 @@ async fn upstream_endpoints_return_data() {
         "/api/v1/jm/profile",
     ] {
         let response = mock.get(path, &cookie).await;
-        assert_eq!(response.status, StatusCode::OK, "{path} => {}", response.text());
+        assert_eq!(
+            response.status,
+            StatusCode::OK,
+            "{path} => {}",
+            response.text()
+        );
     }
 
     // 上游 4xx 会被包装成统一的 500 错误响应。
@@ -130,8 +143,10 @@ async fn config_save_login_and_clear_credentials() {
     assert_eq!(saved.status, StatusCode::OK, "{}", saved.text());
     assert_eq!(saved.json()["chapterConcurrency"], 1);
 
-    let mut profile = GetUserProfileRespData::default();
-    profile.username = "jm-user".to_string();
+    let profile = GetUserProfileRespData {
+        username: "jm-user".to_string(),
+        ..Default::default()
+    };
     mock.site
         .set_data("/login", serde_json::to_value(&profile).unwrap());
     let logged = mock
@@ -194,7 +209,10 @@ async fn download_task_lifecycle_over_http() {
 
     let listed = mock.get("/api/v1/download-tasks", &cookie).await;
     assert_eq!(listed.status, StatusCode::OK);
-    assert!(listed.json().as_array().is_some_and(|items| !items.is_empty()));
+    assert!(listed
+        .json()
+        .as_array()
+        .is_some_and(|items| !items.is_empty()));
 
     for path in [
         "/api/v1/download-tasks/201/pause",
@@ -228,7 +246,12 @@ async fn download_task_lifecycle_over_http() {
     assert_eq!(deleted.status, StatusCode::NO_CONTENT);
     // 暂停不存在的任务返回 500。
     let missing = mock
-        .json("POST", "/api/v1/download-tasks/9999/pause", &cookie, json!({}))
+        .json(
+            "POST",
+            "/api/v1/download-tasks/9999/pause",
+            &cookie,
+            json!({}),
+        )
         .await;
     assert_eq!(missing.status, StatusCode::BAD_REQUEST);
 }
@@ -259,10 +282,14 @@ async fn download_comic_detects_existing_chapters() {
 async fn favorites_sync_requires_two_different_operations() {
     let mock = MockServer::new();
     let cookie = mock.login_cookie().await;
-    let mut first = ToggleFavoriteRespData::default();
-    first.toggle_type = jmcomic_core::responses::ToggleType::Add;
-    let mut second = ToggleFavoriteRespData::default();
-    second.toggle_type = jmcomic_core::responses::ToggleType::Remove;
+    let first = ToggleFavoriteRespData {
+        toggle_type: jmcomic_core::responses::ToggleType::Add,
+        ..Default::default()
+    };
+    let second = ToggleFavoriteRespData {
+        toggle_type: jmcomic_core::responses::ToggleType::Remove,
+        ..Default::default()
+    };
     mock.site.set_sequence_data(
         "/favorite",
         vec![
@@ -289,16 +316,22 @@ async fn bulk_download_favorites_creates_tasks() {
     let mock = MockServer::new();
     let cookie = mock.login_cookie().await;
 
-    let mut favorites = GetFavoriteRespData::default();
-    favorites.count = 2;
-    favorites.total = "2".to_string();
-    let mut first = jmcomic_core::responses::ComicInFavoriteRespData::default();
-    first.id = "41".to_string();
-    first.name = "收藏一".to_string();
-    let mut second = first.clone();
-    second.id = "42".to_string();
-    second.name = "收藏二".to_string();
-    favorites.list = vec![first, second];
+    let first = jmcomic_core::responses::ComicInFavoriteRespData {
+        id: "41".to_string(),
+        name: "收藏一".to_string(),
+        ..Default::default()
+    };
+    let second = jmcomic_core::responses::ComicInFavoriteRespData {
+        id: "42".to_string(),
+        name: "收藏二".to_string(),
+        ..first.clone()
+    };
+    let favorites = GetFavoriteRespData {
+        count: 2,
+        total: "2".to_string(),
+        list: vec![first, second],
+        ..Default::default()
+    };
     mock.site
         .set_data("/favorite", serde_json::to_value(&favorites).unwrap());
     mock.site.set_data("/album", album(41, &[411]));
@@ -340,8 +373,7 @@ async fn update_downloaded_comics_creates_new_chapter_tasks() {
     let cookie = mock.login_cookie().await;
     let seeded = seed_comic_for_routes(&mock.server, 51);
     let chapter_id = seeded.chapter_infos[0].chapter_id;
-    mock.site
-        .set_data("/album", album(51, &[chapter_id, 52]));
+    mock.site.set_data("/album", album(51, &[chapter_id, 52]));
 
     // 库存任务互斥：占用站点扫描名额后请求会被拒绝。
     let scan_guard = mock
@@ -379,10 +411,7 @@ async fn exports_and_download_endpoints() {
     let cookie = mock.login_cookie().await;
     let comic = seed_comic_for_routes(&mock.server, 61);
 
-    for path in [
-        "/api/v1/exports/cbz",
-        "/api/v1/exports/pdf",
-    ] {
+    for path in ["/api/v1/exports/cbz", "/api/v1/exports/pdf"] {
         let response = mock
             .json(
                 "POST",
@@ -391,7 +420,12 @@ async fn exports_and_download_endpoints() {
                 json!({"comic": serde_json::to_value(&comic).unwrap()}),
             )
             .await;
-        assert_eq!(response.status, StatusCode::NO_CONTENT, "{path} => {}", response.text());
+        assert_eq!(
+            response.status,
+            StatusCode::NO_CONTENT,
+            "{path} => {}",
+            response.text()
+        );
     }
     for path in [
         "/api/v1/exports/cbz/chapters",
@@ -408,7 +442,12 @@ async fn exports_and_download_endpoints() {
                 }),
             )
             .await;
-        assert_eq!(response.status, StatusCode::NO_CONTENT, "{path} => {}", response.text());
+        assert_eq!(
+            response.status,
+            StatusCode::NO_CONTENT,
+            "{path} => {}",
+            response.text()
+        );
     }
 
     // 导出锁被占用时返回冲突。
@@ -456,7 +495,10 @@ async fn exports_and_download_endpoints() {
         .get(&format!("/api/v1/exports/download?path={path}"), &cookie)
         .await;
     assert_eq!(zipped.status, StatusCode::OK);
-    assert_eq!(zipped.header("content-type").as_deref(), Some("application/zip"));
+    assert_eq!(
+        zipped.header("content-type").as_deref(),
+        Some("application/zip")
+    );
 
     // 越权路径与不存在的路径分别返回 403 / 404。
     let forbidden = mock
@@ -489,7 +531,10 @@ async fn logs_backup_and_sync_endpoints() {
 
     let files = mock.get("/api/v1/logs/files", &cookie).await;
     assert_eq!(files.status, StatusCode::OK);
-    assert!(files.json().as_array().is_some_and(|items| items.len() == 1));
+    assert!(files
+        .json()
+        .as_array()
+        .is_some_and(|items| items.len() == 1));
 
     let path = log_path.to_string_lossy().to_string();
     let content = mock
@@ -508,7 +553,10 @@ async fn logs_backup_and_sync_endpoints() {
         .await;
     assert_eq!(outside.status, StatusCode::BAD_REQUEST);
     let dir_request = mock
-        .get(&format!("/api/v1/logs/content?path={}", logs_dir.display()), &cookie)
+        .get(
+            &format!("/api/v1/logs/content?path={}", logs_dir.display()),
+            &cookie,
+        )
         .await;
     assert_eq!(dir_request.status, StatusCode::NOT_FOUND);
     let missing = mock
@@ -527,7 +575,12 @@ async fn logs_backup_and_sync_endpoints() {
     let seeded = seed_comic_for_routes(&mock.server, 71);
     let body = serde_json::to_value(&seeded).unwrap();
     let synced = mock
-        .json("POST", "/api/v1/sync/comic", &cookie, json!({"comic": body}))
+        .json(
+            "POST",
+            "/api/v1/sync/comic",
+            &cookie,
+            json!({"comic": body}),
+        )
         .await;
     assert_eq!(synced.status, StatusCode::OK, "{}", synced.text());
     assert_eq!(synced.json()["id"], 71);
@@ -538,10 +591,9 @@ async fn logs_backup_and_sync_endpoints() {
         "/api/v1/sync/weekly",
     ] {
         let body = match path {
-            "/api/v1/sync/favorite" => serde_json::to_value(
-                jmcomic_core::types::ComicInFavorite::default(),
-            )
-            .unwrap(),
+            "/api/v1/sync/favorite" => {
+                serde_json::to_value(jmcomic_core::types::ComicInFavorite::default()).unwrap()
+            }
             "/api/v1/sync/search" => {
                 serde_json::to_value(jmcomic_core::types::ComicInSearch::default()).unwrap()
             }
@@ -550,7 +602,12 @@ async fn logs_backup_and_sync_endpoints() {
         let response = mock
             .json("POST", path, &cookie, json!({"comic": body}))
             .await;
-        assert_eq!(response.status, StatusCode::OK, "{path} => {}", response.text());
+        assert_eq!(
+            response.status,
+            StatusCode::OK,
+            "{path} => {}",
+            response.text()
+        );
     }
 }
 
@@ -594,7 +651,10 @@ async fn upstream_failures_are_wrapped_for_every_endpoint() {
     for (upstream, api) in [
         ("/search", "/api/v1/jm/search?keyword=test"),
         ("/promote", "/api/v1/jm/recommend"),
-        ("/categories/filter", "/api/v1/jm/rankings?period=Week&page=1"),
+        (
+            "/categories/filter",
+            "/api/v1/jm/rankings?period=Week&page=1",
+        ),
         ("/album", "/api/v1/jm/comics/5"),
         ("/favorite", "/api/v1/jm/favorites/0?page=1"),
         ("/week", "/api/v1/jm/weekly-info"),
@@ -604,7 +664,11 @@ async fn upstream_failures_are_wrapped_for_every_endpoint() {
         site.set_status(upstream, 400, r#"{"code":400,"data":"","errorMsg":"boom"}"#);
         let response = mock.get(api, &cookie).await;
         assert_eq!(response.status, StatusCode::BAD_REQUEST, "{api}");
-        assert_eq!(response.json()["error"]["code"], "operation_failed", "{api}");
+        assert_eq!(
+            response.json()["error"]["code"],
+            "operation_failed",
+            "{api}"
+        );
     }
 
     // 创建下载任务同样受上游详情失败影响。
@@ -624,9 +688,17 @@ async fn malformed_upstream_payloads_are_rejected() {
 
     site.set_data("/favorite", json!({"total": "abc", "content": []}));
     let favorites = mock.get("/api/v1/jm/favorites/0?page=1", &cookie).await;
-    assert_eq!(favorites.status, StatusCode::BAD_REQUEST, "{}", favorites.text());
+    assert_eq!(
+        favorites.status,
+        StatusCode::BAD_REQUEST,
+        "{}",
+        favorites.text()
+    );
 
-    site.set_data("/search", json!({"total": 1, "content": [{"id": "not-a-number"}]}));
+    site.set_data(
+        "/search",
+        json!({"total": 1, "content": [{"id": "not-a-number"}]}),
+    );
     let search = mock.get("/api/v1/jm/search?keyword=x", &cookie).await;
     assert_eq!(search.status, StatusCode::BAD_REQUEST, "{}", search.text());
 }
@@ -666,7 +738,12 @@ async fn sync_comic_rejects_corrupted_metadata() {
             json!({"comic": serde_json::to_value(&comic).unwrap()}),
         )
         .await;
-    assert_eq!(response.status, StatusCode::BAD_REQUEST, "{}", response.text());
+    assert_eq!(
+        response.status,
+        StatusCode::BAD_REQUEST,
+        "{}",
+        response.text()
+    );
 }
 
 /// 事件类型在编译期可构造（覆盖 trait 断言辅助函数）。
@@ -684,19 +761,34 @@ async fn malformed_recommend_ranking_weekly_are_rejected() {
     let broken = json!([{ "content": [{ "id": "bad" }] }]);
     site.set_data("/promote", broken.clone());
     let response = mock.get("/api/v1/jm/recommend", &cookie).await;
-    assert_eq!(response.status, StatusCode::BAD_REQUEST, "{}", response.text());
+    assert_eq!(
+        response.status,
+        StatusCode::BAD_REQUEST,
+        "{}",
+        response.text()
+    );
 
     site.set_data("/categories/filter", json!({"content": [{"id": "bad"}]}));
     let response = mock
         .get("/api/v1/jm/rankings?period=Week&page=1", &cookie)
         .await;
-    assert_eq!(response.status, StatusCode::BAD_REQUEST, "{}", response.text());
+    assert_eq!(
+        response.status,
+        StatusCode::BAD_REQUEST,
+        "{}",
+        response.text()
+    );
 
     site.set_data("/week/filter", json!({"content": [{"id": "bad"}]}));
     let response = mock
         .get("/api/v1/jm/weekly?categoryId=1&typeId=0", &cookie)
         .await;
-    assert_eq!(response.status, StatusCode::BAD_REQUEST, "{}", response.text());
+    assert_eq!(
+        response.status,
+        StatusCode::BAD_REQUEST,
+        "{}",
+        response.text()
+    );
 }
 
 /// 一键下载收藏夹会校验分页字段，并在后台跳过非法条目。
@@ -719,15 +811,19 @@ async fn favorites_download_validates_pages_and_skips_bad_items() {
     assert_eq!(response.status, StatusCode::BAD_REQUEST);
 
     // 合法分页但条目非法：接口先返回 204，后台逐个跳过。
-    let mut favorite = GetFavoriteRespData::default();
-    favorite.total = "3".to_string();
-    favorite.count = 3;
+    let mut favorite = GetFavoriteRespData {
+        total: "3".to_string(),
+        count: 3,
+        ..Default::default()
+    };
     for id in ["bad", "999999", "88"] {
-        favorite.list.push(jmcomic_core::responses::ComicInFavoriteRespData {
-            id: id.to_string(),
-            name: format!("收藏{id}"),
-            ..Default::default()
-        });
+        favorite
+            .list
+            .push(jmcomic_core::responses::ComicInFavoriteRespData {
+                id: id.to_string(),
+                name: format!("收藏{id}"),
+                ..Default::default()
+            });
     }
     site.set_data("/favorite", serde_json::to_value(&favorite).unwrap());
     site.set_data_for_query_id("/album", 999999, album(999999, &[1]));
@@ -766,7 +862,12 @@ async fn export_without_pages_returns_error() {
             json!({"comic": serde_json::to_value(&comic).unwrap()}),
         )
         .await;
-    assert_eq!(response.status, StatusCode::BAD_REQUEST, "{}", response.text());
+    assert_eq!(
+        response.status,
+        StatusCode::BAD_REQUEST,
+        "{}",
+        response.text()
+    );
 }
 
 /// 导出任务收到未知格式时立即失败，并记录失败状态。
@@ -822,7 +923,10 @@ async fn events_stream_reports_lagged_clients() {
         .expect("事件流已结束")
         .expect("读取事件失败");
     let text = String::from_utf8_lossy(&frame);
-    assert!(text.contains("event: resync") || text.contains("event: lagged"), "{text}");
+    assert!(
+        text.contains("event: resync") || text.contains("event: lagged"),
+        "{text}"
+    );
 }
 
 /// 一键下载收藏夹：跨页拉取、跳过已读完漫画与抓取失败条目。
@@ -843,14 +947,18 @@ async fn favorites_download_covers_pagination_and_skips() {
         name: format!("收藏{id}"),
         ..Default::default()
     };
-    let mut page_one = GetFavoriteRespData::default();
-    page_one.total = "4".to_string();
-    page_one.count = 2;
-    page_one.list = vec![favorite("71"), favorite("72")];
-    let mut page_two = GetFavoriteRespData::default();
-    page_two.total = "4".to_string();
-    page_two.count = 2;
-    page_two.list = vec![favorite("73"), favorite("74")];
+    let page_one = GetFavoriteRespData {
+        total: "4".to_string(),
+        count: 2,
+        list: vec![favorite("71"), favorite("72")],
+        ..Default::default()
+    };
+    let page_two = GetFavoriteRespData {
+        total: "4".to_string(),
+        count: 2,
+        list: vec![favorite("73"), favorite("74")],
+        ..Default::default()
+    };
     site.set_sequence_data(
         "/favorite",
         vec![
@@ -921,12 +1029,14 @@ async fn conversion_errors_are_wrapped() {
     let cookie = mock.login_cookie().await;
     let site = &mock.site;
 
-    let mut search = SearchRespData::default();
-    search.total = 1;
-    search.content = vec![ComicInSearchRespData {
-        id: "不是数字".to_string(),
+    let search = SearchRespData {
+        total: 1,
+        content: vec![ComicInSearchRespData {
+            id: "不是数字".to_string(),
+            ..Default::default()
+        }],
         ..Default::default()
-    }];
+    };
     site.set_data("/search", serde_json::to_value(&search).unwrap());
     let response = mock.get("/api/v1/jm/search?keyword=x", &cookie).await;
     assert_eq!(
@@ -936,13 +1046,15 @@ async fn conversion_errors_are_wrapped() {
         response.text()
     );
 
-    let mut favorites = GetFavoriteRespData::default();
-    favorites.total = "1".to_string();
-    favorites.count = 1;
-    favorites.list = vec![ComicInFavoriteRespData {
-        id: "坏ID".to_string(),
+    let favorites = GetFavoriteRespData {
+        total: "1".to_string(),
+        count: 1,
+        list: vec![ComicInFavoriteRespData {
+            id: "坏ID".to_string(),
+            ..Default::default()
+        }],
         ..Default::default()
-    }];
+    };
     site.set_data("/favorite", serde_json::to_value(&favorites).unwrap());
     let response = mock.get("/api/v1/jm/favorites/0?page=1", &cookie).await;
     assert_eq!(
@@ -985,7 +1097,12 @@ async fn favorite_download_rejects_invalid_total_and_zero_count_with_complete_pa
     let response = mock
         .json("POST", "/api/v1/downloads/favorites", &cookie, json!({}))
         .await;
-    assert_eq!(response.status, StatusCode::BAD_REQUEST, "{}", response.text());
+    assert_eq!(
+        response.status,
+        StatusCode::BAD_REQUEST,
+        "{}",
+        response.text()
+    );
 
     mock.site.set_data(
         "/favorite",
@@ -994,7 +1111,12 @@ async fn favorite_download_rejects_invalid_total_and_zero_count_with_complete_pa
     let response = mock
         .json("POST", "/api/v1/downloads/favorites", &cookie, json!({}))
         .await;
-    assert_eq!(response.status, StatusCode::BAD_REQUEST, "{}", response.text());
+    assert_eq!(
+        response.status,
+        StatusCode::BAD_REQUEST,
+        "{}",
+        response.text()
+    );
 }
 
 /// 收藏夹第二页抓取失败时返回 400 并带上失败原因。
@@ -1017,7 +1139,12 @@ async fn favorite_download_second_page_failure_is_wrapped() {
     let response = mock
         .json("POST", "/api/v1/downloads/favorites", &cookie, json!({}))
         .await;
-    assert_eq!(response.status, StatusCode::BAD_REQUEST, "{}", response.text());
+    assert_eq!(
+        response.status,
+        StatusCode::BAD_REQUEST,
+        "{}",
+        response.text()
+    );
 }
 
 /// 收藏夹同步时上游报错会被包装返回。
@@ -1025,12 +1152,20 @@ async fn favorite_download_second_page_failure_is_wrapped() {
 async fn favorite_sync_wraps_upstream_error() {
     let mock = MockServer::new();
     let cookie = mock.login_cookie().await;
-    mock.site
-        .set_status("/favorite", 400, r#"{"code":400,"data":"","errorMsg":"boom"}"#);
+    mock.site.set_status(
+        "/favorite",
+        400,
+        r#"{"code":400,"data":"","errorMsg":"boom"}"#,
+    );
     let response = mock
         .json("POST", "/api/v1/jm/favorites/sync", &cookie, json!({}))
         .await;
-    assert_eq!(response.status, StatusCode::BAD_REQUEST, "{}", response.text());
+    assert_eq!(
+        response.status,
+        StatusCode::BAD_REQUEST,
+        "{}",
+        response.text()
+    );
 }
 
 /// 本地元数据损坏时，推荐、排行、每周必看与同步接口都要返回 400。
@@ -1059,7 +1194,12 @@ async fn cached_metadata_failure_is_wrapped_by_recommendations_and_sync() {
         "/api/v1/jm/weekly?categoryId=1&typeId=0",
     ] {
         let response = mock.get(path, &cookie).await;
-        assert_eq!(response.status, StatusCode::BAD_REQUEST, "{path} => {}", response.text());
+        assert_eq!(
+            response.status,
+            StatusCode::BAD_REQUEST,
+            "{path} => {}",
+            response.text()
+        );
     }
 
     for path in [
@@ -1079,7 +1219,12 @@ async fn cached_metadata_failure_is_wrapped_by_recommendations_and_sync() {
         let response = mock
             .json("POST", path, &cookie, json!({"comic": body}))
             .await;
-        assert_eq!(response.status, StatusCode::BAD_REQUEST, "{path} => {}", response.text());
+        assert_eq!(
+            response.status,
+            StatusCode::BAD_REQUEST,
+            "{path} => {}",
+            response.text()
+        );
     }
 }
 
@@ -1089,13 +1234,26 @@ async fn sync_comic_wraps_chapter_metadata_scan_failure() {
     let mock = MockServer::new();
     let cookie = mock.login_cookie().await;
     let seeded = seed_comic_for_routes(&mock.server, 77);
-    let chapter_dir = seeded.chapter_infos[0].chapter_download_dir.clone().unwrap();
+    let chapter_dir = seeded.chapter_infos[0]
+        .chapter_download_dir
+        .clone()
+        .unwrap();
     std::fs::write(chapter_dir.join("章节元数据.json"), b"{bad").unwrap();
     let body = serde_json::to_value(&seeded).unwrap();
     let response = mock
-        .json("POST", "/api/v1/sync/comic", &cookie, json!({"comic": body}))
+        .json(
+            "POST",
+            "/api/v1/sync/comic",
+            &cookie,
+            json!({"comic": body}),
+        )
         .await;
-    assert_eq!(response.status, StatusCode::BAD_REQUEST, "{}", response.text());
+    assert_eq!(
+        response.status,
+        StatusCode::BAD_REQUEST,
+        "{}",
+        response.text()
+    );
 }
 
 /// 后台任务创建失败与任务存储缺失/失败的错误分支。
@@ -1180,7 +1338,12 @@ async fn task_handlers_cover_store_and_creation_failures() {
     let response = mock2
         .json("POST", "/api/v1/jm/comics/88/download", &cookie2, json!({}))
         .await;
-    assert_eq!(response.status, StatusCode::BAD_REQUEST, "{}", response.text());
+    assert_eq!(
+        response.status,
+        StatusCode::BAD_REQUEST,
+        "{}",
+        response.text()
+    );
     assert!(!cookie.is_empty());
 }
 
@@ -1201,9 +1364,13 @@ async fn log_listing_and_stream_helpers_cover_edge_cases() {
     assert_eq!(items.as_array().map(Vec::len), Some(1));
     assert_eq!(items[0]["name"], "app.log");
 
-    let missing = super::stream_path(Path::new("/tmp/no-such-export.zip"), "x.zip", "application/zip")
-        .await
-        .unwrap_err();
+    let missing = super::stream_path(
+        Path::new("/tmp/no-such-export.zip"),
+        "x.zip",
+        "application/zip",
+    )
+    .await
+    .unwrap_err();
     assert_eq!(missing.status, StatusCode::NOT_FOUND);
 
     let dir = mock.paths.temp_dir.join("zip-source");

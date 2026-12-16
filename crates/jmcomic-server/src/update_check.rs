@@ -100,7 +100,9 @@ pub fn select_candidates(
     let mut skipped = 0_i64;
     for comic in downloaded {
         match checked_at.get(&comic.id) {
-            Some(last) if min_interval_secs > 0 && now.saturating_sub(*last) < min_interval_secs => {
+            Some(last)
+                if min_interval_secs > 0 && now.saturating_sub(*last) < min_interval_secs =>
+            {
                 skipped += 1;
             }
             Some(last) => candidates.push((comic.id, comic.name.clone(), *last)),
@@ -138,10 +140,7 @@ pub fn build_status(
 }
 
 /// 手动触发一次检查；`force` 为真时忽略冷却和单本间隔。
-pub async fn trigger_manual_check(
-    state: &ServerState,
-    force: bool,
-) -> Result<(), AppError> {
+pub async fn trigger_manual_check(state: &ServerState, force: bool) -> Result<(), AppError> {
     let Some(guard) = state.background.try_acquire(JobKind::CheckComicUpdates) else {
         return Err(AppError::new(
             axum::http::StatusCode::CONFLICT,
@@ -163,9 +162,13 @@ pub async fn trigger_manual_check(
         let config = state.app.config_ref().read();
         (
             config.comic_update_check_delay_sec,
-            config.comic_update_check_min_interval_hours.saturating_mul(3600),
+            config
+                .comic_update_check_min_interval_hours
+                .saturating_mul(3600),
             config.comic_update_check_batch_size,
-            config.comic_update_check_cooldown_minutes.saturating_mul(60) as i64,
+            config
+                .comic_update_check_cooldown_minutes
+                .saturating_mul(60) as i64,
         )
     };
 
@@ -348,11 +351,15 @@ pub async fn auto_check_if_due(state: &ServerState) {
             let _ = state
                 .db
                 .record_audit("auto_check_skipped", "system", &err.message);
-            let _ = state.db.app_state_set(AUTO_CHECK_AUDIT_KEY, &now.to_string());
+            let _ = state
+                .db
+                .app_state_set(AUTO_CHECK_AUDIT_KEY, &now.to_string());
         }
         return;
     }
-    let _ = state.db.app_state_set(AUTO_CHECK_STATE_KEY, &now.to_string());
+    let _ = state
+        .db
+        .app_state_set(AUTO_CHECK_STATE_KEY, &now.to_string());
 }
 
 /// 启动自动检查定时器；配置为 0 时只做一次读取就退出。
@@ -488,12 +495,7 @@ mod tests {
 mod mock_site_tests {
     use std::time::Duration;
 
-    use jmcomic_core::{
-        responses::{GetComicRespData, SeriesRespData},
-        test_support::comic_json,
-        types::Comic,
-    };
-    use serde_json::json;
+    use jmcomic_core::responses::{GetComicRespData, SeriesRespData};
 
     use super::*;
     use crate::{
@@ -503,23 +505,28 @@ mod mock_site_tests {
 
     /// 构造指定漫画的详情响应。
     fn album(comic_id: i64, chapters: &[i64]) -> serde_json::Value {
-        let mut data = GetComicRespData::default();
-        data.id = comic_id;
-        data.name = format!("桩漫画{comic_id}");
-        data.series = chapters
-            .iter()
-            .enumerate()
-            .map(|(index, id)| SeriesRespData {
-                id: id.to_string(),
-                name: format!("第{}话", index + 1),
-                sort: (index + 1).to_string(),
-            })
-            .collect();
+        let data = GetComicRespData {
+            id: comic_id,
+            name: format!("桩漫画{comic_id}"),
+            series: chapters
+                .iter()
+                .enumerate()
+                .map(|(index, id)| SeriesRespData {
+                    id: id.to_string(),
+                    name: format!("第{}话", index + 1),
+                    sort: (index + 1).to_string(),
+                })
+                .collect(),
+            ..Default::default()
+        };
         serde_json::to_value(data).unwrap()
     }
 
     /// 等待更新检查结果达到预期条数。
-    async fn wait_statuses(mock: &MockServer, expected: usize) -> Vec<crate::db::ComicUpdateStatus> {
+    async fn wait_statuses(
+        mock: &MockServer,
+        expected: usize,
+    ) -> Vec<crate::db::ComicUpdateStatus> {
         for _ in 0..200 {
             let statuses = mock.server.db.update_status_all().unwrap_or_default();
             if statuses.len() >= expected {
@@ -537,7 +544,8 @@ mod mock_site_tests {
         // 一本有新增章节，一本上游请求失败。
         seed_comic_for_routes(&mock.server, 101);
         seed_comic_for_routes(&mock.server, 102);
-        mock.site.set_data_for_query_id("/album", 101, album(101, &[1, 2]));
+        mock.site
+            .set_data_for_query_id("/album", 101, album(101, &[1, 2]));
         mock.site
             .set_status("/album", 400, r#"{"code":400,"data":""}"#);
 
@@ -562,14 +570,17 @@ mod mock_site_tests {
         let mock = MockServer::new();
         let state = mock.state();
         seed_comic_for_routes(&mock.server, 111);
-        mock.site.set_data_for_query_id("/album", 111, album(111, &[1]));
+        mock.site
+            .set_data_for_query_id("/album", 111, album(111, &[1]));
 
         // 占住任务名额时直接冲突。
         let guard = state
             .background
             .try_acquire(JobKind::CheckComicUpdates)
             .expect("占位成功");
-        let busy = trigger_manual_check(&state, true).await.expect_err("应当冲突");
+        let busy = trigger_manual_check(&state, true)
+            .await
+            .expect_err("应当冲突");
         assert_eq!(busy.code, "job_running");
         drop(guard);
 
@@ -578,7 +589,9 @@ mod mock_site_tests {
             .background
             .try_acquire(JobKind::SiteScan)
             .expect("占位成功");
-        let busy = trigger_manual_check(&state, true).await.expect_err("应当冲突");
+        let busy = trigger_manual_check(&state, true)
+            .await
+            .expect_err("应当冲突");
         assert_eq!(busy.code, "job_running");
         drop(scan);
 
@@ -599,7 +612,8 @@ mod mock_site_tests {
         let mock = MockServer::new();
         let state = mock.state();
         seed_comic_for_routes(&mock.server, 121);
-        mock.site.set_data_for_query_id("/album", 121, album(121, &[1]));
+        mock.site
+            .set_data_for_query_id("/album", 121, album(121, &[1]));
 
         // 默认 0 小时：直接返回，不触发任何检查。
         auto_check_if_due(&state).await;
@@ -623,10 +637,7 @@ mod mock_site_tests {
         assert_eq!(mock.site.count("/album"), before);
 
         // 把上次检查时间改到很久以前，并占住任务名额，验证审计记录只写一次。
-        state
-            .db
-            .app_state_set(AUTO_CHECK_STATE_KEY, "1")
-            .unwrap();
+        state.db.app_state_set(AUTO_CHECK_STATE_KEY, "1").unwrap();
         let guard = state
             .background
             .try_acquire(JobKind::CheckComicUpdates)

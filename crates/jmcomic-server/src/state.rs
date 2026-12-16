@@ -123,7 +123,9 @@ mod tests {
     #[test]
     fn site_scan_cannot_run_twice() {
         let jobs = Arc::new(BackgroundJobs::default());
-        let scan = jobs.try_acquire(JobKind::SiteScan).expect("首次占位应当成功");
+        let scan = jobs
+            .try_acquire(JobKind::SiteScan)
+            .expect("首次占位应当成功");
         assert!(jobs.try_acquire(JobKind::SiteScan).is_none());
         drop(scan);
         assert!(jobs.try_acquire(JobKind::SiteScan).is_some());

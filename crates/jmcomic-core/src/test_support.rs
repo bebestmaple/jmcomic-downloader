@@ -344,10 +344,10 @@ impl MockJmSite {
 
     /// 设置某个路径返回“可解密但内容非法”的响应。
     pub fn set_plaintext(&self, path: &str, plaintext: &str) {
-        self.routes.lock().expect("桩服务路由锁").insert(
-            path.to_string(),
-            MockRoute::Plain(plaintext.to_string()),
-        );
+        self.routes
+            .lock()
+            .expect("桩服务路由锁")
+            .insert(path.to_string(), MockRoute::Plain(plaintext.to_string()));
     }
 
     /// 设置某个路径按顺序轮换返回多个响应，用完后重复最后一个。
@@ -400,14 +400,9 @@ impl MockJmSite {
             .expect("桩服务请求锁")
             .iter()
             .filter(|line| {
-                line.split_whitespace()
-                    .nth(1)
-                    .is_some_and(|target| {
-                        target
-                            .split('?')
-                            .next()
-                            .is_some_and(|route| route == path)
-                    })
+                line.split_whitespace().nth(1).is_some_and(|target| {
+                    target.split('?').next().is_some_and(|route| route == path)
+                })
             })
             .count()
     }
@@ -495,8 +490,7 @@ fn serve_mock_connection(
             .or_else(|| routes.get(route_path))
             .cloned()
     };
-    let (status, body): (u16, Vec<u8>) = if let Some(route) = matched
-    {
+    let (status, body): (u16, Vec<u8>) = if let Some(route) = matched {
         match route {
             MockRoute::Data(value) => {
                 let plaintext = serde_json::to_string(&value).unwrap_or_default();
@@ -564,8 +558,7 @@ fn serve_mock_connection(
             200,
             format!("<html>var scramble_id = {scramble};</html>").into_bytes(),
         )
-    } else if route_path.starts_with("/media/photos/") || route_path.starts_with("/media/albums/")
-    {
+    } else if route_path.starts_with("/media/photos/") || route_path.starts_with("/media/albums/") {
         (200, mock_image_bytes(route_path))
     } else {
         (404, b"not found".to_vec())

@@ -12,12 +12,12 @@ use axum::{
     Json,
 };
 use base64::Engine as _;
-use std::collections::HashMap;
-use std::sync::Mutex;
 use eyre::{eyre, WrapErr};
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::collections::HashMap;
+use std::sync::Mutex;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 use crate::{
@@ -89,19 +89,30 @@ impl LoginThrottle {
     pub fn prune(&self, now: i64) {
         let mut attempts = self.attempts.lock().unwrap_or_else(|err| err.into_inner());
         attempts.retain(|_, attempt| {
-            attempt.locked_until > now || now.saturating_sub(attempt.window_start) <= LOGIN_WINDOW_SECONDS
+            attempt.locked_until > now
+                || now.saturating_sub(attempt.window_start) <= LOGIN_WINDOW_SECONDS
         });
     }
 }
 
 /// 从请求头推断登录来源标识。
 pub fn login_source(headers: &HeaderMap) -> String {
-    if let Some(value) = headers.get("x-forwarded-for").and_then(|value| value.to_str().ok()) {
-        if let Some(first) = value.split(',').map(str::trim).find(|item| !item.is_empty()) {
+    if let Some(value) = headers
+        .get("x-forwarded-for")
+        .and_then(|value| value.to_str().ok())
+    {
+        if let Some(first) = value
+            .split(',')
+            .map(str::trim)
+            .find(|item| !item.is_empty())
+        {
             return first.to_string();
         }
     }
-    if let Some(value) = headers.get("x-real-ip").and_then(|value| value.to_str().ok()) {
+    if let Some(value) = headers
+        .get("x-real-ip")
+        .and_then(|value| value.to_str().ok())
+    {
         let value = value.trim();
         if !value.is_empty() {
             return value.to_string();
@@ -833,7 +844,10 @@ mod coverage_tests {
         headers.insert("x-real-ip", "10.0.0.9".parse().unwrap());
         assert_eq!(super::login_source(&headers), "10.0.0.9");
 
-        headers.insert("x-forwarded-for", " 192.168.1.5 , 10.0.0.9".parse().unwrap());
+        headers.insert(
+            "x-forwarded-for",
+            " 192.168.1.5 , 10.0.0.9".parse().unwrap(),
+        );
         assert_eq!(super::login_source(&headers), "192.168.1.5");
 
         headers.insert("x-forwarded-for", " , ".parse().unwrap());
@@ -899,9 +913,10 @@ mod coverage_tests {
     fn 无管理员时重置失败() {
         let (_dir, auth) = service();
         assert!(auth.reset_admin_password(None, "password-1").is_err());
-        assert!(auth.reset_admin_password(Some("admin"), "password-1").is_err());
+        assert!(auth
+            .reset_admin_password(Some("admin"), "password-1")
+            .is_err());
     }
-
 }
 
 /// 深度覆盖：环境变量引导与超长输入。

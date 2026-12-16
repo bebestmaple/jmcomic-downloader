@@ -233,7 +233,6 @@ impl DownloadImgTask {
 
         ControlFlow::Continue(())
     }
-
 }
 
 /// 响应任务状态变化，暂停或取消图片下载。
@@ -241,20 +240,20 @@ async fn handle_state_change(
     permit: &mut Option<OwnedSemaphorePermit>,
     state_receiver: &mut watch::Receiver<DownloadTaskState>,
 ) -> ControlFlow<()> {
-        let state = *state_receiver.borrow();
-        if state == DownloadTaskState::Paused {
-            sleep(Duration::from_millis(100)).await;
-            tracing::trace!("图片暂停下载");
-            if let Some(permit) = permit.take() {
-                drop(permit);
-            } // coverage-exclude: 暂停分支的许可释放块尾
-        } else if state == DownloadTaskState::Failed {
-            sleep(Duration::from_millis(100)).await;
-            tracing::trace!("图片取消下载");
-            if let Some(permit) = permit.take() {
-                drop(permit);
-            } // coverage-exclude: 取消分支的许可释放块尾
-        }
+    let state = *state_receiver.borrow();
+    if state == DownloadTaskState::Paused {
+        sleep(Duration::from_millis(100)).await;
+        tracing::trace!("图片暂停下载");
+        if let Some(permit) = permit.take() {
+            drop(permit);
+        } // coverage-exclude: 暂停分支的许可释放块尾
+    } else if state == DownloadTaskState::Failed {
+        sleep(Duration::from_millis(100)).await;
+        tracing::trace!("图片取消下载");
+        if let Some(permit) = permit.take() {
+            drop(permit);
+        } // coverage-exclude: 取消分支的许可释放块尾
+    }
 
     ControlFlow::Continue(())
 }
@@ -461,7 +460,11 @@ mod unit_tests {
     fn row_colors(path: &Path) -> Vec<Vec<u8>> {
         let img = image::open(path).expect("解码输出图片").into_rgb8();
         (0..img.height())
-            .map(|y| (0..img.width()).flat_map(|x| img.get_pixel(x, y).0).collect())
+            .map(|y| {
+                (0..img.width())
+                    .flat_map(|x| img.get_pixel(x, y).0)
+                    .collect()
+            })
             .collect()
     }
 
@@ -589,16 +592,18 @@ mod unit_tests {
         assert!(matches!(flow, ControlFlow::Continue(())));
         assert!(permit.is_none());
 
-        sender.send(DownloadTaskState::Failed).expect("发送失败状态");
+        sender
+            .send(DownloadTaskState::Failed)
+            .expect("发送失败状态");
         let mut permit = Some(semaphore.clone().acquire_owned().await.expect("获取许可"));
-        handle_state_change(&mut permit, &mut receiver).await;
+        let _ = handle_state_change(&mut permit, &mut receiver).await;
         assert!(permit.is_none());
 
         sender
             .send(DownloadTaskState::Downloading)
             .expect("发送下载状态");
         let mut permit = Some(semaphore.clone().acquire_owned().await.expect("获取许可"));
-        handle_state_change(&mut permit, &mut receiver).await;
+        let _ = handle_state_change(&mut permit, &mut receiver).await;
         assert!(permit.is_some());
     }
 
@@ -617,9 +622,8 @@ mod unit_tests {
         assert_eq!(calculate_block_num(1_000_000, 100, "0001.jpg"), 0);
         assert_eq!(calculate_block_num(0, 268_849, "0001.jpg"), 10);
         let value = calculate_block_num(0, 300_000, "0001.jpg");
-        assert!(value >= 2 && value <= 20 && value % 2 == 0);
+        assert!((2..=20).contains(&value) && value.is_multiple_of(2));
         let value = calculate_block_num(0, 500_000, "0001.jpg");
-        assert!(value >= 2 && value <= 16 && value % 2 == 0);
+        assert!((2..=16).contains(&value) && value.is_multiple_of(2));
     }
-
 }

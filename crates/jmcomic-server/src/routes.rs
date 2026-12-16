@@ -296,7 +296,8 @@ pub async fn save_config(
         state.app.jm_client_ref().reload_client();
     }
     if file_logger_changed {
-        logger::reload_file_logger().map_err(|err| AppError::from_eyre("切换文件日志失败", err))?; // coverage-exclude: 文件日志切换失败的防御分支
+        logger::reload_file_logger().map_err(|err| AppError::from_eyre("切换文件日志失败", err))?;
+        // coverage-exclude: 文件日志切换失败的防御分支
     }
     if log_level_changed {
         logger::set_log_level(new_config.log_level)
@@ -873,7 +874,8 @@ pub async fn downloaded_comics(State(state): State<ServerState>) -> Json<Vec<Com
     let app = state.app.clone();
     let comics = tokio::task::spawn_blocking(move || get_downloaded_comics_inner(&app))
         .await
-        .unwrap_or_else(|err| { // coverage-exclude: 阻塞扫描任务 JoinError 防御分支
+        .unwrap_or_else(|err| {
+            // coverage-exclude: 阻塞扫描任务 JoinError 防御分支
             tracing::error!(error = ?err, "扫描已下载漫画任务失败"); // coverage-exclude: 阻塞扫描任务 JoinError 防御日志
             Vec::new() // coverage-exclude: 阻塞扫描任务 JoinError 防御分支
         }); // coverage-exclude: 阻塞扫描任务 JoinError 防御分支

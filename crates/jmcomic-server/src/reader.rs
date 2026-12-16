@@ -1656,7 +1656,7 @@ fn extract_archive_entry(page: &PageFile, cache_path: &Path) -> eyre::Result<()>
     let result = (|| -> eyre::Result<u64> {
         let output = std::fs::File::create(&temp_path)
             .wrap_err_with(|| format!("创建临时文件 `{}` 失败", temp_path.display()))?; // coverage-exclude: 缓存临时文件创建失败的 IO 防御分支
-        // BufWriter 把大量 8KB 小写合并成 64KB 落盘，低配 NAS 上能明显减少系统调用。
+                                                                                        // BufWriter 把大量 8KB 小写合并成 64KB 落盘，低配 NAS 上能明显减少系统调用。
         let mut output = std::io::BufWriter::with_capacity(IMAGE_STREAM_BUFFER, output);
         let mut source = std::io::BufReader::with_capacity(
             IMAGE_STREAM_BUFFER,
@@ -3047,10 +3047,7 @@ mod extra_tests {
         let server = TestServer::new();
         let comic = seed(&server, 903, 23, 2);
         let cookie = server.login_cookie().await;
-        let chapter_dir = comic.chapter_infos[0]
-            .chapter_download_dir
-            .clone()
-            .unwrap();
+        let chapter_dir = comic.chapter_infos[0].chapter_download_dir.clone().unwrap();
 
         let response = server
             .get("/api/v1/library/comics/903/chapters/23/pages", &cookie)
@@ -3101,7 +3098,12 @@ mod extra_tests {
             let response = server
                 .json("PUT", "/api/v1/reading/progress", &cookie, body)
                 .await;
-            assert_eq!(response.status, StatusCode::BAD_REQUEST, "{}", response.text());
+            assert_eq!(
+                response.status,
+                StatusCode::BAD_REQUEST,
+                "{}",
+                response.text()
+            );
         }
 
         let response = server
@@ -3153,14 +3155,22 @@ mod extra_tests {
 
         for cursor in ["abc", "1:abc", "-1:2", "2:0"] {
             let response = server
-                .get(&format!("/api/v1/reading/continue?cursor={cursor}"), &cookie)
+                .get(
+                    &format!("/api/v1/reading/continue?cursor={cursor}"),
+                    &cookie,
+                )
                 .await;
             assert_eq!(response.status, StatusCode::BAD_REQUEST, "{cursor}");
         }
 
         // 可读记录。
         server
-            .json("PUT", "/api/v1/reading/progress", &cookie, progress(905, 25))
+            .json(
+                "PUT",
+                "/api/v1/reading/progress",
+                &cookie,
+                progress(905, 25),
+            )
             .await;
         // 库存里没有的漫画。
         server
@@ -3168,7 +3178,12 @@ mod extra_tests {
             .await;
         // 章节不在元数据里。
         server
-            .json("PUT", "/api/v1/reading/progress", &cookie, progress(906, 99))
+            .json(
+                "PUT",
+                "/api/v1/reading/progress",
+                &cookie,
+                progress(906, 99),
+            )
             .await;
 
         let response = server.get("/api/v1/reading/continue", &cookie).await;
@@ -3239,12 +3254,10 @@ mod extra_tests {
         let cookie = server.login_cookie().await;
         let response = server.get("/api/v1/library/comics/908", &cookie).await;
         assert_eq!(response.status, StatusCode::BAD_REQUEST);
-        assert!(
-            response.json()["error"]["message"]
-                .as_str()
-                .unwrap()
-                .contains("读取漫画元数据失败")
-        );
+        assert!(response.json()["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("读取漫画元数据失败"));
     }
 
     /// 测试用例：路径校验拒绝不存在、越界与非目录的路径。
@@ -3261,10 +3274,8 @@ mod extra_tests {
         assert!(check_dir_under_root(&root, &root.join("missing")).is_err());
         assert!(check_dir_under_root(&root, &file).is_err());
 
-        let outside = std::env::temp_dir().join(format!(
-            "jmcomic-reader-outside-{}",
-            std::process::id()
-        ));
+        let outside =
+            std::env::temp_dir().join(format!("jmcomic-reader-outside-{}", std::process::id()));
         std::fs::create_dir_all(&outside).unwrap();
         std::fs::write(outside.join("b.jpg"), b"x").unwrap();
         let outside_file = outside.canonicalize().unwrap().join("b.jpg");
@@ -3286,19 +3297,16 @@ mod extra_tests {
 
         // 目录形式的候选不是文件，必须跳过。
         std::fs::create_dir_all(export_dir.join("cbz/第1话.cbz")).unwrap();
-        assert!(find_archive_candidate(
-            vec![export_dir.join("cbz/第1话.cbz")],
-            &[&root]
-        )
-        .is_none());
+        assert!(find_archive_candidate(vec![export_dir.join("cbz/第1话.cbz")], &[&root]).is_none());
 
         let archive = export_dir.join("cbz/第2话.cbz");
         std::fs::write(&archive, b"zip").unwrap();
         assert!(find_archive_candidate(vec![archive.clone()], &[&root]).is_some());
 
         // 主干不匹配时不返回结果。
-        assert!(find_archive_by_stem(&export_dir, &["不存在的名字".to_string()], &[&root])
-            .is_none());
+        assert!(
+            find_archive_by_stem(&export_dir, &["不存在的名字".to_string()], &[&root]).is_none()
+        );
         let stems = vec!["第2话".to_string()];
         assert!(find_archive_by_stem(&export_dir, &stems, &[&root]).is_some());
 
@@ -3320,7 +3328,11 @@ mod extra_tests {
         std::fs::create_dir_all(export_dir.join("深层/一层/二层/三层/四层")).unwrap();
         std::fs::write(export_dir.join("说明.txt"), b"x").unwrap();
         std::fs::write(export_dir.join("第1话.CBZ"), b"zip").unwrap();
-        std::fs::write(export_dir.join("深层/一层/二层/三层/四层/第2话.zip"), b"zip").unwrap();
+        std::fs::write(
+            export_dir.join("深层/一层/二层/三层/四层/第2话.zip"),
+            b"zip",
+        )
+        .unwrap();
 
         let archives = scan_export_archives(&export_dir);
         let stems: Vec<&str> = archives.iter().map(|(stem, _)| stem.as_str()).collect();
@@ -3340,7 +3352,10 @@ mod extra_tests {
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
         let empty_zip = root.join("empty.zip");
-        write_cbz(&empty_zip, &[("pages/", Vec::new()), ("readme.txt", b"x".to_vec())]);
+        write_cbz(
+            &empty_zip,
+            &[("pages/", Vec::new()), ("readme.txt", b"x".to_vec())],
+        );
         assert!(collect_archive_pages(&empty_zip).is_err());
 
         let broken = root.join("broken.zip");
@@ -3409,7 +3424,10 @@ mod extra_tests {
             )
             .await;
         assert_eq!(partial.status, StatusCode::PARTIAL_CONTENT);
-        assert!(partial.header("content-range").unwrap().starts_with("bytes 0-3/"));
+        assert!(partial
+            .header("content-range")
+            .unwrap()
+            .starts_with("bytes 0-3/"));
 
         let invalid_range = server
             .send(
@@ -3470,7 +3488,7 @@ mod helper_tests {
         time::{Duration, SystemTime},
     };
 
-    use axum::http::{HeaderValue, header};
+    use axum::http::{header, HeaderValue};
 
     use super::*;
 
@@ -3530,14 +3548,8 @@ mod helper_tests {
             auto_target(&path("a.PNG"), "image/webp,image/jpeg"),
             ImageTarget::Webp
         );
-        assert_eq!(
-            auto_target(&path("a.gif"), "image/jpeg"),
-            ImageTarget::Jpeg
-        );
-        assert_eq!(
-            auto_target(&path("a.jpg"), "image/webp"),
-            ImageTarget::Webp
-        );
+        assert_eq!(auto_target(&path("a.gif"), "image/jpeg"), ImageTarget::Jpeg);
+        assert_eq!(auto_target(&path("a.jpg"), "image/webp"), ImageTarget::Webp);
         assert_eq!(auto_target(&path("a.jpg"), "image/png"), ImageTarget::Png);
         assert_eq!(auto_target(&path("a.jpg"), "text/html"), ImageTarget::Png);
         assert_eq!(
@@ -3586,7 +3598,9 @@ mod helper_tests {
     /// 缓存图片判定覆盖大小写与常见格式。
     #[test]
     fn cache_image_detection_matches_known_formats() {
-        for name in ["a.jpg", "b.JPEG", "c.webp", "d.png", "e.gif", "f.avif", "g.bmp"] {
+        for name in [
+            "a.jpg", "b.JPEG", "c.webp", "d.png", "e.gif", "f.avif", "g.bmp",
+        ] {
             assert!(is_cache_image(std::path::Path::new(name)), "{name}");
         }
         for name in ["a.txt", "b", "c.jpg.part"] {
@@ -3645,7 +3659,8 @@ mod helper_tests {
             .enable_all()
             .build()
             .expect("运行时");
-        let dir = std::env::temp_dir().join(format!("jmcomic-reader-cache-fresh-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("jmcomic-reader-cache-fresh-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         let file = dir.join("a.jpg");
@@ -3664,7 +3679,8 @@ mod helper_tests {
     /// 缓存清理：TTL 过期、临时文件、超限淘汰与非图片文件。
     #[test]
     fn cleanup_cache_removes_expired_temporary_and_oversized_files() {
-        let dir = std::env::temp_dir().join(format!("jmcomic-reader-cleanup-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("jmcomic-reader-cleanup-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         assert!(
@@ -3772,7 +3788,8 @@ mod helper_tests {
     /// 测试用例：导出扫描缓存与页面缓存超限时淘汰最旧条目。
     #[test]
     fn 导出扫描与页面缓存超限淘汰() {
-        let export_dir = std::env::temp_dir().join(format!("jmcomic-scan-evict-{}", std::process::id()));
+        let export_dir =
+            std::env::temp_dir().join(format!("jmcomic-scan-evict-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&export_dir);
         std::fs::create_dir_all(&export_dir).unwrap();
         let scan = EXPORT_SCAN_CACHE.get_or_init(|| RwLock::new(HashMap::new()));
@@ -3792,7 +3809,8 @@ mod helper_tests {
         assert!(archives.is_empty());
         assert!(scan.read().unwrap().contains_key(&export_dir));
 
-        let page_dir = std::env::temp_dir().join(format!("jmcomic-page-evict-{}", std::process::id()));
+        let page_dir =
+            std::env::temp_dir().join(format!("jmcomic-page-evict-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&page_dir);
         std::fs::create_dir_all(&page_dir).unwrap();
         std::fs::write(page_dir.join("0001.jpg"), b"x").unwrap();
@@ -3812,7 +3830,10 @@ mod helper_tests {
         }
         let collected = get_pages(&ChapterSource::Directory(page_dir.clone())).unwrap();
         assert_eq!(collected.len(), 1);
-        assert!(pages.read().unwrap().contains_key(&ChapterSource::Directory(page_dir.clone())));
+        assert!(pages
+            .read()
+            .unwrap()
+            .contains_key(&ChapterSource::Directory(page_dir.clone())));
 
         std::fs::remove_dir_all(&export_dir).unwrap();
         std::fs::remove_dir_all(&page_dir).unwrap();
@@ -3846,7 +3867,7 @@ mod branch_tests {
     use std::io::Write;
 
     use image::{ImageFormat, Rgb, RgbImage, Rgba, RgbaImage};
-    use zip::{ZipWriter, write::SimpleFileOptions};
+    use zip::{write::SimpleFileOptions, ZipWriter};
 
     use super::*;
 
@@ -3864,11 +3885,7 @@ mod branch_tests {
     }
 
     /// 构造归档页面描述。
-    fn archive_page(
-        archive: &std::path::Path,
-        index: Option<usize>,
-        filename: &str,
-    ) -> PageFile {
+    fn archive_page(archive: &std::path::Path, index: Option<usize>, filename: &str) -> PageFile {
         PageFile {
             path: archive.to_path_buf(),
             archive_index: index,
@@ -3887,82 +3904,85 @@ mod branch_tests {
         write_zip(&archive, &[("0001.png", b"png-data")]);
 
         // 缺少条目下标。
-        assert!(
-            extract_archive_entry(&archive_page(&archive, None, "0001.png"), &root.join("a.png"))
-                .unwrap_err()
-                .to_string()
-                .contains("缺少条目下标")
-        );
+        assert!(extract_archive_entry(
+            &archive_page(&archive, None, "0001.png"),
+            &root.join("a.png")
+        )
+        .unwrap_err()
+        .to_string()
+        .contains("缺少条目下标"));
         // 归档不存在。
-        assert!(
-            extract_archive_entry(
-                &archive_page(&root.join("none.zip"), Some(0), "0001.png"),
-                &root.join("a.png")
-            )
-            .unwrap_err()
-            .to_string()
-            .contains("打开归档")
-        );
+        assert!(extract_archive_entry(
+            &archive_page(&root.join("none.zip"), Some(0), "0001.png"),
+            &root.join("a.png")
+        )
+        .unwrap_err()
+        .to_string()
+        .contains("打开归档"));
         // 不是 zip。
         let broken = root.join("broken.zip");
         std::fs::write(&broken, b"not-a-zip").unwrap();
-        assert!(
-            extract_archive_entry(&archive_page(&broken, Some(0), "0001.png"), &root.join("a.png"))
-                .unwrap_err()
-                .to_string()
-                .contains("解析归档")
-        );
+        assert!(extract_archive_entry(
+            &archive_page(&broken, Some(0), "0001.png"),
+            &root.join("a.png")
+        )
+        .unwrap_err()
+        .to_string()
+        .contains("解析归档"));
         // 下标越界。
-        assert!(
-            extract_archive_entry(&archive_page(&archive, Some(9), "0001.png"), &root.join("a.png"))
-                .unwrap_err()
-                .to_string()
-                .contains("第 9 项")
-        );
+        assert!(extract_archive_entry(
+            &archive_page(&archive, Some(9), "0001.png"),
+            &root.join("a.png")
+        )
+        .unwrap_err()
+        .to_string()
+        .contains("第 9 项"));
         // 条目名与页面记录不一致。
-        assert!(
-            extract_archive_entry(&archive_page(&archive, Some(0), "0002.png"), &root.join("a.png"))
-                .unwrap_err()
-                .to_string()
-                .contains("已变化")
-        );
+        assert!(extract_archive_entry(
+            &archive_page(&archive, Some(0), "0002.png"),
+            &root.join("a.png")
+        )
+        .unwrap_err()
+        .to_string()
+        .contains("已变化"));
 
         // 目录条目。
         let dir_zip = root.join("dir.zip");
         write_zip(&dir_zip, &[("pages/", b"")]);
-        assert!(
-            extract_archive_entry(&archive_page(&dir_zip, Some(0), "pages/"), &root.join("a.png"))
-                .unwrap_err()
-                .to_string()
-                .contains("不可读")
-        );
+        assert!(extract_archive_entry(
+            &archive_page(&dir_zip, Some(0), "pages/"),
+            &root.join("a.png")
+        )
+        .unwrap_err()
+        .to_string()
+        .contains("不可读"));
         // 空文件。
         let empty_zip = root.join("empty.zip");
         write_zip(&empty_zip, &[("0001.png", b"")]);
-        assert!(
-            extract_archive_entry(&archive_page(&empty_zip, Some(0), "0001.png"), &root.join("a.png"))
-                .unwrap_err()
-                .to_string()
-                .contains("大小异常")
-        );
+        assert!(extract_archive_entry(
+            &archive_page(&empty_zip, Some(0), "0001.png"),
+            &root.join("a.png")
+        )
+        .unwrap_err()
+        .to_string()
+        .contains("大小异常"));
 
         // 缓存路径没有父目录。
-        assert!(
-            extract_archive_entry(&archive_page(&archive, Some(0), "0001.png"), std::path::Path::new("/"))
-                .unwrap_err()
-                .to_string()
-                .contains("父目录")
-        );
+        assert!(extract_archive_entry(
+            &archive_page(&archive, Some(0), "0001.png"),
+            std::path::Path::new("/")
+        )
+        .unwrap_err()
+        .to_string()
+        .contains("父目录"));
         // 缓存目录实际是文件，创建目录失败。
         let occupied = root.join("occupied");
         std::fs::write(&occupied, b"x").unwrap();
-        assert!(
-            extract_archive_entry(
-                &archive_page(&archive, Some(0), "0001.png"),
-                &occupied.join("a.png")
-            )
-            .is_err()
-        );
+        assert!(extract_archive_entry(
+            &archive_page(&archive, Some(0), "0001.png"),
+            &occupied.join("a.png")
+        )
+        .is_err());
         // 目标路径被目录占用，重命名失败且清理临时文件。
         let blocked = root.join("blocked.png");
         std::fs::create_dir(&blocked).unwrap();
@@ -3977,7 +3997,8 @@ mod branch_tests {
             use std::os::unix::ffi::OsStrExt;
             let invalid = root.join(std::ffi::OsStr::from_bytes(b"\xff.png"));
             assert!(
-                extract_archive_entry(&archive_page(&archive, Some(0), "0001.png"), &invalid).is_err()
+                extract_archive_entry(&archive_page(&archive, Some(0), "0001.png"), &invalid)
+                    .is_err()
             );
         }
         std::fs::remove_dir_all(&root).unwrap();
@@ -3986,31 +4007,32 @@ mod branch_tests {
     /// 转码需要覆盖两种透明通道分支、写入失败与“无收益”判断。
     #[test]
     fn transcode_image_covers_format_and_failure_branches() {
-        let root = std::env::temp_dir().join(format!("jmcomic-transcode-branch-{}", std::process::id()));
+        let root =
+            std::env::temp_dir().join(format!("jmcomic-transcode-branch-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
 
-        assert!(
-            transcode_image(
-                &root.join("missing.png"),
-                &root.join("out.jpg"),
-                ImageTarget::Jpeg,
-                82,
-                48
-            )
-            .is_none()
-        );
+        assert!(transcode_image(
+            &root.join("missing.png"),
+            &root.join("out.jpg"),
+            ImageTarget::Jpeg,
+            82,
+            48
+        )
+        .is_none());
 
         let mut rgb = RgbImage::new(200, 200);
         for (x, y, pixel) in rgb.enumerate_pixels_mut() {
-            *pixel = Rgb([(x * 7 % 251) as u8, (y * 11 % 241) as u8, ((x + y) % 239) as u8]);
+            *pixel = Rgb([
+                (x * 7 % 251) as u8,
+                (y * 11 % 241) as u8,
+                ((x + y) % 239) as u8,
+            ]);
         }
         let bmp_path = root.join("source.bmp");
         rgb.save(&bmp_path).unwrap();
         // 像素上限为 0 时不转码。
-        assert!(
-            transcode_image(&bmp_path, &root.join("x.png"), ImageTarget::Png, 82, 0).is_none()
-        );
+        assert!(transcode_image(&bmp_path, &root.join("x.png"), ImageTarget::Png, 82, 0).is_none());
         let png_path = root.join("out.png");
         assert!(transcode_image(&bmp_path, &png_path, ImageTarget::Png, 82, 48).is_some());
         assert!(png_path.is_file());
@@ -4026,10 +4048,14 @@ mod branch_tests {
         }
         let rgba_path = root.join("alpha.png");
         rgba.save(&rgba_path).unwrap();
-        assert!(
-            transcode_image(&rgba_path, &root.join("alpha.webp"), ImageTarget::Webp, 82, 48)
-                .is_some()
-        );
+        assert!(transcode_image(
+            &rgba_path,
+            &root.join("alpha.webp"),
+            ImageTarget::Webp,
+            82,
+            48
+        )
+        .is_some());
         let rgb_png = root.join("rgb.png");
         rgb.save(&rgb_png).unwrap();
         assert!(
@@ -4039,17 +4065,20 @@ mod branch_tests {
         // 源图已经是 JPEG，再编码不会更小，应放弃缓存。
         let jpeg_path = root.join("source.jpg");
         rgb.save(&jpeg_path).unwrap();
-        assert!(
-            transcode_image(&jpeg_path, &root.join("again.jpg"), ImageTarget::Jpeg, 82, 48)
-                .is_none()
-        );
+        assert!(transcode_image(
+            &jpeg_path,
+            &root.join("again.jpg"),
+            ImageTarget::Jpeg,
+            82,
+            48
+        )
+        .is_none());
 
         // 缓存父路径是文件，写入失败。
         let occupied = root.join("occupied");
         std::fs::write(&occupied, b"x").unwrap();
         assert!(
-            transcode_image(&bmp_path, &occupied.join("x.png"), ImageTarget::Png, 82, 48)
-                .is_none()
+            transcode_image(&bmp_path, &occupied.join("x.png"), ImageTarget::Png, 82, 48).is_none()
         );
         std::fs::remove_dir_all(&root).unwrap();
     }
@@ -4057,7 +4086,8 @@ mod branch_tests {
     /// 封面缩略图的缓存命中、尺寸不足、像素超限与写入失败。
     #[test]
     fn cover_thumbnail_handles_cache_and_limits() {
-        let root = std::env::temp_dir().join(format!("jmcomic-cover-branch-{}", std::process::id()));
+        let root =
+            std::env::temp_dir().join(format!("jmcomic-cover-branch-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
         let source = root.join("cover.jpg");
@@ -4081,9 +4111,7 @@ mod branch_tests {
         // 缓存父路径被文件占用。
         let occupied = root.join("occupied");
         std::fs::write(&occupied, b"x").unwrap();
-        assert!(
-            ensure_cover_thumbnail(&source, &occupied.join("x.jpg"), 64, 48).is_none()
-        );
+        assert!(ensure_cover_thumbnail(&source, &occupied.join("x.jpg"), 64, 48).is_none());
         // 正常生成缩略图。
         let thumb = root.join("thumb.jpg");
         assert_eq!(
@@ -4183,16 +4211,25 @@ mod branch_tests {
         config.reader_image_transcode_format = ReaderImageTranscodeFormat::Auto;
         let mut accept = HeaderMap::new();
         accept.insert(header::ACCEPT, "image/webp,image/jpeg".parse().unwrap());
-        assert_eq!(choose_target(&config, &accept, &png), Some(ImageTarget::Webp));
+        assert_eq!(
+            choose_target(&config, &accept, &png),
+            Some(ImageTarget::Webp)
+        );
         let jpg = root.join("a.jpg");
         std::fs::write(&jpg, b"x").unwrap();
         assert_eq!(choose_target(&config, &accept, &jpg), None);
         let gif = root.join("a.gif");
         std::fs::write(&gif, b"x").unwrap();
-        assert_eq!(choose_target(&config, &accept, &gif), Some(ImageTarget::Webp));
+        assert_eq!(
+            choose_target(&config, &accept, &gif),
+            Some(ImageTarget::Webp)
+        );
 
         // Accept 中无等号参数、非法 q 值
-        assert!(!accepts_image("image/webp;foo,image/jpeg;q=bad", "image/jpeg"));
+        assert!(!accepts_image(
+            "image/webp;foo,image/jpeg;q=bad",
+            "image/jpeg"
+        ));
         assert!(accepts_image("image/webp;foo", "image/webp"));
 
         std::fs::remove_dir_all(&root).unwrap();
@@ -4221,7 +4258,9 @@ mod branch_tests {
         let cache_path = archive_entry_cache_path(&cache, &page, "png");
         std::fs::write(&cache_path, b"cached").unwrap();
         assert_eq!(
-            materialize_archive_page(&page, &cache, 1).await.expect("缓存命中"),
+            materialize_archive_page(&page, &cache, 1)
+                .await
+                .expect("缓存命中"),
             cache_path
         );
 
@@ -4296,108 +4335,114 @@ mod extra_coverage_tests {
         std::fs::remove_dir_all(&root).unwrap();
     }
 
-/// 缓存清理：临时文件、非 UTF-8 名称、目录、过期与超限淘汰。
-#[test]
-fn 阅读缓存清理覆盖临时与超限分支() {
-    use std::os::unix::ffi::OsStrExt;
-    let root = std::env::temp_dir().join(format!("jmcomic-cache-clean-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
-    std::fs::create_dir_all(&root).unwrap();
-    let old = std::time::SystemTime::now() - Duration::from_secs(7200);
-    let set_old = |path: &Path| {
+    /// 缓存清理：临时文件、非 UTF-8 名称、目录、过期与超限淘汰。
+    #[test]
+    fn 阅读缓存清理覆盖临时与超限分支() {
+        use std::os::unix::ffi::OsStrExt;
+        let root = std::env::temp_dir().join(format!("jmcomic-cache-clean-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let old = std::time::SystemTime::now() - Duration::from_secs(7200);
+        let set_old = |path: &Path| {
+            std::fs::File::options()
+                .write(true)
+                .open(path)
+                .unwrap()
+                .set_modified(old)
+                .unwrap();
+        };
+
+        let temp = root.join(".page.jpg.tmp-1");
+        std::fs::write(&temp, b"tmp").unwrap();
+        set_old(&temp);
+        let expired = root.join("old.jpg");
+        std::fs::write(&expired, b"old").unwrap();
+        set_old(&expired);
+        std::fs::create_dir_all(root.join("sub")).unwrap();
+        std::fs::write(root.join("note.txt"), b"x").unwrap();
+        let invalid = root.join(std::ffi::OsStr::from_bytes(b"bad-\xff.jpg"));
+        std::fs::write(&invalid, b"x").unwrap();
+
+        let first = cleanup_reader_image_cache(&root, Duration::from_secs(60), 0).unwrap();
+        assert_eq!(first.temporary, 1);
+        assert_eq!(first.expired, 1);
+        assert!(!temp.exists());
+        assert!(!expired.exists());
+        assert!(invalid.exists());
+
+        // 超限时从最旧文件开始淘汰，并统计释放字节。
+        let oldest = root.join("a.jpg");
+        let newer = root.join("b.jpg");
+        std::fs::write(&oldest, vec![0u8; 8]).unwrap();
+        std::fs::write(&newer, vec![0u8; 8]).unwrap();
+        set_old(&oldest);
+        let second = cleanup_reader_image_cache(&root, Duration::from_secs(86_400), 8).unwrap();
+        assert_eq!(second.oversize, 1);
+        assert_eq!(second.freed_bytes, 8);
+        assert!(!oldest.exists());
+        assert!(newer.exists());
+
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// 转码异常：无法识别格式、头部可读但解码失败、缓存目录不可创建。
+    #[test]
+    fn 转码异常与格式元信息() {
+        use image::{Rgba, RgbaImage};
+        let root =
+            std::env::temp_dir().join(format!("jmcomic-transcode-bad-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let text = root.join("fake.jpg");
+        std::fs::write(&text, b"not an image").unwrap();
+        assert!(transcode_image(&text, &root.join("a.png"), ImageTarget::Png, 80, 48).is_none());
+
+        let png = root.join("valid.png");
+        let image = RgbaImage::from_pixel(8, 8, Rgba([1, 2, 3, 255]));
+        image.save(&png).unwrap();
+        let bytes = std::fs::read(&png).unwrap();
+        let broken = root.join("broken.png");
+        std::fs::write(&broken, &bytes[..33]).unwrap();
+        assert!(
+            transcode_image(&broken, &root.join("b.webp"), ImageTarget::Webp, 80, 48).is_none()
+        );
+
+        // 缓存父路径是普通文件，创建目录失败。
+        let occupied = root.join("occupied");
+        std::fs::write(&occupied, b"x").unwrap();
+        let bmp = root.join("src.bmp");
+        image.save(&bmp).unwrap();
+        assert!(
+            transcode_image(&bmp, &occupied.join("out.jpg"), ImageTarget::Jpeg, 80, 48).is_none()
+        );
+
+        assert_eq!(ImageTarget::Png.extension(), "png");
+        assert_eq!(ImageTarget::Png.mime(), "image/png");
+        assert_eq!(ImageTarget::Png.etag_suffix(), "p");
+        assert_eq!(ImageTarget::Jpeg.etag_suffix(), "j");
+        assert_eq!(ImageTarget::Webp.etag_suffix(), "w");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// 缓存时间在未来时视为不新鲜，避免时钟回拨导致永久命中。
+    #[tokio::test]
+    async fn 缓存时间在未来时判定不新鲜() {
+        let root =
+            std::env::temp_dir().join(format!("jmcomic-future-cache-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let cache = root.join("future.jpg");
+        std::fs::write(&cache, b"x").unwrap();
+        let future = std::time::SystemTime::now() + Duration::from_secs(3600);
         std::fs::File::options()
             .write(true)
-            .open(path)
+            .open(&cache)
             .unwrap()
-            .set_modified(old)
+            .set_modified(future)
             .unwrap();
-    };
-
-    let temp = root.join(".page.jpg.tmp-1");
-    std::fs::write(&temp, b"tmp").unwrap();
-    set_old(&temp);
-    let expired = root.join("old.jpg");
-    std::fs::write(&expired, b"old").unwrap();
-    set_old(&expired);
-    std::fs::create_dir_all(root.join("sub")).unwrap();
-    std::fs::write(root.join("note.txt"), b"x").unwrap();
-    let invalid = root.join(std::ffi::OsStr::from_bytes(b"bad-\xff.jpg"));
-    std::fs::write(&invalid, b"x").unwrap();
-
-    let first = cleanup_reader_image_cache(&root, Duration::from_secs(60), 0).unwrap();
-    assert_eq!(first.temporary, 1);
-    assert_eq!(first.expired, 1);
-    assert!(!temp.exists());
-    assert!(!expired.exists());
-    assert!(invalid.exists());
-
-    // 超限时从最旧文件开始淘汰，并统计释放字节。
-    let oldest = root.join("a.jpg");
-    let newer = root.join("b.jpg");
-    std::fs::write(&oldest, vec![0u8; 8]).unwrap();
-    std::fs::write(&newer, vec![0u8; 8]).unwrap();
-    set_old(&oldest);
-    let second = cleanup_reader_image_cache(&root, Duration::from_secs(86_400), 8).unwrap();
-    assert_eq!(second.oversize, 1);
-    assert_eq!(second.freed_bytes, 8);
-    assert!(!oldest.exists());
-    assert!(newer.exists());
-
-    std::fs::remove_dir_all(&root).unwrap();
-}
-
-/// 转码异常：无法识别格式、头部可读但解码失败、缓存目录不可创建。
-#[test]
-fn 转码异常与格式元信息() {
-    use image::{Rgba, RgbaImage};
-    let root = std::env::temp_dir().join(format!("jmcomic-transcode-bad-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
-    std::fs::create_dir_all(&root).unwrap();
-    let text = root.join("fake.jpg");
-    std::fs::write(&text, b"not an image").unwrap();
-    assert!(transcode_image(&text, &root.join("a.png"), ImageTarget::Png, 80, 48).is_none());
-
-    let png = root.join("valid.png");
-    let image = RgbaImage::from_pixel(8, 8, Rgba([1, 2, 3, 255]));
-    image.save(&png).unwrap();
-    let bytes = std::fs::read(&png).unwrap();
-    let broken = root.join("broken.png");
-    std::fs::write(&broken, &bytes[..33]).unwrap();
-    assert!(transcode_image(&broken, &root.join("b.webp"), ImageTarget::Webp, 80, 48).is_none());
-
-    // 缓存父路径是普通文件，创建目录失败。
-    let occupied = root.join("occupied");
-    std::fs::write(&occupied, b"x").unwrap();
-    let bmp = root.join("src.bmp");
-    image.save(&bmp).unwrap();
-    assert!(transcode_image(&bmp, &occupied.join("out.jpg"), ImageTarget::Jpeg, 80, 48).is_none());
-
-    assert_eq!(ImageTarget::Png.extension(), "png");
-    assert_eq!(ImageTarget::Png.mime(), "image/png");
-    assert_eq!(ImageTarget::Png.etag_suffix(), "p");
-    assert_eq!(ImageTarget::Jpeg.etag_suffix(), "j");
-    assert_eq!(ImageTarget::Webp.etag_suffix(), "w");
-    std::fs::remove_dir_all(&root).unwrap();
-}
-
-/// 缓存时间在未来时视为不新鲜，避免时钟回拨导致永久命中。
-#[tokio::test]
-async fn 缓存时间在未来时判定不新鲜() {
-    let root = std::env::temp_dir().join(format!("jmcomic-future-cache-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
-    std::fs::create_dir_all(&root).unwrap();
-    let cache = root.join("future.jpg");
-    std::fs::write(&cache, b"x").unwrap();
-    let future = std::time::SystemTime::now() + Duration::from_secs(3600);
-    std::fs::File::options()
-        .write(true)
-        .open(&cache)
-        .unwrap()
-        .set_modified(future)
-        .unwrap();
-    assert!(!cache_is_fresh(&cache, 24).await);
-    std::fs::remove_dir_all(&root).unwrap();
-}
+        assert!(!cache_is_fresh(&cache, 24).await);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
 
     /// 继续阅读：跳过重复漫画、坏元数据、不可读章节与不存在的章节。
     #[tokio::test]
@@ -4567,10 +4612,7 @@ mod deep_coverage_tests {
         assert!(matches!(source, ChapterSource::Directory(_)));
 
         // 目录被删除且章节未标记下载完成。
-        let dir = comic.chapter_infos[0]
-            .chapter_download_dir
-            .clone()
-            .unwrap();
+        let dir = comic.chapter_infos[0].chapter_download_dir.clone().unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
         let mut updated = comic.clone();
         updated.chapter_infos[0].is_downloaded = Some(false);
@@ -4721,7 +4763,9 @@ mod deep_coverage_tests {
 
         let source = dir.join("src.jpg");
         std::fs::write(&source, jpeg_bytes()).unwrap();
-        assert!(transcode_image(&source, &dir.join("out2.webp"), ImageTarget::Webp, 80, 0).is_none());
+        assert!(
+            transcode_image(&source, &dir.join("out2.webp"), ImageTarget::Webp, 80, 0).is_none()
+        );
 
         // 缓存父路径被文件占用时无法创建目录。
         let blocked = dir.join("blocked");
@@ -4743,7 +4787,9 @@ mod deep_coverage_tests {
         let dir = temp_dir("serve");
         let empty = dir.join("empty.jpg");
         std::fs::write(&empty, b"").unwrap();
-        let err = serve_plain_image(empty, HeaderMap::new()).await.unwrap_err();
+        let err = serve_plain_image(empty, HeaderMap::new())
+            .await
+            .unwrap_err();
         assert_eq!(err.status, StatusCode::NOT_FOUND);
 
         let missing = dir.join("missing.jpg");
@@ -4772,7 +4818,9 @@ mod deep_coverage_tests {
             let options = zip::write::SimpleFileOptions::default();
             let data = jpeg_bytes();
             for index in 0..=MAX_ARCHIVE_PAGES {
-                writer.start_file(format!("{index:05}.jpg"), options).unwrap();
+                writer
+                    .start_file(format!("{index:05}.jpg"), options)
+                    .unwrap();
                 writer.write_all(&data).unwrap();
             }
             writer.finish().unwrap();
@@ -4796,10 +4844,7 @@ mod deep_coverage_tests {
         std::fs::create_dir_all(&cache).unwrap();
         let mut headers = HeaderMap::new();
         headers.insert(header::ACCEPT, "image/webp".parse().unwrap());
-        let query = PageImageQuery {
-            v: None,
-            m: None,
-        };
+        let query = PageImageQuery { v: None, m: None };
         let response = serve_image(&junk, "坏图.jpg", "v1", &headers, &config, &cache, &query)
             .await
             .unwrap();
@@ -4908,7 +4953,11 @@ mod final_coverage_tests {
             .await
             .unwrap_err();
         assert_eq!(error.status, StatusCode::BAD_REQUEST);
-        assert!(error.message.contains("读取章节页面失败"), "{}", error.message);
+        assert!(
+            error.message.contains("读取章节页面失败"),
+            "{}",
+            error.message
+        );
     }
 
     /// serve_file 对零字节文件返回 404。
@@ -4945,10 +4994,7 @@ mod final_coverage_tests {
         let first = page_image(
             State(server.state.clone()),
             AxumPath((812, 1, 1)),
-            Query(PageImageQuery {
-                v: None,
-                m: None,
-            }),
+            Query(PageImageQuery { v: None, m: None }),
             HeaderMap::new(),
         )
         .await
@@ -4960,10 +5006,7 @@ mod final_coverage_tests {
         let missing = page_image(
             State(server.state.clone()),
             AxumPath((812, 1, 1)),
-            Query(PageImageQuery {
-                v: None,
-                m: None,
-            }),
+            Query(PageImageQuery { v: None, m: None }),
             HeaderMap::new(),
         )
         .await
@@ -4975,10 +5018,7 @@ mod final_coverage_tests {
         let empty = page_image(
             State(server.state.clone()),
             AxumPath((812, 1, 1)),
-            Query(PageImageQuery {
-                v: None,
-                m: None,
-            }),
+            Query(PageImageQuery { v: None, m: None }),
             HeaderMap::new(),
         )
         .await

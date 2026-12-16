@@ -399,7 +399,8 @@ pub fn get_scanned_comic_chapters(
         // 扫描期间可能已有其他线程写入同一本漫画的最新结果，直接复用，避免重复扫描和覆盖。
         if let Some(cached) = cache
             .get(comic_download_dir)
-            .filter(|cached| cached.created_at.elapsed() < Duration::from_secs(cache_ttl_sec)) // coverage-exclude: 并发双检时缓存过期判断的块尾
+            .filter(|cached| cached.created_at.elapsed() < Duration::from_secs(cache_ttl_sec))
+        // coverage-exclude: 并发双检时缓存过期判断的块尾
         {
             return Ok(cached.chapters.clone()); // coverage-exclude: 并发双检命中缓存分支，需要精确并发时序
         }
@@ -486,13 +487,7 @@ pub async fn get_comic(app: AppHandle, aid: i64) -> eyre::Result<Comic> {
 
 #[cfg(test)]
 mod tests {
-    use std::{
-        fs,
-        path::Path,
-        process,
-        sync::Arc,
-        time::Duration,
-    };
+    use std::{fs, path::Path, process, sync::Arc, time::Duration};
 
     use super::{
         create_id_to_dir_map, filename_filter, find_metadata_paths, get_scanned_comic_chapters,
@@ -517,7 +512,9 @@ mod tests {
         let error = write_file_atomically(Path::new("/"), "x").unwrap_err();
         assert!(error.to_string().contains("没有父目录"));
 
-        let missing = std::env::temp_dir().join("jmcomic-missing-parent").join("a.json");
+        let missing = std::env::temp_dir()
+            .join("jmcomic-missing-parent")
+            .join("a.json");
         let _ = fs::remove_dir_all(missing.parent().unwrap());
         let error = write_file_atomically(&missing, "x").unwrap_err();
         assert!(error.to_string().contains("原子写入"));
@@ -606,7 +603,9 @@ mod tests {
         )
         .unwrap();
         invalidate_id_to_dir_map_cache();
-        assert!(create_id_to_dir_map(&test_app.app).unwrap().contains_key(&2));
+        assert!(create_id_to_dir_map(&test_app.app)
+            .unwrap()
+            .contains_key(&2));
         std::thread::sleep(Duration::from_millis(1100));
         fs::remove_file(comic_dir.join("元数据.json")).unwrap();
         assert!(create_id_to_dir_map(&test_app.app).unwrap().is_empty());
@@ -646,7 +645,10 @@ mod tests {
         // 目录不在缓存里时不会写入。
         let outside = std::env::temp_dir().join(format!("jmcomic-outside-{}", process::id()));
         update_scanned_comic_chapter(13, &outside, false, false);
-        assert!(get_scanned_comic_chapters(&dir, 30).unwrap().get(&13).is_none());
+        assert!(get_scanned_comic_chapters(&dir, 30)
+            .unwrap()
+            .get(&13)
+            .is_none());
 
         // 不存在或损坏的目录行为可预期。
         assert!(get_scanned_comic_chapters(&dir.join("不存在"), 0)
@@ -857,10 +859,8 @@ mod deep_coverage_tests {
     /// 下载目录不存在时返回空映射，而不是报错。
     #[test]
     fn 下载目录不存在时返回空映射() {
-        let missing = std::env::temp_dir().join(format!(
-            "jmcomic-missing-downloads-{}",
-            std::process::id()
-        ));
+        let missing =
+            std::env::temp_dir().join(format!("jmcomic-missing-downloads-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&missing);
         let app = TestApp::with_config(|config| config.download_dir = missing.clone());
         assert!(create_id_to_dir_map(&app.app).unwrap().is_empty());

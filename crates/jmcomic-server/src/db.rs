@@ -265,9 +265,11 @@ impl Database {
     pub fn update_status_last_checked_at(&self) -> eyre::Result<Option<i64>> {
         let conn = self.lock()?;
         let value = conn
-            .query_row("SELECT MAX(checked_at) FROM comic_update_status", [], |row| {
-                row.get::<_, Option<i64>>(0)
-            })
+            .query_row(
+                "SELECT MAX(checked_at) FROM comic_update_status",
+                [],
+                |row| row.get::<_, Option<i64>>(0),
+            )
             .optional()? // coverage-exclude: 可选查询错误转换的续行
             .flatten();
         Ok(value)
@@ -286,7 +288,8 @@ impl Database {
              DELETE FROM keep_comic_ids;",
         )?;
         {
-            let mut stmt = conn.prepare("INSERT OR IGNORE INTO keep_comic_ids (comic_id) VALUES (?1)")?;
+            let mut stmt =
+                conn.prepare("INSERT OR IGNORE INTO keep_comic_ids (comic_id) VALUES (?1)")?;
             for id in keep_ids {
                 stmt.execute([id])?;
             }
@@ -1768,7 +1771,6 @@ mod coverage_tests {
         }
         assert!(db.load_tasks().unwrap().is_empty());
     }
-
 }
 
 /// 深度覆盖：建库目录、状态清理、会话与导出记录。
@@ -1835,7 +1837,10 @@ mod deep_coverage_tests {
         let login = auth.login("admin", "password-123").unwrap();
         let tokens = db.list_session_tokens_for_test().unwrap();
         assert_eq!(tokens.len(), 1);
-        assert!(!tokens[0].contains(&login.cookie), "库里不应保存明文 Cookie");
+        assert!(
+            !tokens[0].contains(&login.cookie),
+            "库里不应保存明文 Cookie"
+        );
 
         db.record_export_start("导出-1", 7, "漫画", "cbz").unwrap();
         db.record_export_end("导出-1", "Completed", None).unwrap();

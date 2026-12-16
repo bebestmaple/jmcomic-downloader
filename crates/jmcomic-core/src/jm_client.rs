@@ -43,10 +43,7 @@ pub const IMAGE_DOMAIN: &str = "cdn-msp2.jmapiproxy2.cc";
 /// 本地桩服务地址，这样下载链路的测试不会访问真实站点。
 pub fn image_base() -> String {
     #[cfg(any(test, feature = "test-support"))]
-    if let Some(base) = TEST_IMAGE_BASE
-        .get()
-        .and_then(|slot| slot.read().clone())
-    {
+    if let Some(base) = TEST_IMAGE_BASE.get().and_then(|slot| slot.read().clone()) {
         return base;
     }
     format!("https://{IMAGE_DOMAIN}")
@@ -55,10 +52,7 @@ pub fn image_base() -> String {
 /// 漫画封面在 CDN 上的地址。
 pub(crate) fn cover_url(comic_id: i64) -> String {
     #[cfg(any(test, feature = "test-support"))]
-    if let Some(base) = TEST_IMAGE_BASE
-        .get()
-        .and_then(|slot| slot.read().clone())
-    {
+    if let Some(base) = TEST_IMAGE_BASE.get().and_then(|slot| slot.read().clone()) {
         return format!("{base}/media/albums/{comic_id}.jpg");
     }
     format!("https://cdn-msp3.18comic.vip/media/albums/{comic_id}.jpg")
@@ -1116,7 +1110,7 @@ mod mock_site_tests {
         GetChapterRespData, GetComicRespData, GetFavoriteRespData, GetUserProfileRespData,
         GetWeeklyInfoRespData, GetWeeklyRespData, SearchRespData, ToggleFavoriteRespData,
     };
-    use crate::test_support::{MockEnv, TINY_GIF};
+    use crate::test_support::MockEnv;
     use serde_json::json;
 
     /// 把默认结构体转成接口返回的 JSON，避免手写字段遗漏。
@@ -1145,21 +1139,22 @@ mod mock_site_tests {
     fn login_and_profile_success() {
         let env = MockEnv::new();
         env.app.block_on(async {
-        let site = &env.site;
-        let mut profile = GetUserProfileRespData::default();
-        profile.username = "tester".to_string();
-        profile.photo = "avatar.jpg".to_string();
-        site.set_data("/login", payload(&profile));
-        
+            let site = &env.site;
+            let profile = GetUserProfileRespData {
+                username: "tester".to_string(),
+                photo: "avatar.jpg".to_string(),
+                ..Default::default()
+            };
+            site.set_data("/login", payload(&profile));
 
-        let client = client(&env);
-        let logged = client.login("tester", "secret").await.expect("登录成功");
-        assert_eq!(logged.username, "tester");
-        assert!(logged.photo.ends_with("/media/users/avatar.jpg"));
-        assert_eq!(site.count("/login"), 1);
+            let client = client(&env);
+            let logged = client.login("tester", "secret").await.expect("登录成功");
+            assert_eq!(logged.username, "tester");
+            assert!(logged.photo.ends_with("/media/users/avatar.jpg"));
+            assert_eq!(site.count("/login"), 1);
 
-        let probed = client.get_user_profile().await.expect("读取资料");
-        assert_eq!(probed.username, "tester");
+            let probed = client.get_user_profile().await.expect("读取资料");
+            assert_eq!(probed.username, "tester");
         });
     }
 
@@ -1167,27 +1162,27 @@ mod mock_site_tests {
     fn login_reports_http_code_and_payload_errors() {
         let env = MockEnv::new();
         env.app.block_on(async {
-        let site = &env.site;
-        let client = client(&env);
+            let site = &env.site;
+            let client = client(&env);
 
-        site.set_status("/login", 400, r#"{"code":400,"data":""}"#);
-        assert_err(client.login("a", "b").await, "预料之外的状态码");
+            site.set_status("/login", 400, r#"{"code":400,"data":""}"#);
+            assert_err(client.login("a", "b").await, "预料之外的状态码");
 
-        site.set_raw("/login", r#"{"code":401,"data":null,"errorMsg":"bad"}"#);
-        assert_err(client.login("a", "b").await, "预料之外的code");
+            site.set_raw("/login", r#"{"code":401,"data":null,"errorMsg":"bad"}"#);
+            assert_err(client.login("a", "b").await, "预料之外的code");
 
-        site.set_raw("/login", r#"{"code":200,"data":12345}"#);
-        assert_err(client.login("a", "b").await, "data字段不是字符串");
+            site.set_raw("/login", r#"{"code":200,"data":12345}"#);
+            assert_err(client.login("a", "b").await, "data字段不是字符串");
 
-        site.set_plaintext("/login", "not-json");
-        assert_err(client.login("a", "b").await, "GetUserProfileRespData");
+            site.set_plaintext("/login", "not-json");
+            assert_err(client.login("a", "b").await, "GetUserProfileRespData");
 
-        site.set_raw("/login", r#"{"code":200,"data":"%%%"}"#);
-        assert_fails(client.login("a", "b").await);
+            site.set_raw("/login", r#"{"code":200,"data":"%%%"}"#);
+            assert_fails(client.login("a", "b").await);
 
-        // 完全不可解析的响应会被线路故障转移拦截，方法内的 JmResp 缺失分支不可达。
-        site.set_raw("/login", "not-json");
-        assert_err(client.login("a", "b").await, "所有API线路均不可用");
+            // 完全不可解析的响应会被线路故障转移拦截，方法内的 JmResp 缺失分支不可达。
+            site.set_raw("/login", "not-json");
+            assert_err(client.login("a", "b").await, "所有API线路均不可用");
         });
     }
 
@@ -1195,26 +1190,26 @@ mod mock_site_tests {
     fn profile_reports_unauthorized_and_broken_payload() {
         let env = MockEnv::new();
         env.app.block_on(async {
-        let site = &env.site;
-        let client = client(&env);
+            let site = &env.site;
+            let client = client(&env);
 
-        site.set_status("/login", 401, "unauthorized");
-        assert_err(client.get_user_profile().await, "Cookie无效");
+            site.set_status("/login", 401, "unauthorized");
+            assert_err(client.get_user_profile().await, "Cookie无效");
 
-        site.set_status("/login", 400, r#"{"code":400,"data":""}"#);
-        assert_err(client.get_user_profile().await, "预料之外的状态码");
+            site.set_status("/login", 400, r#"{"code":400,"data":""}"#);
+            assert_err(client.get_user_profile().await, "预料之外的状态码");
 
-        site.set_raw("/login", r#"{"code":500,"data":""}"#);
-        assert_err(client.get_user_profile().await, "预料之外的code");
+            site.set_raw("/login", r#"{"code":500,"data":""}"#);
+            assert_err(client.get_user_profile().await, "预料之外的code");
 
-        site.set_raw("/login", r#"{"code":200,"data":false}"#);
-        assert_err(client.get_user_profile().await, "data字段不是字符串");
+            site.set_raw("/login", r#"{"code":200,"data":false}"#);
+            assert_err(client.get_user_profile().await, "data字段不是字符串");
 
-        site.set_raw("/login", r#"{"code":200,"data":"%%%"}"#);
-        assert_fails(client.get_user_profile().await);
+            site.set_raw("/login", r#"{"code":200,"data":"%%%"}"#);
+            assert_fails(client.get_user_profile().await);
 
-        site.set_plaintext("/login", "not-json");
-        assert_err(client.get_user_profile().await, "GetUserProfileRespData");
+            site.set_plaintext("/login", "not-json");
+            assert_err(client.get_user_profile().await, "GetUserProfileRespData");
         });
     }
 
@@ -1222,88 +1217,92 @@ mod mock_site_tests {
     fn search_returns_list_redirect_and_promote() {
         let env = MockEnv::new();
         env.app.block_on(async {
-        let site = &env.site;
-        let client = client(&env);
+            let site = &env.site;
+            let client = client(&env);
 
-        let mut list = SearchRespData::default();
-        list.search_query = "关键词".to_string();
-        list.total = 2;
-        site.set_data("/search", payload(&list));
-        match client
-            .search(
-                "关键词",
-                1,
-                SearchSort::Latest,
-                SearchScope::Site,
-                SearchTime::All,
-            )
-            .await
-            .expect("搜索成功")
-        {
-            SearchResp::SearchRespData(data) => assert_eq!(data.total, 2),
-            SearchResp::ComicRespData(_) => panic!("期望列表结果"), // coverage-exclude: 测试辅助断言的失败分支
-        }
-
-        let mut comic = GetComicRespData::default();
-        comic.id = 77;
-        comic.name = "重定向漫画".to_string();
-        site.set_data("/album", payload(&comic));
-        // 明确写入重定向响应，验证会再请求一次详情。
-        site.set_data(
-            "/search",
-            json!({"search_query": "关键词", "total": 1, "redirect_aid": 77}),
-        );
-        match client
-            .search(
-                "关键词",
-                1,
-                SearchSort::Latest,
-                SearchScope::Site,
-                SearchTime::All,
-            )
-            .await
-            .expect("重定向成功")
-        {
-            SearchResp::ComicRespData(data) => {
-                assert_eq!(data.id, 77);
-                assert_eq!(data.name, "重定向漫画");
+            let list = SearchRespData {
+                search_query: "关键词".to_string(),
+                total: 2,
+                ..Default::default()
+            };
+            site.set_data("/search", payload(&list));
+            match client
+                .search(
+                    "关键词",
+                    1,
+                    SearchSort::Latest,
+                    SearchScope::Site,
+                    SearchTime::All,
+                )
+                .await
+                .expect("搜索成功")
+            {
+                SearchResp::SearchRespData(data) => assert_eq!(data.total, 2),
+                SearchResp::ComicRespData(_) => panic!("期望列表结果"), // coverage-exclude: 测试辅助断言的失败分支
             }
-            SearchResp::SearchRespData(_) => panic!("期望重定向结果"), // coverage-exclude: 测试辅助断言的失败分支
-        }
 
-        let sections = json!([{
-            "content": [{
-                "id": "9",
-                "author": "作者",
-                "name": "推荐漫画",
-                "photo": "cover.jpg",
-                "description": "简介",
-                "tags": ["标签"],
-                "liked": false
-            }]
-        }]);
-        site.set_data("/promote", sections);
-        let promoted = client.get_recommend().await.expect("推荐成功");
-        assert_eq!(promoted.content.len(), 1);
-        assert_eq!(promoted.content[0].name, "推荐漫画");
+            let comic = GetComicRespData {
+                id: 77,
+                name: "重定向漫画".to_string(),
+                ..Default::default()
+            };
+            site.set_data("/album", payload(&comic));
+            // 明确写入重定向响应，验证会再请求一次详情。
+            site.set_data(
+                "/search",
+                json!({"search_query": "关键词", "total": 1, "redirect_aid": 77}),
+            );
+            match client
+                .search(
+                    "关键词",
+                    1,
+                    SearchSort::Latest,
+                    SearchScope::Site,
+                    SearchTime::All,
+                )
+                .await
+                .expect("重定向成功")
+            {
+                SearchResp::ComicRespData(data) => {
+                    assert_eq!(data.id, 77);
+                    assert_eq!(data.name, "重定向漫画");
+                }
+                SearchResp::SearchRespData(_) => panic!("期望重定向结果"), // coverage-exclude: 测试辅助断言的失败分支
+            }
 
-        // 空关键词走推荐接口，不再请求 /search。
-        let before = site.count("/search");
-        let empty = client
-            .search(
-                "   ",
-                1,
-                SearchSort::Latest,
-                SearchScope::Site,
-                SearchTime::All,
-            )
-            .await
-            .expect("空关键词回退推荐");
-        match empty {
-            SearchResp::SearchRespData(data) => assert_eq!(data.content.len(), 1),
-            SearchResp::ComicRespData(_) => panic!("期望推荐结果"), // coverage-exclude: 测试辅助断言的失败分支
-        }
-        assert_eq!(site.count("/search"), before);
+            let sections = json!([{
+                "content": [{
+                    "id": "9",
+                    "author": "作者",
+                    "name": "推荐漫画",
+                    "photo": "cover.jpg",
+                    "description": "简介",
+                    "tags": ["标签"],
+                    "liked": false
+                }]
+            }]);
+            site.set_data("/promote", sections);
+            let promoted = client.get_recommend().await.expect("推荐成功");
+            assert_eq!(promoted.content.len(), 1);
+            assert_eq!(promoted.content[0].name, "推荐漫画");
+
+            // 空关键词走推荐接口，不再请求 /search。
+            let before = site.count("/search");
+            let empty = client
+                .search(
+                    "   ",
+                    1,
+                    SearchSort::Latest,
+                    SearchScope::Site,
+                    SearchTime::All,
+                )
+                .await
+                .expect("空关键词回退推荐");
+            match empty {
+                SearchResp::SearchRespData(data) => assert_eq!(data.content.len(), 1),
+                SearchResp::ComicRespData(_) => panic!("期望推荐结果"), // coverage-exclude: 测试辅助断言的失败分支
+            }
+            assert_eq!(site.count("/search"), before);
         });
     }
 
@@ -1311,64 +1310,64 @@ mod mock_site_tests {
     fn search_reports_error_branches() {
         let env = MockEnv::new();
         env.app.block_on(async {
-        let site = &env.site;
-        let client = client(&env);
+            let site = &env.site;
+            let client = client(&env);
 
-        site.set_status("/search", 400, r#"{"code":400,"data":""}"#);
-        assert_err(
-            client
-                .search(
-                    "k",
-                    1,
-                    SearchSort::Latest,
-                    SearchScope::Site,
-                    SearchTime::All,
-                )
-                .await,
-            "搜索失败",
-        );
+            site.set_status("/search", 400, r#"{"code":400,"data":""}"#);
+            assert_err(
+                client
+                    .search(
+                        "k",
+                        1,
+                        SearchSort::Latest,
+                        SearchScope::Site,
+                        SearchTime::All,
+                    )
+                    .await,
+                "搜索失败",
+            );
 
-        site.set_raw("/search", r#"{"code":503,"data":null}"#);
-        assert_err(
-            client
-                .search(
-                    "k",
-                    1,
-                    SearchSort::Latest,
-                    SearchScope::Site,
-                    SearchTime::All,
-                )
-                .await,
-            "预料之外的code",
-        );
+            site.set_raw("/search", r#"{"code":503,"data":null}"#);
+            assert_err(
+                client
+                    .search(
+                        "k",
+                        1,
+                        SearchSort::Latest,
+                        SearchScope::Site,
+                        SearchTime::All,
+                    )
+                    .await,
+                "预料之外的code",
+            );
 
-        site.set_raw("/search", r#"{"code":200,"data":[]}"#);
-        assert_err(
-            client
-                .search(
-                    "k",
-                    1,
-                    SearchSort::Latest,
-                    SearchScope::Site,
-                    SearchTime::All,
-                )
-                .await,
-            "data字段不是字符串",
-        );
+            site.set_raw("/search", r#"{"code":200,"data":[]}"#);
+            assert_err(
+                client
+                    .search(
+                        "k",
+                        1,
+                        SearchSort::Latest,
+                        SearchScope::Site,
+                        SearchTime::All,
+                    )
+                    .await,
+                "data字段不是字符串",
+            );
 
-        site.set_plaintext("/search", "not-json");
-        assert_err(
-            client
-                .search(
-                    "k",
-                    1,
-                    SearchSort::Latest,
-                    SearchScope::Site,
-                    SearchTime::All,
-                )
-                .await,
-            "SearchRespData或RedirectRespData",
-        );
+            site.set_plaintext("/search", "not-json");
+            assert_err(
+                client
+                    .search(
+                        "k",
+                        1,
+                        SearchSort::Latest,
+                        SearchScope::Site,
+                        SearchTime::All,
+                    )
+                    .await,
+                "SearchRespData或RedirectRespData",
+            );
         });
     }
 
@@ -1376,20 +1375,20 @@ mod mock_site_tests {
     fn promote_reports_error_branches() {
         let env = MockEnv::new();
         env.app.block_on(async {
-        let site = &env.site;
-        let client = client(&env);
+            let site = &env.site;
+            let client = client(&env);
 
-        site.set_status("/promote", 400, r#"{"code":400,"data":""}"#);
-        assert_err(client.get_recommend().await, "获取推荐列表失败");
+            site.set_status("/promote", 400, r#"{"code":400,"data":""}"#);
+            assert_err(client.get_recommend().await, "获取推荐列表失败");
 
-        site.set_raw("/promote", r#"{"code":500,"data":""}"#);
-        assert_err(client.get_recommend().await, "预料之外的code");
+            site.set_raw("/promote", r#"{"code":500,"data":""}"#);
+            assert_err(client.get_recommend().await, "预料之外的code");
 
-        site.set_raw("/promote", r#"{"code":200,"data":null}"#);
-        assert_err(client.get_recommend().await, "data字段不是字符串");
+            site.set_raw("/promote", r#"{"code":200,"data":null}"#);
+            assert_err(client.get_recommend().await, "data字段不是字符串");
 
-        site.set_plaintext("/promote", "not-json");
-        assert_err(client.get_recommend().await, "PromoteSectionRespData");
+            site.set_plaintext("/promote", "not-json");
+            assert_err(client.get_recommend().await, "PromoteSectionRespData");
         });
     }
 
@@ -1397,48 +1396,50 @@ mod mock_site_tests {
     fn ranking_reports_success_and_errors() {
         let env = MockEnv::new();
         env.app.block_on(async {
-        let site = &env.site;
-        let client = client(&env);
-        let mut list = SearchRespData::default();
-        list.total = 5;
-        site.set_data("/categories/filter", payload(&list));
-        let ranking = client
-            .get_ranking(RankingPeriod::Week, 1, RankingCategory::All)
-            .await
-            .expect("排行成功");
-        assert_eq!(ranking.total, 5);
-
-        site.set_status("/categories/filter", 400, r#"{"code":400,"data":""}"#);
-        assert_err(
-            client
+            let site = &env.site;
+            let client = client(&env);
+            let list = SearchRespData {
+                total: 5,
+                ..Default::default()
+            };
+            site.set_data("/categories/filter", payload(&list));
+            let ranking = client
                 .get_ranking(RankingPeriod::Week, 1, RankingCategory::All)
-                .await,
-            "获取热门排行失败",
-        );
+                .await
+                .expect("排行成功");
+            assert_eq!(ranking.total, 5);
 
-        site.set_raw("/categories/filter", r#"{"code":500,"data":""}"#);
-        assert_err(
-            client
-                .get_ranking(RankingPeriod::Week, 1, RankingCategory::All)
-                .await,
-            "预料之外的code",
-        );
+            site.set_status("/categories/filter", 400, r#"{"code":400,"data":""}"#);
+            assert_err(
+                client
+                    .get_ranking(RankingPeriod::Week, 1, RankingCategory::All)
+                    .await,
+                "获取热门排行失败",
+            );
 
-        site.set_raw("/categories/filter", r#"{"code":200,"data":0}"#);
-        assert_err(
-            client
-                .get_ranking(RankingPeriod::Week, 1, RankingCategory::All)
-                .await,
-            "data字段不是字符串",
-        );
+            site.set_raw("/categories/filter", r#"{"code":500,"data":""}"#);
+            assert_err(
+                client
+                    .get_ranking(RankingPeriod::Week, 1, RankingCategory::All)
+                    .await,
+                "预料之外的code",
+            );
 
-        site.set_plaintext("/categories/filter", "not-json");
-        assert_err(
-            client
-                .get_ranking(RankingPeriod::Week, 1, RankingCategory::All)
-                .await,
-            "SearchRespData",
-        );
+            site.set_raw("/categories/filter", r#"{"code":200,"data":0}"#);
+            assert_err(
+                client
+                    .get_ranking(RankingPeriod::Week, 1, RankingCategory::All)
+                    .await,
+                "data字段不是字符串",
+            );
+
+            site.set_plaintext("/categories/filter", "not-json");
+            assert_err(
+                client
+                    .get_ranking(RankingPeriod::Week, 1, RankingCategory::All)
+                    .await,
+                "SearchRespData",
+            );
         });
     }
     #[test]
@@ -1447,17 +1448,21 @@ mod mock_site_tests {
         env.app.block_on(async {
             let site = &env.site;
             let client = client(&env);
-            let mut comic = GetComicRespData::default();
-            comic.id = 42;
-            comic.name = "测试漫画".to_string();
+            let comic = GetComicRespData {
+                id: 42,
+                name: "测试漫画".to_string(),
+                ..Default::default()
+            };
             site.set_data("/album", payload(&comic));
             let loaded = client.get_comic(42).await.expect("详情成功");
             assert_eq!(loaded.id, 42);
             assert_eq!(loaded.name, "测试漫画");
 
-            let mut chapter = GetChapterRespData::default();
-            chapter.name = "第1话".to_string();
-            chapter.images = vec!["0001.webp".to_string()];
+            let chapter = GetChapterRespData {
+                name: "第1话".to_string(),
+                images: vec!["0001.webp".to_string()],
+                ..Default::default()
+            };
             site.set_data("/chapter", payload(&chapter));
             let loaded = client.get_chapter(1).await.expect("章节成功");
             assert_eq!(loaded.name, "第1话");
@@ -1501,7 +1506,10 @@ mod mock_site_tests {
 
             assert_eq!(client.get_scramble_id(1).await.expect("默认打散"), 220_980);
             site.set_scramble_id(123_456);
-            assert_eq!(client.get_scramble_id(1).await.expect("自定义打散"), 123_456);
+            assert_eq!(
+                client.get_scramble_id(1).await.expect("自定义打散"),
+                123_456
+            );
             site.set_raw("/chapter_view_template", "<html>没有变量</html>");
             assert_eq!(client.get_scramble_id(1).await.expect("回退默认"), 220_980);
             site.set_status("/chapter_view_template", 400, "bad request");
@@ -1515,9 +1523,11 @@ mod mock_site_tests {
         env.app.block_on(async {
             let site = &env.site;
             let client = client(&env);
-            let mut favorite = GetFavoriteRespData::default();
-            favorite.total = "3".to_string();
-            favorite.count = 3;
+            let favorite = GetFavoriteRespData {
+                total: "3".to_string(),
+                count: 3,
+                ..Default::default()
+            };
             site.set_data("/favorite", payload(&favorite));
             let loaded = client
                 .get_favorite_folder(0, 1, FavoriteSort::FavoriteTime)
@@ -1527,22 +1537,30 @@ mod mock_site_tests {
 
             site.set_status("/favorite", 400, r#"{"code":400,"data":""}"#);
             assert_err(
-                client.get_favorite_folder(0, 1, FavoriteSort::FavoriteTime).await,
+                client
+                    .get_favorite_folder(0, 1, FavoriteSort::FavoriteTime)
+                    .await,
                 "获取收藏夹失败",
             );
             site.set_raw("/favorite", r#"{"code":403,"data":""}"#);
             assert_err(
-                client.get_favorite_folder(0, 1, FavoriteSort::FavoriteTime).await,
+                client
+                    .get_favorite_folder(0, 1, FavoriteSort::FavoriteTime)
+                    .await,
                 "预料之外的code",
             );
             site.set_raw("/favorite", r#"{"code":200,"data":[]}"#);
             assert_err(
-                client.get_favorite_folder(0, 1, FavoriteSort::FavoriteTime).await,
+                client
+                    .get_favorite_folder(0, 1, FavoriteSort::FavoriteTime)
+                    .await,
                 "data字段不是字符串",
             );
             site.set_plaintext("/favorite", "not-json");
             assert_err(
-                client.get_favorite_folder(0, 1, FavoriteSort::FavoriteTime).await,
+                client
+                    .get_favorite_folder(0, 1, FavoriteSort::FavoriteTime)
+                    .await,
                 "GetFavoriteRespData",
             );
         });
@@ -1559,8 +1577,10 @@ mod mock_site_tests {
             let loaded = client.get_weekly_info().await.expect("档期成功");
             assert!(loaded.categories.is_empty());
 
-            let mut weekly = GetWeeklyRespData::default();
-            weekly.total = 4;
+            let weekly = GetWeeklyRespData {
+                total: 4,
+                ..Default::default()
+            };
             site.set_data("/week/filter", payload(&weekly));
             let loaded = client.get_weekly("1", "0").await.expect("每周必看成功");
             assert_eq!(loaded.total, 4);
@@ -1614,7 +1634,10 @@ mod mock_site_tests {
             site.set_raw("/favorite", r#"{"code":200,"data":[]}"#);
             assert_err(client.toggle_favorite_comic(9).await, "data字段不是字符串");
             site.set_plaintext("/favorite", "not-json");
-            assert_err(client.toggle_favorite_comic(9).await, "ToggleFavoriteRespData");
+            assert_err(
+                client.toggle_favorite_comic(9).await,
+                "ToggleFavoriteRespData",
+            );
         });
     }
 
@@ -1657,12 +1680,20 @@ mod mock_site_tests {
         env.app.block_on(async {
             let site = &env.site;
             let client = client(&env);
-            let mut list = SearchRespData::default();
-            list.total = 1;
+            let list = SearchRespData {
+                total: 1,
+                ..Default::default()
+            };
             site.set_data("/search", payload(&list));
             client.reload_client();
             match client
-                .search("k", 1, SearchSort::Latest, SearchScope::Site, SearchTime::All)
+                .search(
+                    "k",
+                    1,
+                    SearchSort::Latest,
+                    SearchScope::Site,
+                    SearchTime::All,
+                )
                 .await
                 .expect("重建客户端后可用")
             {
@@ -1671,7 +1702,13 @@ mod mock_site_tests {
             }
             client.clear_session();
             client
-                .search("k", 1, SearchSort::Latest, SearchScope::Site, SearchTime::All)
+                .search(
+                    "k",
+                    1,
+                    SearchSort::Latest,
+                    SearchScope::Site,
+                    SearchTime::All,
+                )
                 .await
                 .expect("清空会话后可用");
             assert_eq!(site.count("/search"), 2);
@@ -1696,17 +1733,12 @@ mod mock_site_tests {
         assert!(base.starts_with("http"));
         assert!(cover_url(12).contains("12"));
     }
-
 }
 
 #[cfg(test)]
 mod extra_client_tests {
     use super::*;
-    use crate::{
-        config::Config,
-        test_support::TestApp,
-        types::ProxyMode,
-    };
+    use crate::{test_support::TestApp, types::ProxyMode};
 
     /// 测试用例：未固定图片域名时回退官方 CDN。
     #[test]

@@ -28,7 +28,8 @@ pub fn spawn_maintenance(state: ServerState) {
                 config.maintenance_interval_hours.max(1)
             };
             tokio::time::sleep(Duration::from_secs(hours * 3600)).await;
-            if let Err(err) = run_daily_maintenance(state.clone()).await { // coverage-exclude: 日常维护失败的防御分支
+            if let Err(err) = run_daily_maintenance(state.clone()).await {
+                // coverage-exclude: 日常维护失败的防御分支
                 warn!(error = ?err, "日常维护失败"); // coverage-exclude: 日常维护失败的防御日志
             } // coverage-exclude: 日常维护失败的防御分支
         }
@@ -714,7 +715,9 @@ mod coverage_tests {
 
         let active = active_temp_dirs(&server.state()).unwrap();
         assert!(!active.is_empty());
-        assert!(active.iter().all(|path| path.to_string_lossy().contains(".下载中-")));
+        assert!(active
+            .iter()
+            .all(|path| path.to_string_lossy().contains(".下载中-")));
     }
 
     /// 测试用例：备份名不带点、正式路径被文件占用时保留备份。
@@ -833,10 +836,8 @@ mod coverage_tests {
     /// 测试用例：备份目录与正式路径冲突时保留备份，不覆盖文件。
     #[test]
     fn 恢复章节目录遇到正式路径为文件时保留备份() {
-        let root = std::env::temp_dir().join(format!(
-            "jmcomic-recover-conflict-{}",
-            std::process::id()
-        ));
+        let root =
+            std::env::temp_dir().join(format!("jmcomic-recover-conflict-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
         let backup = root.join(".第1话.replacing-abc");
@@ -853,10 +854,7 @@ mod coverage_tests {
     /// 测试用例：临时目录扫描只收集 `.下载中-` 前缀目录，并跳过普通文件。
     #[test]
     fn 临时目录扫描识别下载中前缀() {
-        let root = std::env::temp_dir().join(format!(
-            "jmcomic-temp-scan-{}",
-            std::process::id()
-        ));
+        let root = std::env::temp_dir().join(format!("jmcomic-temp-scan-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let nested = root.join("漫画").join("章节");
         std::fs::create_dir_all(&nested).unwrap();
@@ -873,10 +871,8 @@ mod coverage_tests {
     #[test]
     fn 备份清理过滤非法名称与未过期文件() {
         use std::os::unix::ffi::OsStrExt;
-        let root = std::env::temp_dir().join(format!(
-            "jmcomic-backup-filter-{}",
-            std::process::id()
-        ));
+        let root =
+            std::env::temp_dir().join(format!("jmcomic-backup-filter-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
         let old = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
@@ -900,7 +896,6 @@ mod coverage_tests {
         assert!(root.join("jmcomic-backup-old.txt").exists());
         std::fs::remove_dir_all(&root).unwrap();
     }
-
 }
 
 /// 深度覆盖：备份目录冲突与孤儿目录清理边界。
