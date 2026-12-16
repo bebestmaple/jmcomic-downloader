@@ -185,6 +185,7 @@ curl -s http://127.0.0.1:9063/health
 | `JM_SECRET_KEY` | 无 | Base64 的 32 字节密钥；不设置则自动生成 `jm.key` |
 | `COOKIE_SECURE` | `false` | 走 HTTPS 反代时设为 `true` |
 | `TRUST_PROXY` | `false` | 只在可信反向代理之后设为 `true`，用于按真实客户端地址统计登录失败；直连部署必须保持 `false` |
+| `UPSTREAM_CACHE_TTL_SEC` | `60` | 搜索、推荐、排行、详情、收藏夹、每周必看、用户资料等只读接口的进程内缓存秒数；`0` 禁用。登录、清凭据、同步收藏夹和保存配置会自动清空缓存 |
 | `PUID` / `PGID` | `1000` / `1000` | 容器内运行用户，与宿主机目录属主对齐即可 |
 | `DATA_CHOWN` | `auto` | 启动时是否修正 `/data` 属主：`auto` / `always` / `never` |
 | `TZ` | 镜像内为 `Asia/Shanghai` | 影响日志时间与定时任务 |

@@ -111,9 +111,68 @@ async fn upstream_endpoints_return_data() {
 
     // 上游 4xx 会被包装成统一的 500 错误响应。
     site.set_status("/search", 400, r#"{"code":400,"data":""}"#);
-    let failed = mock.get("/api/v1/jm/search?keyword=test", &cookie).await;
+    let failed = mock
+        .get("/api/v1/jm/search?keyword=uncached-keyword", &cookie)
+        .await;
     assert_eq!(failed.status, StatusCode::BAD_REQUEST);
     assert_eq!(failed.json()["error"]["code"], "operation_failed");
+}
+
+/// 测试用例：只读上游接口命中短缓存、失败不缓存、清空后重新请求上游。
+#[tokio::test]
+async fn upstream_read_endpoints_use_short_cache() {
+    let mock = MockServer::new();
+    let cookie = mock.login_cookie().await;
+    let site = &mock.site;
+    site.set_data("/album", album(66, &[661]));
+    site.set_data(
+        "/search",
+        serde_json::to_value(SearchRespData {
+            total: 1,
+            ..Default::default()
+        })
+        .unwrap(),
+    );
+
+    let before = site.count("/album");
+    for _ in 0..3 {
+        let response = mock.get("/api/v1/jm/comics/66", &cookie).await;
+        assert_eq!(response.status, StatusCode::OK);
+        assert_eq!(
+            response.header("content-type").as_deref(),
+            Some("application/json")
+        );
+    }
+    assert_eq!(
+        site.count("/album"),
+        before + 1,
+        "缓存命中时只应请求一次上游"
+    );
+
+    // 清空缓存（例如配置或账号变化）后会重新访问上游。
+    mock.state().upstream_cache.clear();
+    let response = mock.get("/api/v1/jm/comics/66", &cookie).await;
+    assert_eq!(response.status, StatusCode::OK);
+    assert_eq!(site.count("/album"), before + 2);
+
+    // 失败响应不写入缓存，上游恢复后下一次请求即可成功。
+    site.set_status("/search", 400, r#"{"code":400,"data":""}"#);
+    let failed = mock
+        .get("/api/v1/jm/search?keyword=cache-failure", &cookie)
+        .await;
+    assert_eq!(failed.status, StatusCode::BAD_REQUEST);
+    site.set_data(
+        "/search",
+        serde_json::to_value(SearchRespData {
+            total: 1,
+            ..Default::default()
+        })
+        .unwrap(),
+    );
+    let recovered = mock
+        .get("/api/v1/jm/search?keyword=cache-failure", &cookie)
+        .await;
+    assert_eq!(recovered.status, StatusCode::OK);
 }
 
 #[tokio::test]

@@ -7,7 +7,7 @@ use std::{
 };
 
 use axum::{
-    body::Body,
+    body::{Body, Bytes},
     extract::{Extension, Path as AxumPath, Query, State},
     http::{header, HeaderValue, StatusCode},
     response::{
@@ -237,6 +237,7 @@ pub async fn clear_jm_credentials(
     state.app.replace_config(config.clone());
     // 同时丢弃内存中的 JM Cookie，清除凭据后立即回到未登录状态。
     state.app.jm_client_ref().clear_session();
+    state.upstream_cache.clear();
     let _ = state.db.record_audit(
         "jm_credentials_clear",
         &user.username,
@@ -280,6 +281,8 @@ pub async fn save_config(
     let log_level_changed = old_config.log_level != new_config.log_level;
 
     state.app.replace_config(new_config.clone());
+    // 代理、登录凭据等配置变化后旧响应可能不再适用，直接清空上游缓存。
+    state.upstream_cache.clear();
 
     if concurrency_changed {
         // 并发数不再需要重启：新任务立即按新上限排队，已下载中的任务不会被打断。
@@ -336,6 +339,36 @@ pub async fn jm_login(
     Ok(Json(serde_json::to_value(profile)?))
 }
 
+/// 把序列化好的 JSON 字节包装成响应。
+fn json_bytes_response(body: Bytes) -> Response {
+    let mut response = Response::new(Body::from(body));
+    response.headers_mut().insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/json"),
+    );
+    response
+}
+
+/// 缓存上游只读接口的成功响应；TTL 为 0 时直接透传，不缓存错误响应。
+async fn cached_json<F, T>(state: &ServerState, key: String, build: F) -> ApiResult<Response>
+where
+    F: std::future::Future<Output = ApiResult<T>>,
+    T: Serialize,
+{
+    let cache = &state.upstream_cache;
+    if !cache.is_disabled() {
+        if let Some(body) = cache.get(&key) {
+            return Ok(json_bytes_response(body));
+        }
+    }
+    let value = build.await?;
+    let body = Bytes::from(serde_json::to_vec(&value).map_err(AppError::internal)?);
+    if !cache.is_disabled() {
+        cache.insert(key, body.clone());
+    }
+    Ok(json_bytes_response(body))
+}
+
 /// 按关键词、搜索范围、排序方式和时间范围检索漫画。
 #[instrument(
     level = "error",
@@ -351,33 +384,44 @@ pub async fn jm_login(
 pub async fn search(
     State(state): State<ServerState>,
     Query(params): Query<SearchParams>,
-) -> ApiResult<Json<SearchResultVariant>> {
+) -> ApiResult<Response> {
     let sort = params.sort.unwrap_or(SearchSort::Latest);
     let scope = params.scope.unwrap_or_default();
     let time = params.time.unwrap_or_default();
-    let search_resp = state
-        .app
-        .jm_client_ref()
-        .search(&params.keyword, params.page.max(1), sort, scope, time)
-        .await
-        .map_err(|err| AppError::from_eyre("搜索失败", err))?;
-    let result = SearchResultVariant::from_search_resp(&state.app, search_resp)
-        .map_err(|err| AppError::from_eyre("搜索失败", err))?;
-    Ok(Json(result))
+    let page = params.page.max(1);
+    let key = format!(
+        "search:{:?}",
+        (params.keyword.as_str(), page, &sort, scope, time)
+    );
+    cached_json(&state, key, async {
+        let search_resp = state
+            .app
+            .jm_client_ref()
+            .search(&params.keyword, page, sort, scope, time)
+            .await
+            .map_err(|err| AppError::from_eyre("搜索失败", err))?;
+        let result = SearchResultVariant::from_search_resp(&state.app, search_resp)
+            .map_err(|err| AppError::from_eyre("搜索失败", err))?;
+        Ok(result)
+    })
+    .await
 }
 
 /// 获取首页编辑精选推荐。
 #[instrument(level = "error", skip_all)]
-pub async fn get_recommend(State(state): State<ServerState>) -> ApiResult<Json<SearchResult>> {
-    let resp_data = state
-        .app
-        .jm_client_ref()
-        .get_recommend()
-        .await
-        .map_err(|err| AppError::from_eyre("获取推荐失败", err))?;
-    let result = SearchResult::from_resp_data(&state.app, resp_data)
-        .map_err(|err| AppError::from_eyre("获取推荐失败", err))?;
-    Ok(Json(result))
+pub async fn get_recommend(State(state): State<ServerState>) -> ApiResult<Response> {
+    cached_json(&state, "recommend".to_string(), async {
+        let resp_data = state
+            .app
+            .jm_client_ref()
+            .get_recommend()
+            .await
+            .map_err(|err| AppError::from_eyre("获取推荐失败", err))?;
+        let result = SearchResult::from_resp_data(&state.app, resp_data)
+            .map_err(|err| AppError::from_eyre("获取推荐失败", err))?;
+        Ok(result)
+    })
+    .await
 }
 
 /// 获取日榜、周榜或月榜，并支持按分类筛选。
@@ -390,17 +434,22 @@ pub async fn get_recommend(State(state): State<ServerState>) -> ApiResult<Json<S
 pub async fn get_ranking(
     State(state): State<ServerState>,
     Query(params): Query<RankingParams>,
-) -> ApiResult<Json<SearchResult>> {
+) -> ApiResult<Response> {
     let category = params.category.unwrap_or_default();
-    let resp_data = state
-        .app
-        .jm_client_ref()
-        .get_ranking(params.period, params.page.max(1), category)
-        .await
-        .map_err(|err| AppError::from_eyre("获取热门排行失败", err))?;
-    let result = SearchResult::from_resp_data(&state.app, resp_data)
-        .map_err(|err| AppError::from_eyre("获取热门排行失败", err))?;
-    Ok(Json(result))
+    let page = params.page.max(1);
+    let key = format!("ranking:{:?}", (&params.period, page, &category));
+    cached_json(&state, key, async {
+        let resp_data = state
+            .app
+            .jm_client_ref()
+            .get_ranking(params.period, page, category)
+            .await
+            .map_err(|err| AppError::from_eyre("获取热门排行失败", err))?;
+        let result = SearchResult::from_resp_data(&state.app, resp_data)
+            .map_err(|err| AppError::from_eyre("获取热门排行失败", err))?;
+        Ok(result)
+    })
+    .await
 }
 
 /// 获取漫画详情、章节列表和本地下载状态。
@@ -408,11 +457,14 @@ pub async fn get_ranking(
 pub async fn get_comic(
     State(state): State<ServerState>,
     AxumPath(aid): AxumPath<i64>,
-) -> ApiResult<Json<Comic>> {
-    let comic = utils::get_comic(state.app.clone(), aid)
-        .await
-        .map_err(|err| AppError::from_eyre("获取漫画信息失败", err))?;
-    Ok(Json(comic))
+) -> ApiResult<Response> {
+    cached_json(&state, format!("comic:{aid}"), async {
+        let comic = utils::get_comic(state.app.clone(), aid)
+            .await
+            .map_err(|err| AppError::from_eyre("获取漫画信息失败", err))?;
+        Ok(comic)
+    })
+    .await
 }
 
 /// 分页读取收藏夹，并标记本地已下载的漫画。
@@ -421,31 +473,37 @@ pub async fn get_favorite_folder(
     State(state): State<ServerState>,
     AxumPath(folder_id): AxumPath<i64>,
     Query(params): Query<FavoriteParams>,
-) -> ApiResult<Json<GetFavoriteResult>> {
+) -> ApiResult<Response> {
     let sort = params.sort.unwrap_or(FavoriteSort::FavoriteTime);
-    let resp = state
-        .app
-        .jm_client_ref()
-        .get_favorite_folder(folder_id, params.page.max(1), sort)
-        .await
-        .map_err(|err| AppError::from_eyre("获取收藏夹失败", err))?;
-    let result = GetFavoriteResult::from_resp_data(&state.app, resp)
-        .map_err(|err| AppError::from_eyre("获取收藏夹失败", err))?;
-    Ok(Json(result))
+    let page = params.page.max(1);
+    let key = format!("favorites:{folder_id}:{page}:{sort:?}");
+    cached_json(&state, key, async {
+        let resp = state
+            .app
+            .jm_client_ref()
+            .get_favorite_folder(folder_id, page, sort)
+            .await
+            .map_err(|err| AppError::from_eyre("获取收藏夹失败", err))?;
+        let result = GetFavoriteResult::from_resp_data(&state.app, resp)
+            .map_err(|err| AppError::from_eyre("获取收藏夹失败", err))?;
+        Ok(result)
+    })
+    .await
 }
 
 /// 获取每周必看的档期和分类元信息。
 #[instrument(level = "error", skip_all)]
-pub async fn get_weekly_info(
-    State(state): State<ServerState>,
-) -> ApiResult<Json<serde_json::Value>> {
-    let info = state
-        .app
-        .jm_client_ref()
-        .get_weekly_info()
-        .await
-        .map_err(|err| AppError::from_eyre("获取每周必看信息失败", err))?;
-    Ok(Json(serde_json::to_value(info)?))
+pub async fn get_weekly_info(State(state): State<ServerState>) -> ApiResult<Response> {
+    cached_json(&state, "weekly-info".to_string(), async {
+        let info = state
+            .app
+            .jm_client_ref()
+            .get_weekly_info()
+            .await
+            .map_err(|err| AppError::from_eyre("获取每周必看信息失败", err))?;
+        Ok(serde_json::to_value(info)?)
+    })
+    .await
 }
 
 /// 按档期和分类获取每周必看漫画列表。
@@ -453,30 +511,38 @@ pub async fn get_weekly_info(
 pub async fn get_weekly(
     State(state): State<ServerState>,
     Query(params): Query<WeeklyParams>,
-) -> ApiResult<Json<GetWeeklyResult>> {
-    let resp = state
-        .app
-        .jm_client_ref()
-        .get_weekly(&params.category_id, &params.type_id)
-        .await
-        .map_err(|err| AppError::from_eyre("获取每周必看失败", err))?;
-    let result = GetWeeklyResult::from_resp_data(&state.app, resp)
-        .map_err(|err| AppError::from_eyre("获取每周必看失败", err))?;
-    Ok(Json(result))
+) -> ApiResult<Response> {
+    let key = format!(
+        "weekly:{:?}",
+        (params.category_id.as_str(), params.type_id.as_str())
+    );
+    cached_json(&state, key, async {
+        let resp = state
+            .app
+            .jm_client_ref()
+            .get_weekly(&params.category_id, &params.type_id)
+            .await
+            .map_err(|err| AppError::from_eyre("获取每周必看失败", err))?;
+        let result = GetWeeklyResult::from_resp_data(&state.app, resp)
+            .map_err(|err| AppError::from_eyre("获取每周必看失败", err))?;
+        Ok(result)
+    })
+    .await
 }
 
 /// 获取当前 JM 用户资料。
 #[instrument(level = "error", skip_all)]
-pub async fn get_user_profile(
-    State(state): State<ServerState>,
-) -> ApiResult<Json<serde_json::Value>> {
-    let profile = state
-        .app
-        .jm_client_ref()
-        .get_user_profile()
-        .await
-        .map_err(|err| AppError::from_eyre("获取用户信息失败", err))?;
-    Ok(Json(serde_json::to_value(profile)?))
+pub async fn get_user_profile(State(state): State<ServerState>) -> ApiResult<Response> {
+    cached_json(&state, "profile".to_string(), async {
+        let profile = state
+            .app
+            .jm_client_ref()
+            .get_user_profile()
+            .await
+            .map_err(|err| AppError::from_eyre("获取用户信息失败", err))?;
+        Ok(serde_json::to_value(profile)?)
+    })
+    .await
 }
 
 /// 为单个章节创建下载任务。
@@ -942,6 +1008,7 @@ pub async fn sync_favorite_folder(State(state): State<ServerState>) -> ApiResult
             eyre!("两个请求都是`{:?}`操作", first.toggle_type),
         ));
     }
+    state.upstream_cache.clear();
     Ok(StatusCode::NO_CONTENT)
 }
 

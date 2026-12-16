@@ -5,6 +5,7 @@
 
 pub mod auth;
 pub mod bootstrap;
+pub mod cache;
 pub mod config_service;
 pub mod db;
 pub mod error;

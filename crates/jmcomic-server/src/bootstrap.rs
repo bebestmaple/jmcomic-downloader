@@ -12,6 +12,7 @@ use tracing::{info, warn};
 
 use crate::{
     auth::AuthService,
+    cache::ResponseCache,
     config_service::{ConfigCipher, ConfigService},
     db::Database,
     maintenance,
@@ -62,6 +63,7 @@ pub async fn bootstrap(paths: AppPaths, options: StartupOptions) -> eyre::Result
         started_at: std::time::Instant::now(),
         background: Arc::new(state::BackgroundJobs::default()),
         export_lock: Arc::new(tokio::sync::Mutex::new(())),
+        upstream_cache: Arc::new(ResponseCache::from_env()),
     };
 
     // 必须先完成启动清理，再恢复下载任务；否则清理线程可能删掉正在写入的 .part 文件。

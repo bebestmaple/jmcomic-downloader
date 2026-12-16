@@ -10,7 +10,7 @@ use std::{
 
 use jmcomic_core::{paths::AppPaths, AppHandle};
 
-use crate::{auth::AuthService, config_service::ConfigService, db::Database};
+use crate::{auth::AuthService, cache::ResponseCache, config_service::ConfigService, db::Database};
 
 /// 服务端共享状态：数据库、核心句柄、认证、路径和后台任务。
 #[derive(Clone)]
@@ -31,6 +31,8 @@ pub struct ServerState {
     pub background: Arc<BackgroundJobs>,
     /// PDF/CBZ 导出会各自创建 rayon 线程池并占用大量内存，同一时间只允许一个导出。
     pub export_lock: Arc<tokio::sync::Mutex<()>>,
+    /// 上游只读浏览接口的短 TTL 响应缓存。
+    pub upstream_cache: Arc<ResponseCache>,
 }
 
 /// 长耗时后台任务的单飞标记。

@@ -21,6 +21,7 @@ use tower::ServiceExt;
 use crate::{
     auth::AuthService,
     build_router,
+    cache::ResponseCache,
     config_service::{ConfigCipher, ConfigService},
     db::Database,
     state::{BackgroundJobs, ServerState},
@@ -113,6 +114,7 @@ impl TestServer {
             started_at: Instant::now(),
             background: Arc::new(BackgroundJobs::default()),
             export_lock: Arc::new(tokio::sync::Mutex::new(())),
+            upstream_cache: Arc::new(ResponseCache::new(std::time::Duration::from_secs(60))),
         };
         let router = build_router(state.clone());
         Self {

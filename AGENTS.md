@@ -29,6 +29,7 @@
 - `jmcomic-core` 不依赖 Axum/Tauri，承载 JM 协议、下载、导出、路径和领域模型；`jmcomic-server` 只做 HTTP 适配和启动装配。
 - 前端是 Vue 3 SPA，由 Axum 同源托管；`src/bindings.ts` 是手写 Web API/SSE 适配层，不是自动生成代码。
 - v1 只支持 SQLite。配置、管理员、会话、阅读进度、下载任务快照、导出记录、审计都在数据库；漫画元数据继续用目录内的 `元数据.json`，不迁库。
+- 上游只读浏览接口使用进程内短 TTL 缓存（`UPSTREAM_CACHE_TTL_SEC`，默认 60 秒，0 禁用），只缓存成功响应；登录、清凭据、同步收藏夹、保存配置会清空缓存。缓存模块在 `crates/jmcomic-server/src/cache.rs`。
 - 选 SQLite 是因为单用户、零外部服务、备份就是一个文件；不要为“以后可能多用户”提前引入 MySQL/PostgreSQL 或 ORM。
 - 元数据不迁库，是为了让下载目录保持可移植：把旧桌面版的 `downloads` 直接挂进来就能扫描识别，不依赖数据库。
 - 启动路径与密钥来自环境变量，业务配置以 SQLite 中的值为准；设置页保存即写库并热更新，不需要重启。
