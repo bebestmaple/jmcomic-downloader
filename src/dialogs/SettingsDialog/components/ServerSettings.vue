@@ -42,7 +42,7 @@ async function changePassword() {
   }
 }
 
-// 数据库备份由后端用 VACUUM INTO 生成一致性快照，浏览器直接下载，10 分钟后自动清理。
+// 完整备份由后端用 VACUUM INTO 生成数据库快照，再与加密密钥一起打包为 ZIP 下载，10 分钟后自动清理。
 function downloadDatabaseBackup() {
   window.open('/api/v1/admin/backup', '_blank')
 }
@@ -149,11 +149,11 @@ async function logoutSession() {
 
     <div class="mt-1">
       <n-button class="w-full sm:w-auto" size="small" type="primary" secondary @click="downloadDatabaseBackup">
-        下载数据库备份
+        下载完整备份
       </n-button>
     </div>
     <div class="text-xs text-gray-500">
-      备份包含配置、账号、会话和任务记录，不包含漫画与导出文件；恢复时请连同 secrets/jm.key 一起保存。
+      ZIP 包内含 db/jmcomic.db 与 secrets/jm.key（包含配置、账号、会话、任务记录和 JM 凭据密钥），不包含漫画与导出文件；恢复时解压覆盖到 data 目录并重启即可。
     </div>
     <div class="text-xs text-gray-500">下载目录、导出目录和数据库路径由部署时的环境变量决定，Web 页面不可修改。</div>
 

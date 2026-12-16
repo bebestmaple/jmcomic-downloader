@@ -254,12 +254,14 @@ docker compose logs -f --tail 50
 
 在线备份数据库有两条路：
 
-1. 登录后在「设置 → 服务端设置」点「下载数据库备份」，后端用 `VACUUM INTO` 生成一致性快照，包含尚未落盘的 WAL 数据。
+1. 登录后在「设置 → 服务端设置」点「下载完整备份」，后端用 `VACUUM INTO` 生成一致性快照（包含尚未落盘的 WAL 数据），再连同 `secrets/jm.key` 打包成 `jmcomic-backup-*.zip`。若密钥来自 `JM_SECRET_KEY` 环境变量，归档里同样会写入 `secrets/jm.key`，方便换机恢复。
 2. 停机复制整个 `data`：`docker compose stop && tar czf backup.tgz data && docker compose start`。
+
+备份 ZIP 的目录结构与 `data` 一致：`manifest.json`（格式版本、生成时间与文件清单）、`db/jmcomic.db`、`secrets/jm.key`。归档包含凭据加密密钥，请与数据库同等谨慎保管。
 
 如果直接热拷贝文件，WAL 模式下要同时复制 `jmcomic.db`、`jmcomic.db-wal`、`jmcomic.db-shm` 三个文件，否则可能拿到不一致的状态。
 
-恢复：停容器 → 把备份放回原位 → 启动（入口脚本会把属主修正成 `PUID:PGID`）。**`jm.key` 丢了不会影响登录，但已保存的 JM 账号密码解不开**，需要在设置页重新登录一次 JM。
+恢复：停容器 → 解压备份 ZIP 覆盖 `data`（或把备份目录放回原位）→ 启动（入口脚本会把属主修正成 `PUID:PGID`）。若运行环境设置了 `JM_SECRET_KEY`，恢复后请保持原来的值或取消该变量以使用归档中的 `secrets/jm.key`。**`jm.key` 丢了不会影响登录，但已保存的 JM 账号密码解不开**，需要在设置页重新登录一次 JM。
 
 SQLite 不要放在 NFS/SMB 上，网络文件系统的锁语义会让数据库损坏；下载目录放网络盘只是慢，数据库放网络盘会出事。
 
@@ -315,4 +317,4 @@ docker compose exec -e ADMIN_PASSWORD='新密码' jmcomic \
 - [ ] 阅读器能打开刚下载的章节，翻页、Webtoon、手机手势正常
 - [ ] 关闭浏览器重进，「继续阅读」回到上次页码
 - [ ] 重启容器，未完成的下载任务自动续跑
-- [ ] 设置页能下载数据库备份，文件可打开
+- [ ] 设置页能下载完整备份，ZIP 可解压并包含 `manifest.json`、`db/jmcomic.db`、`secrets/jm.key`

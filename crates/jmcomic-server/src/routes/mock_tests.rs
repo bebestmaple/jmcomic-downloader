@@ -568,8 +568,9 @@ async fn logs_backup_and_sync_endpoints() {
     assert_eq!(backup.status, StatusCode::OK);
     assert_eq!(
         backup.header("content-type").as_deref(),
-        Some("application/x-sqlite3")
+        Some("application/zip")
     );
+    assert!(backup.body.starts_with(b"PK"));
 
     // 四类同步接口都应回填本地下载状态。
     let seeded = seed_comic_for_routes(&mock.server, 71);

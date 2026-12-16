@@ -942,17 +942,54 @@ async fn 导出文件下载校验路径并返回字节() {
 }
 
 #[tokio::test]
-/// 集成测试：备份接口返回 sqlite 文件。
+/// 集成测试：备份接口返回包含数据库与密钥的 ZIP 完整归档。
 async fn 备份接口返回_sqlite_文件() {
     let server = TestServer::new();
     let cookie = server.login_cookie().await;
     let response = server.get("/api/v1/admin/backup", &cookie).await;
     assert_eq!(response.status, StatusCode::OK);
-    assert!(response.body.starts_with(b"SQLite format 3"));
     assert_eq!(
         response.header("content-type").as_deref(),
-        Some("application/x-sqlite3")
+        Some("application/zip")
     );
+    assert!(response
+        .header("content-disposition")
+        .unwrap_or_default()
+        .contains("attachment; filename*=UTF-8\'\'jmcomic"));
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(response.body.clone()))
+        .expect("备份应为合法 ZIP 归档");
+    let mut manifest_text = String::new();
+    std::io::Read::read_to_string(
+        &mut archive
+            .by_name("manifest.json")
+            .expect("缺少 manifest.json"),
+        &mut manifest_text,
+    )
+    .unwrap();
+    let manifest: serde_json::Value = serde_json::from_str(&manifest_text).unwrap();
+    assert_eq!(manifest["formatVersion"], 1);
+    assert_eq!(manifest["includesSecretKey"], true);
+    assert!(manifest["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|item| item == "secrets/jm.key"));
+
+    let mut db_bytes = Vec::new();
+    std::io::Read::read_to_end(
+        &mut archive.by_name("db/jmcomic.db").expect("缺少数据库归档项"),
+        &mut db_bytes,
+    )
+    .unwrap();
+    assert!(db_bytes.starts_with(b"SQLite format 3"));
+
+    let mut key_bytes = Vec::new();
+    std::io::Read::read_to_end(
+        &mut archive.by_name("secrets/jm.key").expect("缺少密钥归档项"),
+        &mut key_bytes,
+    )
+    .unwrap();
+    assert!(!key_bytes.is_empty());
 }
 
 #[tokio::test]
