@@ -25,8 +25,11 @@ async fn main() -> eyre::Result<()> {
     let listener = TcpListener::bind(&addr).await?;
     info!(addr, "JMComic Web 服务已启动");
 
-    axum::serve(listener, router)
-        .with_graceful_shutdown(bootstrap::shutdown_signal())
-        .await?;
+    axum::serve(
+        listener,
+        router.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+    )
+    .with_graceful_shutdown(bootstrap::shutdown_signal())
+    .await?;
     Ok(())
 }

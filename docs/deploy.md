@@ -184,6 +184,7 @@ curl -s http://127.0.0.1:9063/health
 | `SERVER_ADDR` | 空 | 完整监听地址，优先级高于 `PORT`，如 `0.0.0.0:8080` |
 | `JM_SECRET_KEY` | 无 | Base64 的 32 字节密钥；不设置则自动生成 `jm.key` |
 | `COOKIE_SECURE` | `false` | 走 HTTPS 反代时设为 `true` |
+| `TRUST_PROXY` | `false` | 只在可信反向代理之后设为 `true`，用于按真实客户端地址统计登录失败；直连部署必须保持 `false` |
 | `PUID` / `PGID` | `1000` / `1000` | 容器内运行用户，与宿主机目录属主对齐即可 |
 | `DATA_CHOWN` | `auto` | 启动时是否修正 `/data` 属主：`auto` / `always` / `never` |
 | `TZ` | 镜像内为 `Asia/Shanghai` | 影响日志时间与定时任务 |
@@ -201,7 +202,7 @@ curl -s http://127.0.0.1:9063/health
 
 ## 6. 反向代理（可选）
 
-内网直连 HTTP 就够了。需要公网访问时，在外层用 Nginx/Caddy 终止 TLS，并设置 `COOKIE_SECURE=true`。
+内网直连 HTTP 就够了。需要公网访问时，在外层用 Nginx/Caddy 终止 TLS，并设置 `COOKIE_SECURE=true`、`TRUST_PROXY=true`；直连内网 HTTP 访问则保持 `TRUST_PROXY=false`，避免客户端伪造代理头绕过登录限流。
 
 ```nginx
 server {
@@ -291,6 +292,7 @@ docker compose exec -e ADMIN_PASSWORD='新密码' jmcomic \
 | 导入的漫画读不出来 / 封面空白 | 外部文件属主不是 `PUID` | 同上，重启一次即可自动修正 |
 | 页面 404 或白屏 | 镜像里没有前端产物 | 用官方镜像；自己构建时确认 `pnpm build` 成功 |
 | 登录成功后立刻掉线 | `COOKIE_SECURE=true` 但走的是 HTTP | 改回 `false`，或补上 HTTPS |
+| 反向代理后所有登录共用一个限流计数 | `TRUST_PROXY=false`，服务端只看到代理地址 | 确认代理会覆盖 `X-Real-IP` 后设置 `TRUST_PROXY=true` |
 | `docker pull` 报 `no matching manifest` | 架构不匹配（如 32 位 ARM） | 本项目只发 amd64/arm64；32 位 ARM 需自行构建 |
 | 端口被占用 | 宿主机已有服务 | 改 `.env` 的 `PORT` 和 compose 的端口映射，两处保持一致 |
 | 日志时间差 8 小时 | 容器时区 | 设置 `TZ=Asia/Shanghai` |

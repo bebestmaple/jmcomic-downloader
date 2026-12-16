@@ -149,10 +149,11 @@ Dockerfile 使用 BuildKit 缓存 Cargo 依赖和 pnpm 包；需要 Docker 23+�
 | `STATIC_DIR` | `/app/web` | 前端静态文件 |
 | `JM_SECRET_KEY` | 无 | Base64 编码的 32 字节密钥；不设置则自动生成 `jm.key` |
 | `COOKIE_SECURE` | `false` | 通过 HTTPS 反向代理访问时设为 `true` |
+| `TRUST_PROXY` | `false` | 仅当应用位于可信反向代理之后时设为 `true`，才会信任 `X-Real-IP` / `X-Forwarded-For` 作为登录限流来源；直连暴露时保持 `false` |
 
 ## 反向代理与 HTTPS
 
-应用本身只监听 HTTP，适合内网直接访问。需要公网访问时，请在外层使用 Nginx/Caddy 等提供 HTTPS 反向代理，并设置 `COOKIE_SECURE=true`。SSE 需要关闭代理缓冲，例如 Nginx：
+应用本身只监听 HTTP，适合内网直接访问。需要公网访问时，请在外层使用 Nginx/Caddy 等提供 HTTPS 反向代理，并设置 `COOKIE_SECURE=true`、`TRUST_PROXY=true`。SSE 需要关闭代理缓冲，例如 Nginx：
 
 ```nginx
 location / {

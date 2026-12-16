@@ -5,8 +5,8 @@ use argon2::{
     Argon2,
 };
 use axum::{
-    extract::{Extension, Request, State},
-    http::{header, HeaderMap, StatusCode},
+    extract::{ConnectInfo, Extension, Request, State},
+    http::{header, Extensions, HeaderMap, StatusCode},
     middleware::Next,
     response::{IntoResponse, Response},
     Json,
@@ -16,8 +16,7 @@ use eyre::{eyre, WrapErr};
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::HashMap;
-use std::sync::Mutex;
+use std::{collections::HashMap, net::SocketAddr, sync::Mutex};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 use crate::{
@@ -95,30 +94,84 @@ impl LoginThrottle {
     }
 }
 
-/// 从请求头推断登录来源标识。
-pub fn login_source(headers: &HeaderMap) -> String {
-    if let Some(value) = headers
-        .get("x-forwarded-for")
-        .and_then(|value| value.to_str().ok())
-    {
-        if let Some(first) = value
-            .split(',')
-            .map(str::trim)
-            .find(|item| !item.is_empty())
+/// 清理来源标识：去除首尾空白并限制长度，避免异常代理头无限撑大限流表。
+fn clean_login_source(raw: &str) -> Option<String> {
+    let value = raw.trim();
+    if value.is_empty() {
+        return None;
+    }
+    Some(value.chars().take(128).collect())
+}
+
+/// 解析登录限流使用的来源标识。
+///
+/// 默认完全不信任客户端可伪造的 `X-Real-IP` / `X-Forwarded-For`，直接使用连接来源地址；
+/// 只有显式开启 `TRUST_PROXY` 后才读取代理头：优先 `X-Real-IP`，其次取
+/// `X-Forwarded-For` 最右侧一项（由最近一层可信代理追加，客户端无法控制），
+/// 都缺失时退回连接地址，再缺失则记为 `direct`。
+pub fn resolve_login_source(
+    headers: &HeaderMap,
+    peer_ip: Option<&str>,
+    trust_proxy: bool,
+) -> String {
+    if trust_proxy {
+        if let Some(source) = headers
+            .get("x-real-ip")
+            .and_then(|value| value.to_str().ok())
+            .and_then(clean_login_source)
         {
-            return first.to_string();
+            return source;
+        }
+        if let Some(source) = headers
+            .get("x-forwarded-for")
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.split(',').rev().find_map(clean_login_source))
+        {
+            return source;
         }
     }
-    if let Some(value) = headers
-        .get("x-real-ip")
-        .and_then(|value| value.to_str().ok())
-    {
-        let value = value.trim();
-        if !value.is_empty() {
-            return value.to_string();
-        }
-    }
-    "direct".to_string()
+    peer_ip
+        .and_then(clean_login_source)
+        .unwrap_or_else(|| "direct".to_string())
+}
+
+/// 登录请求携带的限流来源，由路由中间件根据连接地址与代理配置写入。
+#[derive(Debug, Clone)]
+pub struct LoginSource(String);
+
+/// 从请求扩展中读取 TCP 连接来源地址；测试注入的 MockConnectInfo 同样识别。
+fn peer_from_extensions(extensions: &Extensions) -> Option<SocketAddr> {
+    extensions
+        .get::<ConnectInfo<SocketAddr>>()
+        .map(|info| info.0)
+        .or_else(|| {
+            extensions
+                .get::<axum::extract::connect_info::MockConnectInfo<SocketAddr>>()
+                .map(|info| info.0)
+        })
+}
+
+/// 为每个请求计算登录来源并写入请求扩展，供登录处理器做失败节流。
+pub(crate) async fn attach_login_source(
+    State(state): State<ServerState>,
+    mut request: Request,
+    next: Next,
+) -> Response {
+    let peer_ip = peer_from_extensions(request.extensions()).map(|addr| addr.ip().to_string());
+    let source = resolve_login_source(
+        request.headers(),
+        peer_ip.as_deref(),
+        state.auth.trust_proxy(),
+    );
+    request.extensions_mut().insert(LoginSource(source));
+    next.run(request).await
+}
+
+/// 读取布尔型环境变量，兼容 1/true/yes 写法。
+fn env_flag(name: &str) -> bool {
+    std::env::var(name)
+        .map(|value| matches!(value.as_str(), "1" | "true" | "TRUE" | "yes"))
+        .unwrap_or(false)
 }
 
 /// 会话 Cookie 名称。
@@ -135,6 +188,8 @@ pub struct AuthService {
     login_gate: std::sync::Arc<Semaphore>,
     // 连续失败后的短期锁定，按来源统计。
     throttle: std::sync::Arc<LoginThrottle>,
+    /// 是否信任反向代理写入的客户端地址头。
+    trust_proxy: bool,
 }
 
 /// 已认证的当前用户信息，挂到请求扩展中供后续处理器使用。
@@ -179,15 +234,20 @@ pub struct LoginResult {
 impl AuthService {
     /// 创建认证服务实例。
     pub fn new(db: Database) -> Self {
-        let cookie_secure = std::env::var("COOKIE_SECURE")
-            .map(|value| matches!(value.as_str(), "1" | "true" | "TRUE" | "yes"))
-            .unwrap_or(false);
+        let cookie_secure = env_flag("COOKIE_SECURE");
+        let trust_proxy = env_flag("TRUST_PROXY");
         Self {
             db,
             cookie_secure,
+            trust_proxy,
             login_gate: std::sync::Arc::new(Semaphore::new(2)),
             throttle: std::sync::Arc::new(LoginThrottle::default()),
         }
+    }
+
+    /// 返回是否信任反向代理写入的来源请求头。
+    pub fn trust_proxy(&self) -> bool {
+        self.trust_proxy
     }
 
     /// 首次启动必须由环境变量提供管理员账号；已有管理员后环境变量不再覆盖。
@@ -459,7 +519,7 @@ pub fn verify_password(hash: &str, password: &str) -> bool {
 /// 处理 `POST /api/v1/auth/login`，成功时写入会话 Cookie。
 pub async fn login_handler(
     State(state): State<ServerState>,
-    headers: HeaderMap,
+    Extension(login_source): Extension<LoginSource>,
     Json(payload): Json<LoginRequest>,
 ) -> Result<Response, AppError> {
     let username = payload.username.trim().to_string();
@@ -468,7 +528,7 @@ pub async fn login_handler(
         return Err(AppError::bad_request("用户名或密码过长"));
     }
     let audit_username = username.clone();
-    let source = login_source(&headers);
+    let source = login_source.0;
     let now = now_unix();
     // 锁定期间直接拒绝，不进入 Argon2 校验，既省 CPU 也拖慢爆破节奏。
     if let Some(remaining) = state.auth.locked_seconds(&source, now) {
@@ -835,24 +895,71 @@ mod coverage_tests {
         );
     }
 
-    /// 测试用例：按代理头取登录来源，缺省为 direct。
+    /// 测试用例：默认不信任代理头，开启 TRUST_PROXY 后才按安全顺序解析来源。
     #[test]
-    fn 登录来源优先取代理头() {
+    fn 登录来源解析与代理信任开关() {
         let mut headers = HeaderMap::new();
-        assert_eq!(super::login_source(&headers), "direct");
-
-        headers.insert("x-real-ip", "10.0.0.9".parse().unwrap());
-        assert_eq!(super::login_source(&headers), "10.0.0.9");
-
+        headers.insert("x-real-ip", " 10.0.0.9 ".parse().unwrap());
         headers.insert(
             "x-forwarded-for",
-            " 192.168.1.5 , 10.0.0.9".parse().unwrap(),
+            " 192.168.1.5 , , 10.0.0.8 ".parse().unwrap(),
         );
-        assert_eq!(super::login_source(&headers), "192.168.1.5");
+        // 默认直连模式完全忽略可伪造代理头。
+        assert_eq!(
+            super::resolve_login_source(&headers, Some("127.0.0.1"), false),
+            "127.0.0.1"
+        );
+        assert_eq!(super::resolve_login_source(&headers, None, false), "direct");
+        assert_eq!(
+            super::resolve_login_source(&headers, Some("  "), false),
+            "direct"
+        );
+
+        // 开启代理信任后优先 X-Real-IP，再取 X-Forwarded-For 最右侧可信追加项。
+        assert_eq!(
+            super::resolve_login_source(&headers, Some("127.0.0.1"), true),
+            "10.0.0.9"
+        );
+        headers.remove("x-real-ip");
+        assert_eq!(
+            super::resolve_login_source(&headers, Some("127.0.0.1"), true),
+            "10.0.0.8"
+        );
 
         headers.insert("x-forwarded-for", " , ".parse().unwrap());
-        assert_eq!(super::login_source(&headers), "10.0.0.9");
+        assert_eq!(
+            super::resolve_login_source(&headers, Some("127.0.0.1"), true),
+            "127.0.0.1"
+        );
+        headers.insert(
+            "x-forwarded-for",
+            axum::http::HeaderValue::from_bytes(&[0xff]).unwrap(),
+        );
+        assert_eq!(super::resolve_login_source(&headers, None, true), "direct");
+
+        // 超长来源截断，避免限流表被异常代理头撑大。
+        headers.insert(
+            "x-real-ip",
+            format!("{}x", "a".repeat(200)).parse().unwrap(),
+        );
+        let truncated = super::resolve_login_source(&headers, None, true);
+        assert_eq!(truncated.chars().count(), 128);
     }
+
+    /// 测试用例：请求扩展中的真实连接地址与测试 Mock 连接地址都能识别。
+    #[test]
+    fn 连接地址扩展解析() {
+        let mut extensions = Extensions::new();
+        assert!(super::peer_from_extensions(&extensions).is_none());
+        let addr: std::net::SocketAddr = "127.0.0.1:1234".parse().unwrap();
+        extensions.insert(ConnectInfo(addr));
+        assert_eq!(super::peer_from_extensions(&extensions), Some(addr));
+
+        let mut mock = Extensions::new();
+        mock.insert(axum::extract::connect_info::MockConnectInfo(addr));
+        assert_eq!(super::peer_from_extensions(&mock), Some(addr));
+    }
+
     /// 测试用例：限流表按时间窗口与锁定时间清理。
     #[test]
     fn 限流表清理过期记录() {
@@ -866,14 +973,23 @@ mod coverage_tests {
         assert!(attempts.contains_key("fresh"));
     }
 
-    /// 测试用例：登录来源优先级与空值回退。
+    /// 测试用例：登录来源空值回退与代理环境变量开关。
     #[test]
-    fn 登录来源处理空头() {
+    fn 登录来源空头与信任代理开关() {
         let mut headers = HeaderMap::new();
         headers.insert("x-real-ip", "  ".parse().unwrap());
-        assert_eq!(login_source(&headers), "direct");
+        assert_eq!(resolve_login_source(&headers, None, true), "direct");
         headers.insert("x-real-ip", " 1.2.3.4 ".parse().unwrap());
-        assert_eq!(login_source(&headers), "1.2.3.4");
+        assert_eq!(resolve_login_source(&headers, None, true), "1.2.3.4");
+
+        let _lock = ENV_LOCK.lock().unwrap();
+        std::env::set_var("TRUST_PROXY", "true");
+        let (_dir, auth) = service();
+        assert!(auth.trust_proxy());
+        std::env::set_var("TRUST_PROXY", "0");
+        let (_dir2, auth2) = service();
+        assert!(!auth2.trust_proxy());
+        std::env::remove_var("TRUST_PROXY");
     }
 
     /// 测试用例：COOKIE_SECURE 环境变量控制安全 Cookie。

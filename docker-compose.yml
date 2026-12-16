@@ -16,6 +16,8 @@ services:
       # 配置中的 JM 密码使用该密钥加密；不设置则自动生成到 /data/secrets/jm.key
       JM_SECRET_KEY: ${JM_SECRET_KEY:-}
       COOKIE_SECURE: ${COOKIE_SECURE:-false}
+      # 仅位于可信反向代理之后时设为 true；直连部署保持 false 防止伪造代理头
+      TRUST_PROXY: ${TRUST_PROXY:-false}
       # 容器内运行用户；与宿主机数据目录属主保持一致即可，不需要手动 chown
       PUID: ${PUID:-1000}
       PGID: ${PGID:-1000}
