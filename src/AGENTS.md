@@ -11,6 +11,7 @@ Vue 3 + TypeScript + Pinia + Naive UI + UnoCSS。构建产物是纯静态文件�
 - `store.ts`：全局状态（配置、当前用户、列表结果、下载进度、阅读会话、弹窗开关）。
 - `auth.ts`：会话失效事件与统一 401 处理。
 - `types.ts`：前端本地类型。
+- `utils/`：通用纯函数与 Vitest 用例（如 `formatBytes.ts` 容量格式化）。
 
 ## 页面
 
@@ -27,4 +28,5 @@ Vue 3 + TypeScript + Pinia + Naive UI + UnoCSS。构建产物是纯静态文件�
 - 工具栏在手机端必须换行或改成网格，不能产生横向滚动；`n-pagination` 的跳页输入框在 `sm` 以下隐藏（全局样式已处理）。
 - 顶部栏和阅读器使用 `env(safe-area-inset-*)` 适配刘海屏；`index.html` 的 viewport 已开启 `viewport-fit=cover`，新增全屏层时不要写死高度。
 - 阅读器点击分区逻辑在 `panes/ReaderPane/readerGestures.ts`，有独立 Vitest 用例；修改分区比例、RTL 或切章区域时要同步测试。
+- 本地库存删除必须二次确认并提示“阅读进度同步清除，已导出 PDF/CBZ 不受影响”；删除成功后刷新库存、继续阅读与更新状态。章节删除成功后重新拉取漫画详情，避免 stale 状态残留。
 - 修改后执行 `pnpm test`（Vitest 纯逻辑测试）和 `pnpm run build`（含 `vue-tsc` 类型检查）；布局改动至少检查 320px、390px、834px、1440px 四种宽度无横向溢出。

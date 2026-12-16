@@ -5,14 +5,16 @@
 自动写入一本带两页图片的测试漫画，然后分别以桌面（1440x900）和手机（390x844）视口访问。
 也可以传入 --base-url 指向已运行的实例（此模式需要目标实例已有登录账号）。
 
-依赖：Python 3.9+、playwright（`pip install playwright && playwright install chromium`）、
+依赖：Python 3.9+、playwright 与 Pillow（`pip install playwright pillow && playwright install chromium`）、
 已构建的前端 `pnpm build` 与后端 `cargo build -p jmcomic-server`。
+Webtoon 页间接缝回归会以分数 DPR 渲染纯白页面并检查接缝区域像素，确认不会透出黑色背景细线。
 """
 
 from __future__ import annotations
 
 import argparse
 import base64
+import io
 import json
 import os
 import re
@@ -26,6 +28,7 @@ import urllib.request
 from pathlib import Path
 from zipfile import ZipFile
 
+from PIL import Image
 from playwright.sync_api import sync_playwright, Page, TimeoutError as PlaywrightTimeoutError
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -61,9 +64,10 @@ def seed_downloaded_comic(download_dir: Path) -> None:
     (comic_dir / "元数据.json").write_text(json.dumps(metadata, ensure_ascii=False), encoding="utf-8")
     chapter_meta = {"chapterId": 101, "chapterTitle": "第1话", "order": 1}
     (chapter_dir / "章节元数据.json").write_text(json.dumps(chapter_meta, ensure_ascii=False), encoding="utf-8")
-    (comic_dir / "cover.png").write_bytes(TINY_PNG)
-    (chapter_dir / "1.png").write_bytes(TINY_PNG)
-    (chapter_dir / "2.png").write_bytes(TINY_PNG)
+    # Webtoon 接缝检测需要连续纯白页面：任何透出的底色都会在接缝处形成明显暗像素。
+    Image.new("RGB", (300, 400), (230, 230, 230)).save(comic_dir / "cover.png")
+    for index in (1, 2, 3):
+        Image.new("RGB", (800, 1200), (255, 255, 255)).save(chapter_dir / f"{index}.png")
 
 
 def free_port() -> int:
@@ -147,9 +151,81 @@ def login(page: Page, base_url: str, username: str, password: str) -> None:
     page.get_by_role("button", name="本地库存").first.wait_for(timeout=15000)
 
 
+def assert_webtoon_seam(page: Page, artifacts_dir: Path) -> None:
+    """在分数 DPR 下检查 Webtoon 相邻页面接缝不含深色像素。"""
+    page.evaluate(
+        """() => {
+          const key = 'jmcomic.reader.settings.v1'
+          let settings = {}
+          try { settings = JSON.parse(localStorage.getItem(key) || '{}') } catch {}
+          Object.assign(settings, {
+            mode: 'webtoon',
+            background: 'black',
+            theme: 'dark',
+            preloadAhead: 8,
+          })
+          localStorage.setItem(key, JSON.stringify(settings))
+        }"""
+    )
+    page.get_by_role("button", name=re.compile(r"^(继续)?阅读$")).first.click()
+    page.get_by_role("button", name="退出阅读").wait_for(timeout=15000)
+    page.locator(".webtoon-page").nth(1).wait_for(timeout=15000)
+    page.wait_for_function(
+        """() => {
+          const images = Array.from(document.querySelectorAll('.webtoon-page img'))
+          return images.length >= 2 && images.slice(0, 2).every((img) => img.complete && img.naturalWidth > 0)
+        }""",
+        timeout=15000,
+    )
+    page.evaluate(
+        """() => {
+          const pages = document.querySelectorAll('.webtoon-page')
+          const container = pages[0].closest('.overflow-auto')
+          const first = pages[0]
+          const seam = first.offsetTop + first.offsetHeight
+          container.scrollTop = Math.max(0, seam - container.clientHeight / 2)
+        }"""
+    )
+    page.wait_for_timeout(400)
+    geometry = page.evaluate(
+        """() => {
+          const pages = document.querySelectorAll('.webtoon-page')
+          const first = pages[0].getBoundingClientRect()
+          const second = pages[1].getBoundingClientRect()
+          return {
+            left: first.left,
+            right: first.right,
+            firstBottom: first.bottom,
+            secondTop: second.top,
+            viewportHeight: window.innerHeight,
+          }
+        }"""
+    )
+    assert geometry["firstBottom"] + 0.5 >= geometry["secondTop"], f"相邻页未重叠: {geometry}"
+    band_top = max(geometry["secondTop"] - 4, 0)
+    band_bottom = min(geometry["firstBottom"] + 4, geometry["viewportHeight"] - 1)
+    assert band_bottom - band_top >= 6, f"接缝检测区域异常: {geometry}"
+    clip = {
+        "x": geometry["left"] + 4,
+        "y": band_top,
+        "width": max(geometry["right"] - geometry["left"] - 8, 1),
+        "height": band_bottom - band_top,
+    }
+    image_bytes = page.screenshot(clip=clip)
+    (artifacts_dir / "desktop-webtoon-seam.png").write_bytes(image_bytes)
+    image = Image.open(io.BytesIO(image_bytes)).convert("RGB")
+    darkest = min(image.getdata(), key=lambda pixel: 0.299 * pixel[0] + 0.587 * pixel[1] + 0.114 * pixel[2])
+    luminance = 0.299 * darkest[0] + 0.587 * darkest[1] + 0.114 * darkest[2]
+    assert luminance >= 230, (
+        f"Webtoon 页间接缝出现暗像素 rgb{darkest}（亮度 {luminance:.1f}），可能存在黑线"
+    )
+    page.get_by_role("button", name="退出阅读").click()
+    page.get_by_role("button", name="退出阅读").wait_for(state="detached", timeout=10000)
+
+
 def smoke_desktop(browser, base_url: str, username: str, password: str, downloads_dir: Path) -> None:
-    """桌面视口：登录、库存、阅读器、设置页存储概览与完整备份下载。"""
-    context = browser.new_context(viewport={"width": 1440, "height": 900})
+    """桌面视口（1.25 倍分数 DPR）：登录、库存、阅读器、Webtoon 接缝、设置页存储概览与完整备份下载。"""
+    context = browser.new_context(viewport={"width": 1440, "height": 900}, device_scale_factor=1.25)
     page = context.new_page()
     page_errors: list[str] = []
     page.on("pageerror", lambda error: page_errors.append(str(error)))
@@ -164,6 +240,8 @@ def smoke_desktop(browser, base_url: str, username: str, password: str, download
     page.screenshot(path=str(downloads_dir / "desktop-reader.png"))
     page.keyboard.press("Escape")
     page.get_by_role("button", name="退出阅读").wait_for(state="detached", timeout=10000)
+
+    assert_webtoon_seam(page, downloads_dir)
 
     page.get_by_role("button", name="设置").first.click()
     page.get_by_text("服务端", exact=True).last.click()
@@ -186,7 +264,12 @@ def smoke_desktop(browser, base_url: str, username: str, password: str, download
 
 def smoke_mobile(browser, base_url: str, username: str, password: str) -> None:
     """手机视口：底部导航、库存页与阅读器打开/退出、无横向溢出。"""
-    context = browser.new_context(viewport={"width": 390, "height": 844}, is_mobile=True, has_touch=True)
+    context = browser.new_context(
+        viewport={"width": 390, "height": 844},
+        is_mobile=True,
+        has_touch=True,
+        device_scale_factor=2.625,
+    )
     page = context.new_page()
     page_errors: list[str] = []
     page.on("pageerror", lambda error: page_errors.append(str(error)))
@@ -201,6 +284,23 @@ def smoke_mobile(browser, base_url: str, username: str, password: str) -> None:
     assert_no_horizontal_overflow(page, "手机阅读器")
     page.get_by_role("button", name="退出阅读").click()
     page.get_by_role("button", name="退出阅读").wait_for(state="detached", timeout=10000)
+    assert not page_errors, f"页面脚本错误: {page_errors}"
+    context.close()
+
+
+def smoke_delete_comic(browser, base_url: str, username: str, password: str, download_dir: Path) -> None:
+    """桌面视口：通过库存卡片删除整本漫画并确认磁盘目录被清理。"""
+    context = browser.new_context(viewport={"width": 1280, "height": 900})
+    page = context.new_page()
+    page_errors: list[str] = []
+    page.on("pageerror", lambda error: page_errors.append(str(error)))
+    login(page, base_url, username, password)
+    page.get_by_role("button", name="本地库存").first.click()
+    page.get_by_text("浏览器测试漫画").first.wait_for(timeout=15000)
+    page.get_by_role("button", name="删除本地漫画").first.click()
+    page.get_by_role("button", name="删除", exact=True).click()
+    page.get_by_text("本地还没有已下载的漫画").wait_for(timeout=15000)
+    assert not (download_dir / "浏览器测试漫画").exists(), "删除后下载目录仍然存在"
     assert not page_errors, f"页面脚本错误: {page_errors}"
     context.close()
 
@@ -239,9 +339,19 @@ def main() -> int:
             try:
                 smoke_desktop(browser, base_url, args.username, args.password, artifacts_dir)
                 smoke_mobile(browser, base_url, args.username, args.password)
+                if args.base_url:
+                    print("使用外部实例模式，跳过删除库存测试")
+                else:
+                    smoke_delete_comic(
+                        browser,
+                        base_url,
+                        args.username,
+                        args.password,
+                        temp_dir / "data" / "downloads",
+                    )
             finally:
                 browser.close()
-        print(f"浏览器冒烟测试通过：桌面与手机视口（{base_url}）")
+        print(f"浏览器冒烟测试通过：桌面、手机、Webtoon 接缝与库存删除（{base_url}）")
         return 0
     except PlaywrightTimeoutError as error:
         print(f"浏览器冒烟测试超时: {error}", file=sys.stderr)

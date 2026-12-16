@@ -8,12 +8,13 @@
 
 ## 功能
 
-- 漫画搜索、书架续读、收藏夹、每周必看、章节下载与本地库存扫描
+- 漫画搜索、书架续读、收藏夹、每周必看、章节下载与本地库存扫描；本地库存支持按章节或整本删除（含批量和释放空间统计，已导出文件不受影响）
 - 响应式 Web 界面：手机/平板/桌面共用一套页面；手机用底部标签栏 + “更多”面板，平板用图标侧栏，桌面用完整侧栏，工具栏和卡片网格按 320px 起的可用宽度自动调整；阅读器支持触摸点击分区、滑动翻页和安全区适配，页面按需挂载以减少常驻内存
 - 多线程下载、失败重试、暂停/恢复，服务重启后自动续跑未完成任务
 - 服务重启后使用已保存的 JM 账号自动恢复登录，后台任务不用等浏览器打开页面
 - CBZ/PDF 导出，导出完成后可直接从浏览器下载文件或整个目录 ZIP
 - 本地库存在线阅读：翻页/纵向滚动（Webtoon）、单双页、RTL、适应屏幕/宽度/高度/原始尺寸、缩放、全屏、键盘与触摸翻页；阅读进度保存到 SQLite，支持“继续阅读”；书架页按最近阅读分页展示未读完记录
+- 存储占用概览展示各目录占用和下载目录所在磁盘余量，可用空间低于 10% 或 5 GiB 时预警；统计结果缓存 60 秒，清理缓存或删除漫画后立即刷新
 - SSE 实时推送下载/导出进度与日志，日志可在线查看或下载原始文件
 - 单管理员登录，密码使用 Argon2id 哈希，Session 只保存 Token 哈希；账号菜单和设置页都可退出登录，设置页可直接修改密码，其他设备登录立即失效
 - JM 账号密码只在登录时勾选“记住我”才写入数据库，并使用 AES-256-GCM 加密；普通配置保存不会覆盖，清除后需重新登录
@@ -119,6 +120,8 @@ Dockerfile 使用 BuildKit 缓存 Cargo 依赖和 pnpm 包；需要 Docker 23+�
 
 单本本地漫画为 `GET /api/v1/library/comics/{id}`，书架续读直接取这一本，不扫描整个库存。阅读进度接口为 `GET/PUT /api/v1/reading/progress`，继续阅读为 `GET /api/v1/reading/continue?limit=50`，下一页把响应里的 `nextCursor` 原样传回；单页最多 100 本，书架默认每页 50 本，点击页面底部的“加载更多”继续取下一页。游标基于 `(updated_at, comic_id)`，阅读进度在两页之间更新也不会漏项。
 
+本地库存删除接口：`DELETE /api/v1/library/comics/{id}` 删除整本下载目录，`DELETE /api/v1/library/comics/{id}/chapters/{chapter_id}` 删除单章下载目录，返回 `freedBytes`/`freedFiles`。存在排队中、下载中或暂停任务时返回 409 `download_in_progress`；路径会校验必须位于下载目录内。删除后同步清理该章节/整本的阅读进度、阅读缓存和封面缩略图缓存，只删除 `downloads/` 中的原图目录，不影响已经导出的 PDF/CBZ。
+
 阅读图片转码默认关闭，开启后由服务端根据浏览器 `Accept` 选择格式，并在 `DATA_DIR/cache/reader-images` 缓存转换结果：
 
 - `readerImageTranscodeEnabled`：是否在阅读时转码，默认 `false`。
@@ -153,7 +156,7 @@ Dockerfile 使用 BuildKit 缓存 Cargo 依赖和 pnpm 包；需要 Docker 23+�
 
 ## 反向代理与 HTTPS
 
-应用本身只监听 HTTP，适合内网直接访问。需要公网访问时，请在外层使用 Nginx/Caddy 等提供 HTTPS 反向代理，并设置 `COOKIE_SECURE=true`、`TRUST_PROXY=true`。SSE 需要关闭代理缓冲，例如 Nginx：
+应用本身只监听 HTTP，适合内网直接访问。需要公网访问时，请在外层使用 Nginx/Caddy 等提供 HTTPS 反向代理，并设置 `COOKIE_SECURE=true`、`TRUST_PROXY=true`。应用响应已带 `X-Content-Type-Options`、`X-Frame-Options`、`Referrer-Policy`、`Permissions-Policy` 和 `Content-Security-Policy`；HSTS 由外层 HTTPS 反向代理添加 `Strict-Transport-Security`。CSP 默认允许同源脚本与内联样式，图片允许同源、`data:`、`blob:` 以及封面兜底域名 `cdn-msp2.jmapiproxy2.cc`、`cdn-msp.18comic.vip`。SSE 需要关闭代理缓冲，例如 Nginx：
 
 ```nginx
 location / {
@@ -175,7 +178,8 @@ location / {
 - 一键下载收藏夹和更新库存都在后台执行，HTTP 请求立即返回，避免反向代理超时；同类任务重复触发会提示已在运行。
 - 服务启动时先执行一次维护，之后默认每 24 小时执行一次：清理孤儿临时目录、临时 ZIP、过期导出文件、日志、7 天前已结束的下载任务快照，以及 30 天前的审计和导出记录。
 - 导出文件默认不自动清理（`exportRetentionDays=0`），可在设置页调整。
-- 设置页「服务端」提供存储占用概览（下载、导出、阅读缓存、临时文件、日志、数据库、密钥）和「清理过期缓存」按钮，清理规则与每日维护一致。
+- 设置页「服务端」提供存储占用概览（下载、导出、阅读缓存、临时文件、日志、数据库、密钥）、下载目录所在磁盘的总容量/可用空间/低空间预警（可用低于 10% 或 5 GiB）和「清理过期缓存」按钮，清理规则与每日维护一致；统计结果缓存 60 秒并在后台单飞刷新，清理或删除库存后立即失效。
+- 本地库存删除只删除 `downloads/` 下的章节目录或漫画目录，已导出的 PDF/CBZ 保留；有活动下载任务时会阻止删除，删除成功会同步清除阅读进度和缓存。
 - 日志默认保留 30 天。
 
 ## 备份与升级
@@ -199,7 +203,7 @@ DATA_DIR=./data cargo run -p jmcomic-server
 
 ```bash
 cargo test --workspace
-cargo llvm-cov --workspace --lcov --output-path target/coverage/lcov.info --ignore-run-fail
+mkdir -p target/coverage && cargo llvm-cov --workspace --lcov --output-path target/coverage/lcov.info --ignore-run-fail
 python3 scripts/coverage_gate.py target/coverage/lcov.info --min 99
 ```
 
@@ -207,15 +211,17 @@ python3 scripts/coverage_gate.py target/coverage/lcov.info --min 99
 
 直接运行服务端时用 `PORT` 改端口，例如 `PORT=8080 cargo run -p jmcomic-server`；默认监听 `9063`。
 
-浏览器端冒烟测试（Playwright，覆盖桌面与手机视口、登录、库存、阅读器、设置页存储概览、完整备份下载）：
+浏览器端冒烟与视觉回归测试（Playwright + Pillow，CI 的 `e2e` 任务会自动执行；覆盖桌面/手机视口与分数 DPR、登录、库存、阅读器、Webtoon 页间接缝像素检查、设置页存储概览、完整备份下载、库存删除）：
 
 ```bash
 pnpm run build
 cargo build -p jmcomic-server
+python3 -m pip install playwright pillow
+python3 -m playwright install chromium
 python3 scripts/e2e_smoke.py
 ```
 
-脚本默认启动临时实例并写入一本两页测试漫画，详细参数见 `scripts/AGENTS.md`。
+脚本默认启动临时实例并写入一本三页纯白测试漫画，详细参数见 `scripts/AGENTS.md`。
 
 非容器运行时如果不设置 `DATA_DIR`，Linux 默认使用 `/data`，Windows 默认使用 `./data`；本地开发建议显式设置 `DATA_DIR=./data`。静态文件目录默认为 `dist`，先执行 `pnpm run build`，再启动服务端，即可在 `http://localhost:9063` 访问完整页面。
 

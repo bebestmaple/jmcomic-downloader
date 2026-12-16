@@ -30,6 +30,8 @@
 - 前端是 Vue 3 SPA，由 Axum 同源托管；`src/bindings.ts` 是手写 Web API/SSE 适配层，不是自动生成代码。
 - v1 只支持 SQLite。配置、管理员、会话、阅读进度、下载任务快照、导出记录、审计都在数据库；漫画元数据继续用目录内的 `元数据.json`，不迁库。
 - 上游只读浏览接口使用进程内短 TTL 缓存（`UPSTREAM_CACHE_TTL_SEC`，默认 60 秒，0 禁用），只缓存成功响应；登录、清凭据、同步收藏夹、保存配置会清空缓存。缓存模块在 `crates/jmcomic-server/src/cache.rs`。
+- 存储占用概览使用 `StorageCache`（`crates/jmcomic-server/src/storage.rs`，默认 TTL 60 秒）：首次同步扫描一次，过期后立即返回旧快照并在后台单飞刷新；清理缓存或删除库存后必须调用 `state.storage_cache.invalidate()`，失效前启动的刷新结果会被 generation 丢弃。概览同时通过 `fs2` 返回下载目录所在文件系统的总容量/可用容量，可用低于 10% 或 5 GiB 时标记 `lowSpace`。
+- 响应安全头统一由 `router.rs::apply_security_headers` 写入，包含 `Content-Security-Policy`：脚本仅同源、样式放行内联（Vue/Naive UI）、图片放行同源/data/blob 及两个封面兜底域名 `cdn-msp2.jmapiproxy2.cc`、`cdn-msp.18comic.vip`；如新增外链资源域，必须同步更新 CSP 常量并跑浏览器冒烟。HSTS 不在应用内设置，由 HTTPS 反向代理负责。
 - 选 SQLite 是因为单用户、零外部服务、备份就是一个文件；不要为“以后可能多用户”提前引入 MySQL/PostgreSQL 或 ORM。
 - 元数据不迁库，是为了让下载目录保持可移植：把旧桌面版的 `downloads` 直接挂进来就能扫描识别，不依赖数据库。
 - 启动路径与密钥来自环境变量，业务配置以 SQLite 中的值为准；设置页保存即写库并热更新，不需要重启。
@@ -51,6 +53,7 @@
 - 维护任务启动时先跑一次，之后默认每 24 小时一次：孤儿临时目录 24 小时、临时 ZIP、过期导出、日志、7 天前已结束的下载快照、30 天前审计/导出记录。
 - 库存扫描支持 `dir_fmt` 允许的任意层级分类目录。现有递归扫描是为这个需求设计的，不要为了“更快”直接换成只扫一层；优化前先读 `utils.rs` 的扫描说明。
 - SQLite 使用 WAL；不要把数据库放在 NFS/SMB 等网络文件系统上。备份至少包含 `db/jmcomic.db` 与 `secrets/jm.key`。
+- 本地库存删除接口：`DELETE /api/v1/library/comics/:comic_id` 删除整本下载目录，`DELETE /api/v1/library/comics/:comic_id/chapters/:chapter_id` 只删除该章节目录。必须校验目标目录 canonicalize 后位于下载根目录/漫画目录内；存在 Pending/Downloading/Paused 任务时返回 409 `download_in_progress`。删除成功后同步清空阅读进度、内存阅读缓存、整本删除时清理封面缩略图缓存、写审计事件（`delete_downloaded_comic` / `delete_downloaded_chapter`）并失效存储概览缓存；已导出的 PDF/CBZ 不删除。
 
 ### 阅读器决策
 
@@ -70,9 +73,9 @@
 ### 当前状态
 
 - 项目由 Tauri 桌面版改造而来；桌面壳、Tauri 命令和前端直连调用已移除，不要恢复。
-- `reader` 分支已具备：Web 登录、SQLite 配置与任务持久化、搜索/推荐/书架续读/收藏/每周、章节下载、CBZ/PDF 导出、库存扫描、目录与 CBZ/ZIP 阅读、已下载漫画更新检查（只标注不下载）、SSE 进度、Docker/GHCR 发布和完整目录文档。
+- `reader` 分支已具备：Web 登录、SQLite 配置与任务持久化、搜索/推荐/书架续读/收藏/每周、章节下载、CBZ/PDF 导出、库存扫描与删除（章节/整本/批量）、目录与 CBZ/ZIP 阅读、已下载漫画更新检查（只标注不下载）、存储概览（缓存 + 磁盘余量与低空间预警）、CSP 安全头、Playwright 冒烟与 Webtoon 接缝视觉回归、SSE 进度、Docker/GHCR 发布和完整目录文档。
 - 质量目标是 99% 覆盖率；新增或修改逻辑必须补测试，不要以“历史代码没测”为理由跳过。前端纯逻辑用 `pnpm test`（Vitest），后端用 `cargo test --workspace`。
-- 后端覆盖率门禁为 `cargo llvm-cov --workspace --lcov --output-path target/coverage/lcov.info --ignore-run-fail && python3 scripts/coverage_gate.py target/coverage/lcov.info --min 99`。统计口径排除 `test_support.rs` 测试夹具；确实不可达的防御分支（锁中毒、并发竞态、平台专属分支、日志宏多行续行、测试专用断言等）可在行尾加 `// coverage-exclude: 原因` 标注，禁止用它掩盖可测逻辑，能补测试的优先补测试。
+- 后端覆盖率门禁为 `mkdir -p target/coverage && cargo llvm-cov --workspace --lcov --output-path target/coverage/lcov.info --ignore-run-fail && python3 scripts/coverage_gate.py target/coverage/lcov.info --min 99`。统计口径排除 `test_support.rs` 测试夹具；确实不可达的防御分支（锁中毒、并发竞态、平台专属分支、日志宏多行续行、测试专用断言等）可在行尾加 `// coverage-exclude: 原因` 标注，禁止用它掩盖可测逻辑，能补测试的优先补测试。
 - 明确不做：多用户、文件浏览、桌面端、元数据入库、内置 HTTPS、AVIF 服务端编码。
 - 更新检查只回答“站点有没有新章节”，绝不能顺手创建下载任务（那是 `POST /api/v1/downloaded/update` 的行为）；频率由 `comicUpdateCheckMinIntervalHours` / `BatchSize` / `DelaySec` / `CooldownMinutes` 控制，默认不自动跑（`AutoHours=0`）。
 - “更新库存”和“检查更新”都会逐本请求站点，二者必须共用 `JobKind::SiteScan` 互斥；新增库存类后台任务时也要占用它，否则会同时打两轮请求。
@@ -87,6 +90,9 @@
 - 前端开发服务器代理到 `127.0.0.1:8080`，而服务端默认 `9063`；联调时显式 `PORT=8080`，否则代理打空。
 - 两个 Rust 库都启用了 `#![deny(missing_docs)]`，新增公开项必须写中文文档，否则编译失败。
 - 修改 DTO、枚举序列化名或接口路径时，必须同步 `src/bindings.ts`、相关页面和测试。
+- 删除库存只动下载目录，不动 `exports/`；不要为了“省事”把已导出归档一起删掉。阅读缓存和进度清理是删除流程的一部分，新增相关缓存时记得接入失效逻辑。
+- 存储概览、清理、删除库存与清配置缓存后要检查 `storage_cache` 失效；新增目录统计不要绕过 `StorageCache` 在请求线程同步遍历大目录。
+- `scripts/e2e_smoke.py` 在 CI 的 `e2e` job 运行，含分数 DPR（桌面 1.25、手机 2.625）和 Webtoon 纯白页间接缝像素检查；修改 Webtoon 布局、阅读器主题或 CSP 后必须本地跑一次。
 - 测试结束要删除自己创建的图片、目录、日志和临时文件；不要写入真实 `downloads/`。
 
 ## 目录导航
@@ -113,12 +119,16 @@ cargo fmt --all
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 # 后端覆盖率报告与 99% 门禁（需安装 cargo-llvm-cov 与 llvm-tools-preview）
-cargo llvm-cov --workspace --lcov --output-path target/coverage/lcov.info --ignore-run-fail
+mkdir -p target/coverage && cargo llvm-cov --workspace --lcov --output-path target/coverage/lcov.info --ignore-run-fail
 python3 scripts/coverage_gate.py target/coverage/lcov.info --min 99
 
 # 前端
 pnpm install
+pnpm test
 pnpm run build
+
+# 浏览器冒烟（需先构建前后端，安装 playwright、pillow 与 Chromium）
+python3 scripts/e2e_smoke.py
 
 # 本地联调（前端 5005，代理到后端 8080；两个终端分别执行）
 DATA_DIR=./data PORT=8080 cargo run -p jmcomic-server
