@@ -318,4 +318,5 @@ docker compose exec -e ADMIN_PASSWORD='新密码' jmcomic \
 - [ ] 阅读器能打开刚下载的章节，翻页、Webtoon、手机手势正常
 - [ ] 关闭浏览器重进，「继续阅读」回到上次页码
 - [ ] 重启容器，未完成的下载任务自动续跑
+- [ ] 设置页「服务端」能看到存储占用明细，「清理过期缓存」可执行
 - [ ] 设置页能下载完整备份，ZIP 可解压并包含 `manifest.json`、`db/jmcomic.db`、`secrets/jm.key`

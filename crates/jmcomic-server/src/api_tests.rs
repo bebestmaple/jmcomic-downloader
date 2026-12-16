@@ -993,6 +993,45 @@ async fn 备份接口返回_sqlite_文件() {
 }
 
 #[tokio::test]
+/// 集成测试：存储概览返回各分区统计，手动清理接口返回清理报告。
+async fn 存储概览与手动清理接口可用() {
+    let server = TestServer::new();
+    let cookie = server.login_cookie().await;
+    std::fs::write(server.download_dir().join("漫画.bin"), b"1234").unwrap();
+    std::fs::write(server.export_dir().join("导出.pdf"), b"12").unwrap();
+
+    let overview = server.get("/api/v1/admin/storage", &cookie).await;
+    assert_eq!(overview.status, StatusCode::OK);
+    let body = overview.json();
+    assert_eq!(body["downloads"]["bytes"], 4);
+    assert_eq!(body["downloads"]["files"], 1);
+    assert_eq!(body["exports"]["bytes"], 2);
+    assert!(body["database"]["bytes"].as_u64().unwrap() > 0);
+    assert!(body["totalBytes"].as_u64().unwrap() >= 6);
+
+    let cleanup = server
+        .send(
+            axum::http::Request::post("/api/v1/admin/storage/cleanup")
+                .header("cookie", &cookie)
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(cleanup.status, StatusCode::OK);
+    let report = cleanup.json();
+    assert!(report["orphanTempDirs"].is_number());
+    assert!(report["tempFiles"].is_number());
+    assert!(report["exportFiles"].is_number());
+    assert!(report["logFiles"].is_number());
+    assert!(report["readerCacheFiles"].is_number());
+    assert!(report["readerCacheFreedBytes"].is_number());
+
+    // 未登录访问会被拒绝。
+    let anonymous = server.get("/api/v1/admin/storage", "").await;
+    assert_eq!(anonymous.status, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
 /// 集成测试：同步接口识别本地已下载漫画。
 async fn 同步接口识别本地已下载漫画() {
     let server = TestServer::new();

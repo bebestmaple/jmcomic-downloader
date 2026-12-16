@@ -11,3 +11,12 @@
   - 标注只允许用于确实不可达的防御分支（锁中毒、并发竞态、平台专属分支、日志宏续行、测试夹具/断言分支）；可测逻辑必须补真实用例，禁止用标注掩盖。
 - 常用参数：`--min 99`（门禁阈值）、`--list-uncovered N`（查看剩余缺口）、`--output PATH`（写出过滤后的 lcov）。
 - 调用入口：`.github/workflows/ci.yml` 的 `coverage` 任务；本地命令见根目录 `AGENTS.md` 与 `README.md`。
+
+
+## e2e_smoke.py
+
+- 作用：浏览器端冒烟测试，使用 Playwright 覆盖桌面（1440x900）与手机（390x844）视口。
+- 覆盖链路：管理员登录 → 本地库存 → 打开/退出阅读器 → 设置页存储占用 → 清理过期缓存 → 下载完整备份并校验 ZIP 内含 `manifest.json`、`db/jmcomic.db`、`secrets/jm.key`；同时断言页面无横向溢出和脚本错误。
+- 默认行为：自动用临时数据目录启动 `target/debug/jmcomic-server`，写入一本两页的测试漫画，跑完清理临时目录；`--base-url` 可指向已运行实例，`--keep-data` 保留截图与数据，`--chromium` 或 `CHROMIUM_PATH` 指定浏览器路径。
+- 依赖：先执行 `pnpm run build` 与 `cargo build -p jmcomic-server`；Python 环境安装 `playwright` 并准备 Chromium。
+- 命令：`python3 scripts/e2e_smoke.py`。

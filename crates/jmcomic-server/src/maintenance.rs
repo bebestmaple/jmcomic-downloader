@@ -10,6 +10,7 @@ use jmcomic_core::{
     downloader::download_task_state::DownloadTaskState, extensions::PathIsImg, logger,
     task::TaskRecord,
 };
+use serde::Serialize;
 use tracing::{info, warn};
 
 use crate::state::ServerState;
@@ -62,8 +63,50 @@ pub async fn run_startup_cleanup(state: ServerState) -> eyre::Result<()> {
     Ok(())
 }
 
+/// 手动或每日清理的结果统计。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CleanupReport {
+    /// 清理的孤儿临时目录数量。
+    pub orphan_temp_dirs: u64,
+    /// 清理的临时 ZIP 与过期备份文件数量。
+    pub temp_files: u64,
+    /// 清理的过期导出文件数量。
+    pub export_files: u64,
+    /// 清理的过期日志文件数量。
+    pub log_files: u64,
+    /// 清理的阅读缓存文件数量。
+    pub reader_cache_files: u64,
+    /// 阅读缓存释放的字节数。
+    pub reader_cache_freed_bytes: u64,
+}
+
 /// 执行每日维护任务。
 async fn run_daily_maintenance(state: ServerState) -> eyre::Result<()> {
+    let (report, pruned_audit, pruned_exports, pruned_tasks) = run_retention_cleanup(state).await?;
+    info!(
+        orphan = report.orphan_temp_dirs,
+        zips = report.temp_files,
+        exports = report.export_files,
+        logs = report.log_files,
+        reader_cache_files = report.reader_cache_files, // coverage-exclude: tracing 宏多行字段续行
+        reader_cache_freed_bytes = report.reader_cache_freed_bytes, // coverage-exclude: tracing 宏多行字段续行
+        pruned_audit,
+        pruned_exports,
+        pruned_tasks,
+        "日常维护完成" // coverage-exclude: tracing 宏多行消息续行
+    );
+    Ok(())
+}
+
+/// 供设置页手动触发一次清理，保留规则与每日维护一致。
+pub async fn run_manual_cleanup(state: ServerState) -> eyre::Result<CleanupReport> {
+    let (report, _, _, _) = run_retention_cleanup(state).await?;
+    Ok(report)
+}
+
+/// 按当前配置执行清理：孤儿临时目录、临时 ZIP、导出、日志与阅读缓存。
+async fn run_retention_cleanup(state: ServerState) -> eyre::Result<(CleanupReport, u64, u64, u64)> {
     // 审计和导出记录属于元数据，量很小，直接在异步线程里清理即可。
     let pruned_audit = state.db.prune_audit_events(30).unwrap_or(0);
     let pruned_exports = state.db.prune_export_tasks(30).unwrap_or(0);
@@ -79,7 +122,7 @@ async fn run_daily_maintenance(state: ServerState) -> eyre::Result<()> {
     let reader_cache_ttl = Duration::from_secs(config.reader_image_cache_ttl_hours.max(1) * 3600);
     let reader_cache_max_bytes = config.reader_image_cache_max_mb.saturating_mul(1024 * 1024);
 
-    tokio::task::spawn_blocking(move || {
+    let report = tokio::task::spawn_blocking(move || -> eyre::Result<CleanupReport> {
         let orphan = cleanup_orphan_temp_dirs(&paths.download_dir, &active, retention)?;
         let zips = cleanup_old_files(&paths.temp_dir.join("downloads"), zip_ttl, Some("zip"))?
             + cleanup_old_files(&paths.temp_dir, zip_ttl, Some("zip"))?
@@ -99,24 +142,19 @@ async fn run_daily_maintenance(state: ServerState) -> eyre::Result<()> {
             reader_cache_ttl,
             reader_cache_max_bytes,
         )?;
-        info!(
-            orphan,
-            zips,
-            exports,
-            logs,
-            reader_cache_expired = reader_cache.expired, // coverage-exclude: tracing 宏多行字段续行
-            reader_cache_oversize = reader_cache.oversize, // coverage-exclude: tracing 宏多行字段续行
-            reader_cache_temporary = reader_cache.temporary, // coverage-exclude: tracing 宏多行字段续行
-            reader_cache_freed_bytes = reader_cache.freed_bytes, // coverage-exclude: tracing 宏多行字段续行
-            pruned_audit,
-            pruned_exports,
-            pruned_tasks,
-            "日常维护完成" // coverage-exclude: tracing 宏多行消息续行
-        );
-        Ok::<_, eyre::Report>(())
+        Ok(CleanupReport {
+            orphan_temp_dirs: orphan as u64,
+            temp_files: zips as u64,
+            export_files: exports as u64,
+            log_files: logs,
+            reader_cache_files: (reader_cache.expired
+                + reader_cache.oversize
+                + reader_cache.temporary) as u64,
+            reader_cache_freed_bytes: reader_cache.freed_bytes,
+        })
     })
     .await??;
-    Ok(())
+    Ok((report, pruned_audit, pruned_exports, pruned_tasks))
 }
 
 /// 收集仍被下载任务占用的临时目录。

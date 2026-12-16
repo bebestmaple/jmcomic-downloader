@@ -175,6 +175,7 @@ location / {
 - 一键下载收藏夹和更新库存都在后台执行，HTTP 请求立即返回，避免反向代理超时；同类任务重复触发会提示已在运行。
 - 服务启动时先执行一次维护，之后默认每 24 小时执行一次：清理孤儿临时目录、临时 ZIP、过期导出文件、日志、7 天前已结束的下载任务快照，以及 30 天前的审计和导出记录。
 - 导出文件默认不自动清理（`exportRetentionDays=0`），可在设置页调整。
+- 设置页「服务端」提供存储占用概览（下载、导出、阅读缓存、临时文件、日志、数据库、密钥）和「清理过期缓存」按钮，清理规则与每日维护一致。
 - 日志默认保留 30 天。
 
 ## 备份与升级
@@ -205,6 +206,16 @@ python3 scripts/coverage_gate.py target/coverage/lcov.info --min 99
 门禁脚本会排除 `test_support.rs` 测试夹具，并剔除带 `// coverage-exclude: 原因` 标注的不可达防御分支后再计算行覆盖率，要求不低于 99%；CI 中同样执行该校验。
 
 直接运行服务端时用 `PORT` 改端口，例如 `PORT=8080 cargo run -p jmcomic-server`；默认监听 `9063`。
+
+浏览器端冒烟测试（Playwright，覆盖桌面与手机视口、登录、库存、阅读器、设置页存储概览、完整备份下载）：
+
+```bash
+pnpm run build
+cargo build -p jmcomic-server
+python3 scripts/e2e_smoke.py
+```
+
+脚本默认启动临时实例并写入一本两页测试漫画，详细参数见 `scripts/AGENTS.md`。
 
 非容器运行时如果不设置 `DATA_DIR`，Linux 默认使用 `/data`，Windows 默认使用 `./data`；本地开发建议显式设置 `DATA_DIR=./data`。静态文件目录默认为 `dist`，先执行 `pnpm run build`，再启动服务端，即可在 `http://localhost:9063` 访问完整页面。
 

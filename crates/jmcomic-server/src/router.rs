@@ -132,6 +132,11 @@ pub fn build_router(state: ServerState) -> Router {
             "/api/v1/admin/backup",
             get(routes::download_database_backup),
         )
+        .route("/api/v1/admin/storage", get(routes::storage_overview))
+        .route(
+            "/api/v1/admin/storage/cleanup",
+            post(routes::cleanup_storage),
+        )
         .route("/api/v1/sync/comic", post(routes::get_synced_comic))
         .route(
             "/api/v1/sync/favorite",

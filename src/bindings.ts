@@ -267,6 +267,14 @@ async exportPdfChapters(comic: Comic, chapterIds: number[]) : Promise<Result<nul
     else return { status: "error", error: e  as any };
 }
 },
+/** 获取各数据目录的存储占用概览。 */
+async getStorageOverview() : Promise<StorageOverview> {
+    return await TAURI_INVOKE("get_storage_overview");
+},
+/** 手动按保留策略清理临时文件、过期导出、日志与阅读缓存。 */
+async cleanupStorage() : Promise<CleanupReport> {
+    return await TAURI_INVOKE("cleanup_storage");
+},
 /** 统计日志目录占用空间。 */
 async getLogsDirSize() : Promise<Result<number, CommandError>> {
     try {
@@ -509,6 +517,12 @@ export type CurrentUser = { id: number; username: string }
 export type TaskSnapshot = { state: DownloadTaskState; comicId: number; comicName: string; chapterInfo: ChapterInfo; downloadedImgCount: number; totalImgCount: number }
 /** 日志文件元信息。 */
 export type LogFileInfo = { name: string; path: string; size: number; modifiedAt: number }
+/** 单个存储分区的占用统计。 */
+export type StorageBucket = { bytes: number; files: number }
+/** 各数据目录的存储占用总览。 */
+export type StorageOverview = { downloads: StorageBucket; exports: StorageBucket; temp: StorageBucket; logs: StorageBucket; readerCache: StorageBucket; database: StorageBucket; secrets: StorageBucket; totalBytes: number; totalFiles: number }
+/** 手动清理结果统计。 */
+export type CleanupReport = { orphanTempDirs: number; tempFiles: number; exportFiles: number; logFiles: number; readerCacheFiles: number; readerCacheFreedBytes: number }
 /** 阅读器单页信息。 */
 export type PageInfo = { page: number; url: string }
 /** 章节阅读页清单。 */
@@ -573,6 +587,8 @@ function commandSpec(command: string, args: any): RequestSpec {
     case "export_pdf": return { method: "POST", path: "/api/v1/exports/pdf", body: { comic: a.comic } }
     case "export_cbz_chapters": return { method: "POST", path: "/api/v1/exports/cbz/chapters", body: { comic: a.comic, chapterIds: a.chapterIds } }
     case "export_pdf_chapters": return { method: "POST", path: "/api/v1/exports/pdf/chapters", body: { comic: a.comic, chapterIds: a.chapterIds } }
+    case "get_storage_overview": return { method: "GET", path: "/api/v1/admin/storage" }
+    case "cleanup_storage": return { method: "POST", path: "/api/v1/admin/storage/cleanup" }
     case "get_logs_dir_size": return { method: "GET", path: "/api/v1/logs/size" }
     case "get_log_files": return { method: "GET", path: "/api/v1/logs/files" }
     case "open_log_file": return { method: "GET", path: "/api/v1/logs/content", query: { path: a.path } }

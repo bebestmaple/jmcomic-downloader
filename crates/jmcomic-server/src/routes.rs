@@ -1356,6 +1356,36 @@ fn build_backup_archive(
     Ok(())
 }
 
+/// 获取各数据目录的存储占用概览。
+pub async fn storage_overview(
+    State(state): State<ServerState>,
+) -> ApiResult<Json<crate::storage::StorageOverview>> {
+    let paths = state.paths.clone();
+    let overview = tokio::task::spawn_blocking(move || crate::storage::collect_overview(&paths))
+        .await
+        .map_err(AppError::internal)?;
+    Ok(Json(overview))
+}
+
+/// 按当前保留策略手动清理临时文件、过期导出、日志和阅读缓存。
+pub async fn cleanup_storage(
+    State(state): State<ServerState>,
+    Extension(user): Extension<CurrentUser>,
+) -> ApiResult<Json<crate::maintenance::CleanupReport>> {
+    let report = crate::maintenance::run_manual_cleanup(state.clone())
+        .await
+        .map_err(|err| AppError::from_eyre("清理存储失败", err))?;
+    let _ = state.db.record_audit(
+        "storage_cleanup",
+        &user.username,
+        &format!(
+            "清理阅读缓存 {} 个文件，释放 {} 字节",
+            report.reader_cache_files, report.reader_cache_freed_bytes
+        ),
+    );
+    Ok(Json(report))
+}
+
 /// 下载数据库与加密密钥的完整备份归档。备份文件放在临时目录，10 分钟后自动删除。
 pub async fn download_database_backup(
     State(state): State<ServerState>,

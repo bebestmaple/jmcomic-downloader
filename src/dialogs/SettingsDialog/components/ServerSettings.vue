@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { onMounted, ref } from 'vue'
 import { useStore } from '../../../store.ts'
 import { commands } from '../../../bindings.ts'
 import { logout } from '../../../auth.ts'
@@ -13,6 +13,53 @@ const currentPassword = ref('')
 const newPassword = ref('')
 const confirmPassword = ref('')
 const changingPassword = ref(false)
+type StorageBucket = { bytes: number; files: number }
+type StorageOverview = { downloads: StorageBucket; exports: StorageBucket; temp: StorageBucket; logs: StorageBucket; readerCache: StorageBucket; database: StorageBucket; secrets: StorageBucket; totalBytes: number; totalFiles: number }
+const storage = ref<StorageOverview | null>(null)
+const loadingStorage = ref(false)
+const cleaningStorage = ref(false)
+
+/** 把字节数格式化为易读的容量文本。 */
+function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`
+  const units = ['KB', 'MB', 'GB', 'TB']
+  let value = bytes / 1024
+  let index = 0
+  while (value >= 1024 && index < units.length - 1) {
+    value /= 1024
+    index += 1
+  }
+  return `${value.toFixed(value >= 10 ? 0 : 1)} ${units[index]}`
+}
+
+/** 读取各数据目录的存储占用。 */
+async function loadStorage() {
+  loadingStorage.value = true
+  try {
+    storage.value = await commands.getStorageOverview()
+  } catch (error) {
+    message.error((error as { message?: string })?.message ?? '读取存储占用失败')
+  } finally {
+    loadingStorage.value = false
+  }
+}
+
+/** 手动触发一次按保留策略的存储清理，并刷新占用概览。 */
+async function cleanupStorage() {
+  cleaningStorage.value = true
+  try {
+    const report = await commands.cleanupStorage()
+    const total = report.tempFiles + report.exportFiles + report.logFiles + report.readerCacheFiles
+    message.success(`清理完成，共移除 ${total} 个文件，释放 ${formatBytes(report.readerCacheFreedBytes)} 阅读缓存`)
+    await loadStorage()
+  } catch (error) {
+    message.error((error as { message?: string })?.message ?? '清理存储失败')
+  } finally {
+    cleaningStorage.value = false
+  }
+}
+
+onMounted(loadStorage)
 
 /** 校验并提交管理员密码修改。 */
 async function changePassword() {
@@ -145,6 +192,64 @@ async function logoutSession() {
         </n-button>
       </div>
       <div class="mt-1 text-xs text-gray-500">修改后其他设备上的登录会立即失效，当前设备保持登录。</div>
+    </div>
+
+    <div class="mt-2 border-t border-gray-200 pt-3 dark:border-gray-700">
+      <div class="mb-2 flex flex-wrap items-center justify-between gap-2">
+        <span class="font-medium">存储占用</span>
+        <div class="flex flex-wrap gap-2">
+          <n-button size="small" secondary :loading="loadingStorage" @click="loadStorage">刷新</n-button>
+          <n-button size="small" type="primary" secondary :loading="cleaningStorage" @click="cleanupStorage">
+            清理过期缓存
+          </n-button>
+        </div>
+      </div>
+      <div v-if="storage" class="grid grid-cols-2 gap-2 sm:grid-cols-4">
+        <div class="rounded border border-gray-200 px-2 py-1.5 dark:border-gray-700">
+          <div class="text-xs text-gray-500">下载漫画</div>
+          <div class="text-sm font-medium">{{ formatBytes(storage.downloads.bytes) }}</div>
+          <div class="text-xs text-gray-500">{{ storage.downloads.files }} 个文件</div>
+        </div>
+        <div class="rounded border border-gray-200 px-2 py-1.5 dark:border-gray-700">
+          <div class="text-xs text-gray-500">导出文件</div>
+          <div class="text-sm font-medium">{{ formatBytes(storage.exports.bytes) }}</div>
+          <div class="text-xs text-gray-500">{{ storage.exports.files }} 个文件</div>
+        </div>
+        <div class="rounded border border-gray-200 px-2 py-1.5 dark:border-gray-700">
+          <div class="text-xs text-gray-500">阅读缓存</div>
+          <div class="text-sm font-medium">{{ formatBytes(storage.readerCache.bytes) }}</div>
+          <div class="text-xs text-gray-500">{{ storage.readerCache.files }} 个文件</div>
+        </div>
+        <div class="rounded border border-gray-200 px-2 py-1.5 dark:border-gray-700">
+          <div class="text-xs text-gray-500">临时文件</div>
+          <div class="text-sm font-medium">{{ formatBytes(storage.temp.bytes) }}</div>
+          <div class="text-xs text-gray-500">{{ storage.temp.files }} 个文件</div>
+        </div>
+        <div class="rounded border border-gray-200 px-2 py-1.5 dark:border-gray-700">
+          <div class="text-xs text-gray-500">日志</div>
+          <div class="text-sm font-medium">{{ formatBytes(storage.logs.bytes) }}</div>
+          <div class="text-xs text-gray-500">{{ storage.logs.files }} 个文件</div>
+        </div>
+        <div class="rounded border border-gray-200 px-2 py-1.5 dark:border-gray-700">
+          <div class="text-xs text-gray-500">数据库</div>
+          <div class="text-sm font-medium">{{ formatBytes(storage.database.bytes) }}</div>
+          <div class="text-xs text-gray-500">{{ storage.database.files }} 个文件</div>
+        </div>
+        <div class="rounded border border-gray-200 px-2 py-1.5 dark:border-gray-700">
+          <div class="text-xs text-gray-500">密钥</div>
+          <div class="text-sm font-medium">{{ formatBytes(storage.secrets.bytes) }}</div>
+          <div class="text-xs text-gray-500">{{ storage.secrets.files }} 个文件</div>
+        </div>
+        <div class="rounded border border-gray-200 px-2 py-1.5 dark:border-gray-700">
+          <div class="text-xs text-gray-500">合计</div>
+          <div class="text-sm font-medium">{{ formatBytes(storage.totalBytes) }}</div>
+          <div class="text-xs text-gray-500">{{ storage.totalFiles }} 个文件</div>
+        </div>
+      </div>
+      <div v-else class="text-xs text-gray-500">正在读取存储占用…</div>
+      <div class="mt-1 text-xs text-gray-500">
+        “清理过期缓存”会按上方保留策略删除过期导出、临时文件、日志和阅读缓存，不影响已下载漫画。
+      </div>
     </div>
 
     <div class="mt-1">
