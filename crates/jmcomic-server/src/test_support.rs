@@ -115,6 +115,7 @@ impl TestServer {
             background: Arc::new(BackgroundJobs::default()),
             export_lock: Arc::new(tokio::sync::Mutex::new(())),
             upstream_cache: Arc::new(ResponseCache::new(std::time::Duration::from_secs(60))),
+            storage_cache: Arc::new(crate::storage::StorageCache::from_default_ttl()),
         };
         let router = build_router(state.clone());
         Self {

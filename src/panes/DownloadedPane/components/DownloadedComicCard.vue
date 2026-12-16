@@ -2,8 +2,8 @@
 import { computed, nextTick, ref } from 'vue'
 import { Comic, ComicUpdateStatus, ContinueReadingItem, commands } from '../../../bindings.ts'
 import { useStore } from '../../../store.ts'
-import { PhFilePdf, PhFileZip } from '@phosphor-icons/vue'
-import { NButton, NCheckbox, NIcon, useMessage } from 'naive-ui'
+import { PhFilePdf, PhFileZip, PhTrash } from '@phosphor-icons/vue'
+import { NButton, NCheckbox, NIcon, NPopconfirm, useMessage } from 'naive-ui'
 import {
   failedBadgeTitle,
   isCheckFailed,
@@ -24,6 +24,8 @@ const props = defineProps<{
   checkboxChecked: (comic: Comic) => boolean
   handleCheckboxClick: (comic: Comic) => void
   handleContextMenu: (comic: Comic) => void
+  handleDeleteComic: (comic: Comic) => void
+  deleting?: boolean
 }>()
 
 const exporting = ref(false)
@@ -195,6 +197,29 @@ async function exportComic(kind: 'cbz' | 'pdf') {
               <n-icon :size="15"><PhFilePdf /></n-icon>
             </template>
           </n-button>
+          <n-popconfirm
+            positive-text="删除"
+            negative-text="取消"
+            @positive-click="handleDeleteComic(comic)">
+            <template #trigger>
+              <n-button
+                quaternary
+                circle
+                size="tiny"
+                :loading="deleting"
+                :disabled="deleting"
+                title="删除本地漫画"
+                aria-label="删除本地漫画"
+                @click.stop>
+                <template #icon>
+                  <n-icon :size="15"><PhTrash /></n-icon>
+                </template>
+              </n-button>
+            </template>
+            <div class="max-w-[230px] text-xs leading-5">
+              删除《{{ comic.name }}》的全部本地章节？阅读进度会同步清除，已导出的 PDF/CBZ 不受影响。
+            </div>
+          </n-popconfirm>
         </div>
       </div>
     </div>

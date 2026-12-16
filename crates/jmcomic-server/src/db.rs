@@ -562,6 +562,44 @@ impl Database {
         })
     }
 
+    /// 删除指定章节的阅读进度，返回删除的行数。
+    ///
+    /// 删除已下载章节时同步清理，避免书架继续显示已经不存在的内容。
+    pub fn delete_reading_progress_for_chapter(
+        &self,
+        user_id: i64,
+        comic_id: i64,
+        chapter_id: i64,
+    ) -> eyre::Result<u64> {
+        let conn = self.lock()?;
+        let deleted = conn
+            .execute(
+                "DELETE FROM reading_progress
+                 WHERE user_id = ?1 AND comic_id = ?2 AND chapter_id = ?3",
+                params![user_id, comic_id, chapter_id],
+            )
+            .wrap_err("删除章节阅读进度失败")?;
+        Ok(deleted as u64)
+    }
+
+    /// 删除整本漫画的全部阅读进度，返回删除的行数。
+    ///
+    /// 删除已下载漫画时同步清理，书架和继续阅读不再保留失效记录。
+    pub fn delete_reading_progress_for_comic(
+        &self,
+        user_id: i64,
+        comic_id: i64,
+    ) -> eyre::Result<u64> {
+        let conn = self.lock()?;
+        let deleted = conn
+            .execute(
+                "DELETE FROM reading_progress WHERE user_id = ?1 AND comic_id = ?2",
+                params![user_id, comic_id],
+            )
+            .wrap_err("删除漫画阅读进度失败")?;
+        Ok(deleted as u64)
+    }
+
     /// 返回最近未读完的记录，供“继续阅读”使用。同一本漫画只取最近阅读的一话。
     ///
     /// `limit` 是单页候选行数；`cursor` 是上一页最后一条候选记录的

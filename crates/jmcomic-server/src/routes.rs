@@ -1361,7 +1361,8 @@ pub async fn storage_overview(
     State(state): State<ServerState>,
 ) -> ApiResult<Json<crate::storage::StorageOverview>> {
     let paths = state.paths.clone();
-    let overview = tokio::task::spawn_blocking(move || crate::storage::collect_overview(&paths))
+    let cache = state.storage_cache.clone();
+    let overview = tokio::task::spawn_blocking(move || cache.overview(&paths))
         .await
         .map_err(AppError::internal)?;
     Ok(Json(overview))
@@ -1375,6 +1376,7 @@ pub async fn cleanup_storage(
     let report = crate::maintenance::run_manual_cleanup(state.clone())
         .await
         .map_err(|err| AppError::from_eyre("清理存储失败", err))?;
+    state.storage_cache.invalidate();
     let _ = state.db.record_audit(
         "storage_cleanup",
         &user.username,

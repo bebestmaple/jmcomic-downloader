@@ -9,6 +9,7 @@ pub mod cache;
 pub mod config_service;
 pub mod db;
 pub mod error;
+pub mod library;
 pub mod maintenance;
 pub mod reader;
 pub mod router;

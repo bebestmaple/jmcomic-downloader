@@ -19,7 +19,7 @@ use tracing::warn;
 
 use crate::{
     auth::{self, require_auth},
-    reader, routes,
+    library, reader, routes,
     state::ServerState,
 };
 
@@ -98,7 +98,14 @@ pub fn build_router(state: ServerState) -> Router {
             get(routes::downloaded_update_status),
         )
         .route("/api/v1/downloaded", get(routes::downloaded_comics))
-        .route("/api/v1/library/comics/:comic_id", get(reader::comic))
+        .route(
+            "/api/v1/library/comics/:comic_id",
+            get(reader::comic).delete(library::delete_downloaded_comic),
+        )
+        .route(
+            "/api/v1/library/comics/:comic_id/chapters/:chapter_id",
+            delete(library::delete_downloaded_chapter),
+        )
         .route("/api/v1/library/comics/:comic_id/cover", get(reader::cover))
         .route(
             "/api/v1/library/comics/:comic_id/chapters/:chapter_id/pages",
@@ -172,6 +179,23 @@ pub fn build_router(state: ServerState) -> Router {
 ///
 /// 如果直接用 `fallback_service(ServeDir)`，访问不存在的接口会拿到 200 的
 /// `index.html`，前端会把 HTML 当成 JSON 解析，错误信息完全失真。
+/// 内容安全策略：脚本只允许同源加载；Vue/Naive UI 使用内联样式因此放行 style 内联；
+/// 封面兜底图来自上游 CDN，仅放行这两个域名；连接只允许同源（含 SSE）。
+const CONTENT_SECURITY_POLICY: &str = concat!(
+    "default-src 'self'; ",
+    "script-src 'self'; ",
+    "style-src 'self' 'unsafe-inline'; ",
+    "img-src 'self' data: blob: https://cdn-msp2.jmapiproxy2.cc https://cdn-msp.18comic.vip; ",
+    "connect-src 'self'; ",
+    "font-src 'self' data:; ",
+    "media-src 'self' blob:; ",
+    "worker-src 'self' blob:; ",
+    "object-src 'none'; ",
+    "base-uri 'self'; ",
+    "form-action 'self'; ",
+    "frame-ancestors 'none'"
+);
+
 /// 给所有响应补上基础安全头；接口响应默认禁止缓存，避免代理或浏览器保存账号、任务等敏感数据。
 /// 阅读器图片会显式设置长缓存，这里必须保留端点自己的 Cache-Control。
 fn apply_security_headers<B>(response: &mut axum::response::Response<B>, is_api: bool) {
@@ -191,6 +215,10 @@ fn apply_security_headers<B>(response: &mut axum::response::Response<B>, is_api:
     headers.insert(
         HeaderName::from_static("permissions-policy"),
         HeaderValue::from_static("geolocation=(), microphone=(), camera=()"),
+    );
+    headers.insert(
+        HeaderName::from_static("content-security-policy"),
+        HeaderValue::from_static(CONTENT_SECURITY_POLICY),
     );
     if is_api && !headers.contains_key(header::CACHE_CONTROL) {
         headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));

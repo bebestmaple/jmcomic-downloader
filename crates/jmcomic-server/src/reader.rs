@@ -67,6 +67,22 @@ pub const READER_CACHE_DIR: &str = "cache/reader-images";
 static TEMP_FILE_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 /// 缓存键版本。转换策略变化时提升，避免读到旧算法的文件。
 const READER_CACHE_KEY_VERSION: &str = "v3";
+/// 清空阅读器进程内的章节定位与页面清单缓存。
+///
+/// 删除本地章节或整本漫画后调用，避免已删除路径仍被缓存命中。
+pub fn invalidate_reader_caches() {
+    if let Some(cache) = PAGE_CACHE.get() {
+        if let Ok(mut map) = cache.write() {
+            map.clear();
+        } // coverage-exclude: 清空页面缓存时锁 poisoning 防御分支
+    }
+    if let Some(cache) = CHAPTER_CACHE.get() {
+        if let Ok(mut map) = cache.write() {
+            map.clear();
+        } // coverage-exclude: 清空章节缓存时锁 poisoning 防御分支
+    }
+}
+
 /// 短缓存策略，用于未带版本参数的图片请求。
 const CACHE_CONTROL_SHORT: &str = "private, max-age=600";
 /// 长期缓存策略，用于带正确版本参数的图片请求。

@@ -134,6 +134,14 @@ async fn 接口响应带安全头且默认禁止缓存() {
         Some("nosniff")
     );
     assert_eq!(response.header("x-frame-options").as_deref(), Some("DENY"));
+    let csp = response
+        .header("content-security-policy")
+        .expect("应返回内容安全策略头");
+    assert!(csp.contains("default-src 'self'"));
+    assert!(csp.contains("script-src 'self'"));
+    assert!(csp.contains("style-src 'self' 'unsafe-inline'"));
+    assert!(csp.contains("https://cdn-msp2.jmapiproxy2.cc"));
+    assert!(csp.contains("frame-ancestors 'none'"));
     assert_eq!(
         response.header("cache-control").as_deref(),
         Some("no-store")
@@ -990,6 +998,224 @@ async fn 备份接口返回_sqlite_文件() {
     )
     .unwrap();
     assert!(!key_bytes.is_empty());
+}
+
+/// 发送带 Cookie 的 DELETE 请求。
+async fn delete_with_cookie(
+    server: &TestServer,
+    path: &str,
+    cookie: &str,
+) -> crate::test_support::TestResponse {
+    server
+        .send(
+            Request::delete(path)
+                .header("cookie", cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+}
+
+#[tokio::test]
+/// 集成测试：删除已下载章节会移除目录、阅读进度和审计记录，不影响其余章节。
+async fn 删除已下载章节清理文件与进度() {
+    let server = TestServer::new();
+    let cookie = server.login_cookie().await;
+    let comic = seed_comic(&server, 901, &[101, 102]);
+    let user_id = server.db.first_user().unwrap().unwrap().id;
+    server
+        .db
+        .save_reading_progress(user_id, 901, 101, 2, 2, false)
+        .unwrap();
+    server
+        .db
+        .save_reading_progress(user_id, 901, 102, 1, 2, false)
+        .unwrap();
+    let chapter_one = comic.chapter_infos[0].chapter_download_dir.clone().unwrap();
+    let chapter_two = comic.chapter_infos[1].chapter_download_dir.clone().unwrap();
+
+    let response =
+        delete_with_cookie(&server, "/api/v1/library/comics/901/chapters/101", &cookie).await;
+    assert_eq!(response.status, StatusCode::OK);
+    let body = response.json();
+    assert!(body["freedBytes"].as_u64().unwrap() > 0);
+    assert!(body["freedFiles"].as_u64().unwrap() >= 2);
+    assert!(!chapter_one.exists(), "章节目录应被删除");
+    assert!(chapter_two.exists(), "其他章节不应被删除");
+    assert!(
+        server
+            .download_dir()
+            .join("测试漫画901/元数据.json")
+            .exists(),
+        "漫画元数据应保留"
+    );
+    assert!(server
+        .db
+        .get_reading_progress(user_id, 901, 101)
+        .unwrap()
+        .is_none());
+    assert!(server
+        .db
+        .get_reading_progress(user_id, 901, 102)
+        .unwrap()
+        .is_some());
+    assert_eq!(
+        server
+            .db
+            .count_audit_events("delete_downloaded_chapter")
+            .unwrap(),
+        1
+    );
+
+    // 已删除章节再次删除返回 404，不存在的章节同样返回 404。
+    let again =
+        delete_with_cookie(&server, "/api/v1/library/comics/901/chapters/101", &cookie).await;
+    assert_eq!(again.status, StatusCode::NOT_FOUND);
+    let missing =
+        delete_with_cookie(&server, "/api/v1/library/comics/901/chapters/999", &cookie).await;
+    assert_eq!(missing.status, StatusCode::NOT_FOUND);
+    let missing_comic = delete_with_cookie(&server, "/api/v1/library/comics/999", &cookie).await;
+    assert_eq!(missing_comic.status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+/// 集成测试：删除整本漫画会移除下载目录、封面缓存与全部阅读进度。
+async fn 删除整本漫画清理目录与封面缓存() {
+    let server = TestServer::new();
+    let cookie = server.login_cookie().await;
+    let comic = seed_comic(&server, 902, &[201, 202]);
+    let user_id = server.db.first_user().unwrap().unwrap().id;
+    server
+        .db
+        .save_reading_progress(user_id, 902, 201, 1, 2, false)
+        .unwrap();
+    server
+        .db
+        .save_reading_progress(user_id, 902, 202, 2, 2, true)
+        .unwrap();
+    let cache_dir = server.paths.data_dir.join(crate::reader::READER_CACHE_DIR);
+    std::fs::create_dir_all(&cache_dir).unwrap();
+    std::fs::write(cache_dir.join("cover-902-abc-w160.jpg"), b"cover").unwrap();
+    std::fs::write(cache_dir.join("cover-9020-abc-w160.jpg"), b"other").unwrap();
+    std::fs::write(cache_dir.join("page-902.jpg"), b"page").unwrap();
+
+    // 先访问一次存储概览，验证删除后缓存会失效并反映最新占用。
+    let before = server.get("/api/v1/admin/storage", &cookie).await.json();
+    let before_bytes = before["downloads"]["bytes"].as_u64().unwrap();
+    assert!(before_bytes > 0);
+
+    let response = delete_with_cookie(&server, "/api/v1/library/comics/902", &cookie).await;
+    assert_eq!(response.status, StatusCode::OK);
+    let body = response.json();
+    assert_eq!(body["freedBytes"].as_u64().unwrap(), before_bytes);
+    assert!(body["freedFiles"].as_u64().unwrap() > 0);
+    assert!(!server.download_dir().join("测试漫画902").exists());
+    assert!(!cache_dir.join("cover-902-abc-w160.jpg").exists());
+    assert!(cache_dir.join("cover-9020-abc-w160.jpg").exists());
+    assert!(cache_dir.join("page-902.jpg").exists());
+    assert!(server
+        .db
+        .get_reading_progress(user_id, 902, 201)
+        .unwrap()
+        .is_none());
+    assert!(server
+        .db
+        .get_reading_progress(user_id, 902, 202)
+        .unwrap()
+        .is_none());
+    assert_eq!(
+        server
+            .db
+            .count_audit_events("delete_downloaded_comic")
+            .unwrap(),
+        1
+    );
+
+    let after = server.get("/api/v1/admin/storage", &cookie).await.json();
+    assert_eq!(after["downloads"]["bytes"], 0);
+    assert_eq!(after["downloads"]["files"], 0);
+    let inventory = server.get("/api/v1/downloaded", &cookie).await.json();
+    assert!(inventory.as_array().unwrap().is_empty());
+    let _ = comic;
+}
+
+#[tokio::test]
+/// 集成测试：有下载中或暂停任务时拒绝删除，完成后允许删除。
+async fn 活跃下载任务阻止删除库存() {
+    let server = TestServer::new();
+    let cookie = server.login_cookie().await;
+    let comic = seed_comic(&server, 903, &[301, 302]);
+    let chapter = comic.chapter_infos[0].clone();
+    let task = jmcomic_core::task::TaskRecord {
+        chapter_id: chapter.chapter_id,
+        comic_id: 903,
+        comic_name: comic.name.clone(),
+        chapter_info: chapter,
+        comic: comic.clone(),
+        state: jmcomic_core::downloader::download_task_state::DownloadTaskState::Downloading,
+        downloaded_img_count: 0,
+        total_img_count: 2,
+        error: None,
+        created_at: 1,
+        updated_at: 1,
+    };
+    server.db.upsert_task(&task).unwrap();
+
+    let chapter_delete =
+        delete_with_cookie(&server, "/api/v1/library/comics/903/chapters/301", &cookie).await;
+    assert_eq!(chapter_delete.status, StatusCode::CONFLICT);
+    assert_eq!(
+        chapter_delete.json()["error"]["code"],
+        "download_in_progress"
+    );
+    let comic_delete = delete_with_cookie(&server, "/api/v1/library/comics/903", &cookie).await;
+    assert_eq!(comic_delete.status, StatusCode::CONFLICT);
+    assert_eq!(comic_delete.json()["error"]["code"], "download_in_progress");
+    assert!(server.download_dir().join("测试漫画903").exists());
+
+    // 其他章节没有活动任务，可以正常删除。
+    let other_chapter =
+        delete_with_cookie(&server, "/api/v1/library/comics/903/chapters/302", &cookie).await;
+    assert_eq!(other_chapter.status, StatusCode::OK);
+
+    // 完成任务不再阻止删除整本漫画。
+    let mut completed = task;
+    completed.state = jmcomic_core::downloader::download_task_state::DownloadTaskState::Completed;
+    completed.updated_at = 2;
+    server.db.upsert_task(&completed).unwrap();
+    let deleted = delete_with_cookie(&server, "/api/v1/library/comics/903", &cookie).await;
+    assert_eq!(deleted.status, StatusCode::OK);
+    assert!(!server.download_dir().join("测试漫画903").exists());
+}
+
+#[tokio::test]
+/// 集成测试：章节未下载时删除返回明确 404。
+async fn 删除未下载章节返回_404() {
+    let server = TestServer::new();
+    let cookie = server.login_cookie().await;
+    let comic_dir = server.download_dir().join("未下载章节漫画");
+    std::fs::create_dir_all(&comic_dir).unwrap();
+    let mut comic = Comic {
+        id: 904,
+        name: "未下载章节漫画".to_string(),
+        comic_download_dir: Some(comic_dir.clone()),
+        ..Default::default()
+    };
+    comic.chapter_infos.push(ChapterInfo {
+        chapter_id: 401,
+        chapter_title: "第1话".to_string(),
+        order: 1,
+        ..Default::default()
+    });
+    std::fs::write(
+        comic_dir.join("元数据.json"),
+        serde_json::to_string_pretty(&comic).unwrap(),
+    )
+    .unwrap();
+    let response =
+        delete_with_cookie(&server, "/api/v1/library/comics/904/chapters/401", &cookie).await;
+    assert_eq!(response.status, StatusCode::NOT_FOUND);
+    assert_eq!(response.json()["error"]["code"], "not_found");
 }
 
 #[tokio::test]

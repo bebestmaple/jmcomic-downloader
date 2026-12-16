@@ -3,11 +3,12 @@ import { CheckDownloadedUpdatesEvent, Comic, ComicUpdateStatus, ContinueReadingI
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, useTemplateRef, watch, watchEffect } from 'vue'
 import DownloadedComicCard from './components/DownloadedComicCard.vue'
 import { useStore } from '../../store.ts'
-import { DropdownOption, NButton, NDropdown, NEmpty, NIcon, NInput, NPagination, NSelect, NSpin, SelectOption, useMessage } from 'naive-ui'
+import { DropdownOption, NButton, NDropdown, NEmpty, NIcon, NInput, NPagination, NPopconfirm, NSelect, NSpin, SelectOption, useMessage } from 'naive-ui'
 import { PartialSelectionOptions, SelectionArea, SelectionEvent } from '@viselect/vue'
-import { PhArrowsClockwise, PhCheck, PhChecks, PhMagnifyingGlass, PhX } from '@phosphor-icons/vue'
+import { PhArrowsClockwise, PhCheck, PhChecks, PhMagnifyingGlass, PhTrash, PhX } from '@phosphor-icons/vue'
 import UpdateDownloadedComicsButton from './components/UpdateDownloadedComicsButton.vue'
 import { DownloadedSortMode, sortDownloadedComics } from './sortComics.ts'
+import { formatBytes } from '../../utils/formatBytes.ts'
 import {
   countFailed,
   cooldownRemaining,
@@ -33,6 +34,8 @@ const checkedIds = ref<Set<number>>(new Set())
 const checkedCount = computed(() => checkedIds.value.size)
 const loading = ref(false)
 const exporting = ref(false)
+const deletingIds = ref<Set<number>>(new Set())
+const deletingBatch = ref(false)
 const { dropdownX, dropdownY, dropdownShowing, dropdownOptions, showDropdown } = useDropdown()
 const selectionAreaRef = useTemplateRef('selectionAreaRef')
 
@@ -364,6 +367,75 @@ async function exportComics(kind: 'cbz' | 'pdf') {
   }
 }
 
+/** 标记指定漫画正在删除，防止重复提交。 */
+function setDeleting(comicId: number, deleting: boolean) {
+  const next = new Set(deletingIds.value)
+  if (deleting) {
+    next.add(comicId)
+  } else {
+    next.delete(comicId)
+  }
+  deletingIds.value = next
+}
+
+/** 删除单本已下载漫画的本地文件，并刷新库存与书架。 */
+async function deleteComic(comic: Comic) {
+  if (deletingIds.value.has(comic.id)) {
+    return
+  }
+  setDeleting(comic.id, true)
+  try {
+    const result = await commands.deleteDownloadedComic(comic.id)
+    checkedIds.value.delete(comic.id)
+    selectedIds.value.delete(comic.id)
+    message.success(`已删除《${comic.name}》，释放 ${formatBytes(result.freedBytes)}`)
+    await Promise.all([loadDownloadedComics(), loadContinueReading(), loadUpdateStatuses()])
+  } catch (error) {
+    message.error((error as { message?: string })?.message ?? '删除漫画失败')
+  } finally {
+    setDeleting(comic.id, false)
+  }
+}
+
+/** 批量删除勾选的漫画；逐本请求便于保留成功/失败明细，避免一个失败全部中断。 */
+async function deleteCheckedComics() {
+  if (checkedIds.value.size === 0 || deletingBatch.value) {
+    return
+  }
+  const comics = store.downloadedComics.filter((comic) => checkedIds.value.has(comic.id))
+  if (comics.length === 0) {
+    return
+  }
+  deletingBatch.value = true
+  let deleted = 0
+  let freedBytes = 0
+  let firstError = ''
+  for (const comic of comics) {
+    setDeleting(comic.id, true)
+    try {
+      const result = await commands.deleteDownloadedComic(comic.id)
+      deleted += 1
+      freedBytes += result.freedBytes
+      checkedIds.value.delete(comic.id)
+      selectedIds.value.delete(comic.id)
+    } catch (error) {
+      if (firstError === '') {
+        firstError = `《${comic.name}》：${(error as { message?: string })?.message ?? '删除失败'}`
+      }
+    } finally {
+      setDeleting(comic.id, false)
+    }
+  }
+  deletingBatch.value = false
+  if (deleted > 0) {
+    message.success(`已删除 ${deleted} 本漫画，释放 ${formatBytes(freedBytes)}`)
+  }
+  if (firstError !== '') {
+    message.error(`部分漫画删除失败：${firstError}`)
+  }
+  await Promise.all([loadDownloadedComics(), loadContinueReading(), loadUpdateStatuses()])
+}
+
 /** 创建库存列表的右键菜单状态与渲染函数。 */
 function useDropdown() {
   const dropdownX = ref(0)
@@ -562,6 +634,27 @@ function useDropdown() {
           @click="exportComics('pdf')">
           导出 PDF
         </n-button>
+        <n-popconfirm
+          positive-text="删除"
+          negative-text="取消"
+          @positive-click="deleteCheckedComics">
+          <template #trigger>
+            <n-button
+              type="error"
+              secondary
+              size="tiny"
+              :disabled="checkedCount === 0"
+              :loading="deletingBatch">
+              <template #icon>
+                <n-icon><PhTrash /></n-icon>
+              </template>
+              删除所选
+            </n-button>
+          </template>
+          <div class="max-w-[240px] text-xs leading-5">
+            删除选中的 {{ checkedCount }} 本漫画本地文件？阅读进度会同步清除，已导出的 PDF/CBZ 不受影响。
+          </div>
+        </n-popconfirm>
       </div>
     </div>
 
@@ -606,7 +699,9 @@ function useDropdown() {
           :continue-item="continueItemFor(comic.id)"
           :checkbox-checked="checkboxChecked"
           :handle-checkbox-click="handleCheckboxClick"
-          :handle-context-menu="handleContextMenu" />
+          :handle-context-menu="handleContextMenu"
+          :handle-delete-comic="deleteComic"
+          :deleting="deletingIds.has(comic.id)" />
       </div>
     </div>
 

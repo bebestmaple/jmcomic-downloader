@@ -215,6 +215,14 @@ async getDownloadedComics() : Promise<Comic[]> {
 async getLibraryComic(comicId: number) : Promise<Comic> {
     return await TAURI_INVOKE("get_library_comic", { comicId });
 },
+/** 删除已下载的整本漫画及其本地文件。 */
+async deleteDownloadedComic(comicId: number) : Promise<DeleteDownloadResult> {
+    return await TAURI_INVOKE("delete_downloaded_comic", { comicId });
+},
+/** 删除已下载漫画中的指定章节。 */
+async deleteDownloadedChapter(comicId: number, chapterId: number) : Promise<DeleteDownloadResult> {
+    return await TAURI_INVOKE("delete_downloaded_chapter", { comicId, chapterId });
+},
 /** 获取章节阅读页清单。 */
 async getReaderPages(comicId: number, chapterId: number) : Promise<PageList> {
     return await TAURI_INVOKE("get_reader_pages", { comicId, chapterId });
@@ -519,8 +527,12 @@ export type TaskSnapshot = { state: DownloadTaskState; comicId: number; comicNam
 export type LogFileInfo = { name: string; path: string; size: number; modifiedAt: number }
 /** 单个存储分区的占用统计。 */
 export type StorageBucket = { bytes: number; files: number }
+/** 下载目录所在文件系统的容量信息。 */
+export type DiskUsage = { totalBytes: number; availableBytes: number; usedBytes: number; availablePercent: number; lowSpace: boolean }
 /** 各数据目录的存储占用总览。 */
-export type StorageOverview = { downloads: StorageBucket; exports: StorageBucket; temp: StorageBucket; logs: StorageBucket; readerCache: StorageBucket; database: StorageBucket; secrets: StorageBucket; totalBytes: number; totalFiles: number }
+export type StorageOverview = { downloads: StorageBucket; exports: StorageBucket; temp: StorageBucket; logs: StorageBucket; readerCache: StorageBucket; database: StorageBucket; secrets: StorageBucket; totalBytes: number; totalFiles: number; disk?: DiskUsage | null }
+/** 删除本地库存后的释放统计。 */
+export type DeleteDownloadResult = { freedBytes: number; freedFiles: number }
 /** 手动清理结果统计。 */
 export type CleanupReport = { orphanTempDirs: number; tempFiles: number; exportFiles: number; logFiles: number; readerCacheFiles: number; readerCacheFreedBytes: number }
 /** 阅读器单页信息。 */
@@ -576,6 +588,8 @@ function commandSpec(command: string, args: any): RequestSpec {
     case "update_downloaded_comics": return { method: "POST", path: "/api/v1/downloaded/update" }
     case "sync_favorite_folder": return { method: "POST", path: "/api/v1/jm/favorites/sync" }
     case "get_downloaded_comics": return { method: "GET", path: "/api/v1/downloaded" }
+    case "delete_downloaded_comic": return { method: "DELETE", path: `/api/v1/library/comics/${a.comicId}` }
+    case "delete_downloaded_chapter": return { method: "DELETE", path: `/api/v1/library/comics/${a.comicId}/chapters/${a.chapterId}` }
     case "check_downloaded_updates": return { method: "POST", path: "/api/v1/downloaded/check-updates", query: { force: a.force ? "true" : undefined }, transform: () => null }
     case "get_downloaded_updates": return { method: "GET", path: "/api/v1/downloaded/updates" }
     case "get_library_comic": return { method: "GET", path: `/api/v1/library/comics/${a.comicId}` }

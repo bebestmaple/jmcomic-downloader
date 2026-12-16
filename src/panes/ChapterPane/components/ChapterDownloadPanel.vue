@@ -3,9 +3,10 @@ import { PartialSelectionOptions, SelectionArea, SelectionEvent } from '@viselec
 import { computed, defineComponent, nextTick, PropType, ref, watch, watchEffect, useTemplateRef } from 'vue'
 import { ChapterInfo, commands, DownloadTaskState } from '../../../bindings.ts'
 import { useStore } from '../../../store.ts'
-import { DropdownOption, NButton, NCheckbox, NDropdown, NIcon, NRadioButton, NRadioGroup, useMessage } from 'naive-ui'
+import { DropdownOption, NButton, NCheckbox, NDropdown, NIcon, NPopconfirm, NRadioButton, NRadioGroup, useMessage } from 'naive-ui'
 import { ChapterPaneMode } from '../ChapterPane.vue'
-import { PhBookOpen } from '@phosphor-icons/vue'
+import { PhBookOpen, PhTrash } from '@phosphor-icons/vue'
+import { formatBytes } from '../../../utils/formatBytes.ts'
 
 type State = DownloadTaskState | 'Idle'
 
@@ -28,6 +29,7 @@ const selectionOptions: PartialSelectionOptions = {
 const chapterInfos = computed<ChapterInfo[]>(() => store.pickedComic?.chapterInfos ?? [])
 const checkedIds = ref<Set<number>>(new Set())
 const checkedCount = computed(() => checkedIds.value.size)
+const deletingChapterIds = ref<Set<number>>(new Set())
 const selectedIds = ref<Set<number>>(new Set())
 const selectionAreaRef = useTemplateRef('selectionAreaRef')
 
@@ -200,6 +202,34 @@ function isChapterSelectable(chapter: ChapterInfo) {
   return !isDownloadingChapter(chapter) && !isDownloadedChapter(chapter)
 }
 
+/** 判断章节是否正在删除。 */
+function isDeletingChapter(chapter: ChapterInfo) {
+  return deletingChapterIds.value.has(chapter.chapterId)
+}
+
+/** 删除指定章节的本地文件，并刷新漫画详情与阅读进度。 */
+async function deleteChapter(chapter: ChapterInfo) {
+  if (store.pickedComic === undefined || isDeletingChapter(chapter)) {
+    return
+  }
+  const comicId = store.pickedComic.id
+  deletingChapterIds.value = new Set([...deletingChapterIds.value, chapter.chapterId])
+  try {
+    const result = await commands.deleteDownloadedChapter(comicId, chapter.chapterId)
+    checkedIds.value.delete(chapter.chapterId)
+    selectedIds.value.delete(chapter.chapterId)
+    message.success(`已删除「${chapter.chapterTitle}」，释放 ${formatBytes(result.freedBytes)}`)
+    window.dispatchEvent(new CustomEvent('jm:reading-progress'))
+    props.reload()
+  } catch (error) {
+    message.error((error as { message?: string })?.message ?? '删除章节失败')
+  } finally {
+    const next = new Set(deletingChapterIds.value)
+    next.delete(chapter.chapterId)
+    deletingChapterIds.value = next
+  }
+}
+
 /** 打开章节阅读器。 */
 function openReader(chapter: ChapterInfo) {
   if (store.pickedComic === undefined) {
@@ -263,6 +293,36 @@ const ChapterCheckbox = defineComponent({
               ),
             }}
           </NButton>
+        )}
+        {isDownloadedChapter(props.chapter) && (
+          <NPopconfirm
+            positiveText="删除"
+            negativeText="取消"
+            onPositiveClick={() => {
+              void deleteChapter(props.chapter)
+            }}>
+            {{
+              trigger: () => (
+                <NButton
+                  size="tiny"
+                  quaternary
+                  circle
+                  disabled={isDeletingChapter(props.chapter)}
+                  aria-label={`删除 ${props.chapter.chapterTitle} 的本地文件`}
+                  onClick={(event: MouseEvent) => event.stopPropagation()}>
+                  {{
+                    icon: () => (
+                      <NIcon size={16}>
+                        <PhTrash />
+                      </NIcon>
+                    ),
+                  }}
+                </NButton>
+              ),
+              default: () =>
+                `删除「${props.chapter.chapterTitle}」的本地文件？阅读进度同步清除，已导出文件不受影响。`,
+            }}
+          </NPopconfirm>
         )}
       </div>
     )

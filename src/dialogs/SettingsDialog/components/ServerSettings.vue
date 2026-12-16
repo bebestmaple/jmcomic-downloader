@@ -2,6 +2,8 @@
 import { onMounted, ref } from 'vue'
 import { useStore } from '../../../store.ts'
 import { commands } from '../../../bindings.ts'
+import type { StorageOverview } from '../../../bindings.ts'
+import { formatBytes } from '../../../utils/formatBytes.ts'
 import { logout } from '../../../auth.ts'
 import { NButton, NInput, NInputNumber, useMessage } from 'naive-ui'
 import SettingField from './SettingField.vue'
@@ -13,24 +15,9 @@ const currentPassword = ref('')
 const newPassword = ref('')
 const confirmPassword = ref('')
 const changingPassword = ref(false)
-type StorageBucket = { bytes: number; files: number }
-type StorageOverview = { downloads: StorageBucket; exports: StorageBucket; temp: StorageBucket; logs: StorageBucket; readerCache: StorageBucket; database: StorageBucket; secrets: StorageBucket; totalBytes: number; totalFiles: number }
 const storage = ref<StorageOverview | null>(null)
 const loadingStorage = ref(false)
 const cleaningStorage = ref(false)
-
-/** 把字节数格式化为易读的容量文本。 */
-function formatBytes(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`
-  const units = ['KB', 'MB', 'GB', 'TB']
-  let value = bytes / 1024
-  let index = 0
-  while (value >= 1024 && index < units.length - 1) {
-    value /= 1024
-    index += 1
-  }
-  return `${value.toFixed(value >= 10 ? 0 : 1)} ${units[index]}`
-}
 
 /** 读取各数据目录的存储占用。 */
 async function loadStorage() {
@@ -247,8 +234,34 @@ async function logoutSession() {
         </div>
       </div>
       <div v-else class="text-xs text-gray-500">正在读取存储占用…</div>
+      <div
+        v-if="storage && storage.disk"
+        class="mt-3 rounded border px-3 py-2"
+        :class="storage.disk.lowSpace ? 'border-red-200 bg-red-50 dark:border-red-800 dark:bg-red-950/30' : 'border-gray-200 dark:border-gray-700'">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <span class="text-xs text-gray-500">下载目录所在磁盘</span>
+          <span
+            class="text-xs font-medium"
+            :class="storage.disk.lowSpace ? 'text-red-600' : 'text-emerald-600'">
+            {{ storage.disk.lowSpace ? '空间不足' : '空间充足' }}
+          </span>
+        </div>
+        <div class="mt-1 text-sm font-medium">
+          可用 {{ formatBytes(storage.disk.availableBytes) }} / 共 {{ formatBytes(storage.disk.totalBytes) }}
+          <span class="text-xs font-normal text-gray-500">（可用 {{ storage.disk.availablePercent }}%）</span>
+        </div>
+        <div class="mt-1.5 h-1.5 overflow-hidden rounded-full bg-gray-200 dark:bg-gray-700">
+          <div
+            class="h-full rounded-full transition-all"
+            :class="storage.disk.lowSpace ? 'bg-red-500' : 'bg-emerald-500'"
+            :style="{ width: `${100 - storage.disk.availablePercent}%` }" />
+        </div>
+        <div v-if="storage.disk.lowSpace" class="mt-1 text-xs text-red-600">
+          磁盘可用空间低于 10% 或 5 GB，建议清理过期缓存或删除不需要的已下载漫画。
+        </div>
+      </div>
       <div class="mt-1 text-xs text-gray-500">
-        “清理过期缓存”会按上方保留策略删除过期导出、临时文件、日志和阅读缓存，不影响已下载漫画。
+        “清理过期缓存”会按上方保留策略删除过期导出、临时文件、日志和阅读缓存，不影响已下载漫画。统计结果缓存 60 秒，清理缓存或删除漫画后会立即刷新。
       </div>
     </div>
 

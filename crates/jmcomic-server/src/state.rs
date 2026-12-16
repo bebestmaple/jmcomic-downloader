@@ -10,7 +10,10 @@ use std::{
 
 use jmcomic_core::{paths::AppPaths, AppHandle};
 
-use crate::{auth::AuthService, cache::ResponseCache, config_service::ConfigService, db::Database};
+use crate::{
+    auth::AuthService, cache::ResponseCache, config_service::ConfigService, db::Database,
+    storage::StorageCache,
+};
 
 /// 服务端共享状态：数据库、核心句柄、认证、路径和后台任务。
 #[derive(Clone)]
@@ -33,6 +36,8 @@ pub struct ServerState {
     pub export_lock: Arc<tokio::sync::Mutex<()>>,
     /// 上游只读浏览接口的短 TTL 响应缓存。
     pub upstream_cache: Arc<ResponseCache>,
+    /// 存储占用概览的 TTL 缓存，过期后后台单飞刷新。
+    pub storage_cache: Arc<StorageCache>,
 }
 
 /// 长耗时后台任务的单飞标记。
