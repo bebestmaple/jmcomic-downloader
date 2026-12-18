@@ -313,7 +313,7 @@ docker compose exec -e ADMIN_PASSWORD='新密码' jmcomic \
 | 容器启动即退出，日志提示 `首次启动必须提供 ADMIN_PASSWORD` | 数据库里没有管理员，又没给环境变量 | 在 `.env` 补 `ADMIN_USERNAME` / `ADMIN_PASSWORD` |
 | `Permission denied` / `Read-only file system` | 数据目录属主与 `PUID/PGID` 不一致，或挂载为只读 | 设 `DATA_CHOWN=always` 重启；仍失败则 `docker compose exec -u 0 jmcomic chown -R 1000:1000 /data` |
 | 导入的漫画读不出来 / 封面空白 | 外部文件属主不是 `PUID` | 同上，重启一次即可自动修正 |
-| 空章节目录曾显示已下载、无法阅读也无法重下 | 旧版本只凭 `章节元数据.json` 就判为已下载 | 升级镜像后重新打开库存/详情即可识别空目录并恢复勾选；有真实图片的新目录约 30 秒内可读，旧版空目录不会补建元数据，已导出的 CBZ 仍可阅读 |
+| 空章节目录曾显示已下载、无法阅读也无法重下 | 旧版本只凭 `章节元数据.json` 就判为已下载 | 升级镜像后重新打开库存/详情即可识别空目录并恢复勾选；有真实图片的新目录在缓存过期后（默认 1 分钟内）恢复可读，旧版空目录不会补建元数据，已导出的 CBZ 仍可阅读 |
 | 页面 404 或白屏 | 镜像里没有前端产物 | 用官方镜像；自己构建时确认 `pnpm build` 成功 |
 | 登录成功后立刻掉线 | `COOKIE_SECURE=true` 但走的是 HTTP | 改回 `false`，或补上 HTTPS |
 | 反向代理后所有登录共用一个限流计数 | `TRUST_PROXY=false`，服务端只看到代理地址 | 确认代理会覆盖 `X-Real-IP` 后设置 `TRUST_PROXY=true` |
