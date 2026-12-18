@@ -94,6 +94,7 @@
 - 两个 Rust 库都启用了 `#![deny(missing_docs)]`，新增公开项必须写中文文档，否则编译失败。
 - 修改 DTO、枚举序列化名或接口路径时，必须同步 `src/bindings.ts`、相关页面和测试。
 - 删除库存只动下载目录，不动 `exports/`；不要为了“省事”把已导出归档一起删掉。阅读缓存和进度清理是删除流程的一部分，新增相关缓存时记得接入失效逻辑。
+- 章节目录是否“已下载”以可读性为准：至少包含一张非空的受支持图片（当前层普通文件）才算可读并写入 `chapterDownloadDir`/`isDownloaded`；空目录或仅有元数据时清空这两个字段但保留 `isCbzExported`/`isPdfExported` 标记，前端据此允许重新勾选下载，同时已导出的归档仍可阅读。库存扫描与阅读器共用 `jmcomic_core::utils::directory_has_readable_images` / `is_supported_image_path`，不要复制一套判定。
 - 存储概览、清理、删除库存与清配置缓存后要检查 `storage_cache` 失效；新增目录统计不要绕过 `StorageCache` 在请求线程同步遍历大目录。
 - `scripts/e2e_smoke.py` 在 CI 的 `e2e` job 运行，含分数 DPR（桌面 1.25、手机 2.625）和 Webtoon 纯白页间接缝像素检查；修改 Webtoon 布局、阅读器主题或 CSP 后必须本地跑一次。
 - 测试结束要删除自己创建的图片、目录、日志和临时文件；不要写入真实 `downloads/`。

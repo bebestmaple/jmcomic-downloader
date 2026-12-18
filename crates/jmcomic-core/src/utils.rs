@@ -266,6 +266,35 @@ pub fn find_metadata_paths(root: &Path, file_name: &str) -> Vec<PathBuf> {
     paths
 }
 
+/// 判断文件扩展名是否为浏览器可直接显示的图片格式。
+///
+/// 与阅读器保持一致：只接受常见静态图扩展名，忽略大小写；不校验文件内容。
+pub fn is_supported_image_path(path: &Path) -> bool {
+    let Some(extension) = path.extension().and_then(|ext| ext.to_str()) else {
+        return false;
+    };
+    ["jpg", "jpeg", "png", "webp", "gif", "avif", "bmp"]
+        .iter()
+        .any(|supported| extension.eq_ignore_ascii_case(supported))
+}
+
+/// 判断目录里是否至少有一张可阅读的非空图片（只检查当前层，不跟随符号链接）。
+///
+/// 供库存扫描与阅读器共用：目录不存在、无权限、只有元数据/子目录/空文件或非图片文件时返回 `false`。
+pub fn directory_has_readable_images(dir: &Path) -> bool {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return false;
+    };
+    entries.flatten().any(|entry| {
+        let Ok(file_type) = entry.file_type() else {
+            return false;
+        };
+        file_type.is_file()
+            && is_supported_image_path(&entry.path())
+            && entry.metadata().is_ok_and(|metadata| metadata.len() > 0)
+    })
+}
+
 /// 扫描下载目录，建立漫画 ID 到目录的映射。
 fn scan_id_to_dir_map(download_dir: &Path) -> eyre::Result<HashMap<i64, PathBuf>> {
     /// 元数据文件探测结果，记录路径与修改时间。
@@ -309,6 +338,8 @@ fn scan_id_to_dir_map(download_dir: &Path) -> eyre::Result<HashMap<i64, PathBuf>
 pub struct ScannedChapterInfo {
     /// 章节下载目录。
     pub chapter_download_dir: PathBuf,
+    /// 目录中是否有可阅读的图片；空目录或仅有元数据时为 `false`。
+    pub is_readable: bool,
     /// 是否已导出 PDF。
     pub is_pdf_exported: bool,
     /// 是否已导出 CBZ。
@@ -363,10 +394,12 @@ pub fn update_scanned_comic_chapter(
     // 章节数量通常只有几百条。缓存Arc通常已经没有其他持有者，
     // Arc::make_mut可以直接原地更新；只有仍有读取者时才复制一份map。
     let chapters = Arc::make_mut(&mut cached.chapters);
+    let is_readable = directory_has_readable_images(chapter_download_dir);
     chapters.insert(
         chapter_id,
         ScannedChapterInfo {
             chapter_download_dir: chapter_download_dir.to_path_buf(),
+            is_readable,
             is_pdf_exported,
             is_cbz_exported,
         },
@@ -464,6 +497,7 @@ fn scan_comic_chapters(
             probe.chapter_id,
             ScannedChapterInfo {
                 chapter_download_dir: chapter_download_dir.to_path_buf(),
+                is_readable: directory_has_readable_images(chapter_download_dir),
                 is_pdf_exported: probe.is_pdf_exported,
                 is_cbz_exported: probe.is_cbz_exported,
             },
@@ -490,9 +524,10 @@ mod tests {
     use std::{fs, path::Path, process, sync::Arc, time::Duration};
 
     use super::{
-        create_id_to_dir_map, filename_filter, find_metadata_paths, get_scanned_comic_chapters,
-        invalidate_comic_chapter_cache, invalidate_id_to_dir_map_cache, natural_sort_key,
-        scan_comic_chapters, update_scanned_comic_chapter, write_file_atomically,
+        create_id_to_dir_map, directory_has_readable_images, filename_filter, find_metadata_paths,
+        get_scanned_comic_chapters, invalidate_comic_chapter_cache, invalidate_id_to_dir_map_cache,
+        is_supported_image_path, natural_sort_key, scan_comic_chapters,
+        update_scanned_comic_chapter, write_file_atomically,
     };
     use crate::test_support::TestApp;
 
@@ -619,6 +654,7 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         let chapter_dir = dir.join("第1话");
         fs::create_dir_all(&chapter_dir).unwrap();
+        fs::write(chapter_dir.join("0001.jpg"), b"x").unwrap();
         fs::write(
             chapter_dir.join("章节元数据.json"),
             r#"{"chapterId":11,"chapterTitle":"第1话","isPdfExported":true}"#,
@@ -626,6 +662,7 @@ mod tests {
         .unwrap();
 
         let scanned = get_scanned_comic_chapters(&dir, 0).unwrap();
+        assert!(scanned.get(&11).unwrap().is_readable);
         assert!(scanned.get(&11).unwrap().is_pdf_exported);
         assert!(!scanned.get(&11).unwrap().is_cbz_exported);
 
@@ -638,8 +675,10 @@ mod tests {
         // 增量更新只影响已缓存的漫画目录。
         let chapter_two = dir.join("第2话");
         fs::create_dir_all(&chapter_two).unwrap();
+        fs::write(chapter_two.join("0001.png"), b"x").unwrap();
         update_scanned_comic_chapter(12, &chapter_two, false, true);
         let updated = get_scanned_comic_chapters(&dir, 30).unwrap();
+        assert!(updated.get(&12).unwrap().is_readable);
         assert!(updated.get(&12).unwrap().is_cbz_exported);
 
         // 目录不在缓存里时不会写入。
@@ -659,6 +698,70 @@ mod tests {
 
         invalidate_comic_chapter_cache();
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// 测试用例：图片格式识别与目录可读性判断覆盖空目录、空文件与非图片。
+    #[test]
+    fn 图片路径与目录可读性判断() {
+        assert!(is_supported_image_path(Path::new("0001.JPG")));
+        assert!(is_supported_image_path(Path::new("a.jpeg")));
+        assert!(is_supported_image_path(Path::new("a.webp")));
+        assert!(is_supported_image_path(Path::new("a.png")));
+        assert!(is_supported_image_path(Path::new("a.gif")));
+        assert!(is_supported_image_path(Path::new("a.avif")));
+        assert!(is_supported_image_path(Path::new("a.bmp")));
+        assert!(!is_supported_image_path(Path::new("章节元数据.json")));
+        assert!(!is_supported_image_path(Path::new("无扩展名")));
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStrExt;
+            let weird = std::ffi::OsStr::from_bytes(b"cover.\xff");
+            assert!(!is_supported_image_path(Path::new(weird)));
+        }
+
+        let root = std::env::temp_dir().join(format!("jmcomic-readable-dir-{}", process::id()));
+        let _ = fs::remove_dir_all(&root);
+        assert!(!directory_has_readable_images(&root));
+        fs::create_dir_all(root.join("子目录")).unwrap();
+        assert!(!directory_has_readable_images(&root));
+        fs::write(root.join("章节元数据.json"), b"{}").unwrap();
+        fs::write(root.join("空图片.jpg"), b"").unwrap();
+        fs::write(root.join("子目录/0001.jpg"), b"x").unwrap();
+        assert!(!directory_has_readable_images(&root));
+        fs::write(root.join("0001.JPG"), b"x").unwrap();
+        assert!(directory_has_readable_images(&root));
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// 测试用例：只有章节元数据而缺少图片的目录仍能被扫描到，但不会被当作可读。
+    #[test]
+    fn 章节扫描标记空目录为不可读() {
+        invalidate_comic_chapter_cache();
+        let root = std::env::temp_dir().join(format!("jmcomic-empty-chapter-{}", process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let chapter_dir = root.join("第1话");
+        fs::create_dir_all(&chapter_dir).unwrap();
+        fs::write(
+            chapter_dir.join("章节元数据.json"),
+            r#"{"chapterId":31,"chapterTitle":"第1话","isCbzExported":true}"#,
+        )
+        .unwrap();
+        let scanned = get_scanned_comic_chapters(&root, 0).unwrap();
+        let info = scanned.get(&31).expect("仍保留导出标记供归档阅读");
+        assert!(!info.is_readable);
+        assert!(info.is_cbz_exported);
+
+        fs::write(chapter_dir.join("0001.webp"), b"x").unwrap();
+        invalidate_comic_chapter_cache();
+        assert!(
+            get_scanned_comic_chapters(&root, 0)
+                .unwrap()
+                .get(&31)
+                .unwrap()
+                .is_readable
+        );
+        invalidate_comic_chapter_cache();
+        fs::remove_dir_all(&root).unwrap();
     }
 
     /// 测试用例：缓存条目超过上限时淘汰最旧的一本漫画。

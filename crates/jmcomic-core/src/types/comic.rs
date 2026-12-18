@@ -416,10 +416,17 @@ impl Comic {
             let Some(scanned) = scanned_chapters.get(&chapter_info.chapter_id) else {
                 continue;
             };
-            chapter_info.chapter_download_dir = Some(scanned.chapter_download_dir.clone());
-            chapter_info.is_downloaded = Some(true);
             chapter_info.is_pdf_exported = scanned.is_pdf_exported;
             chapter_info.is_cbz_exported = scanned.is_cbz_exported;
+            // 空目录或损坏目录不视为已下载，保留导出标记以便已导出的 CBZ 仍可阅读，
+            // 同时让前端允许重新创建下载任务覆盖空目录。
+            if scanned.is_readable {
+                chapter_info.chapter_download_dir = Some(scanned.chapter_download_dir.clone());
+                chapter_info.is_downloaded = Some(true);
+            } else {
+                chapter_info.chapter_download_dir = None;
+                chapter_info.is_downloaded = None;
+            }
         }
 
         Ok(())
@@ -446,7 +453,11 @@ impl Comic {
             let old_chapter_dir = comic_download_dir.join(&chapter_info.chapter_title);
             let old_chapter_dir_exists = chapter_dirs.contains(&old_chapter_dir);
             let old_chapter_metadata_exists = old_chapter_dir.join("章节元数据.json").exists();
-            if old_chapter_dir_exists && !old_chapter_metadata_exists {
+            // 只有确实包含可读图片的旧章节目录才补建元数据；空目录不算已下载，允许重新下载。
+            if old_chapter_dir_exists
+                && !old_chapter_metadata_exists
+                && utils::directory_has_readable_images(&old_chapter_dir)
+            {
                 // 如果旧版本的章节目录存在，但没有元数据文件，就创建一个
                 let mut info = chapter_info.clone();
                 info.chapter_download_dir = Some(old_chapter_dir);
@@ -550,6 +561,7 @@ mod tests {
         let comic_dir = app.download_dir().join("测试漫画");
         let chapter_dir = comic_dir.join("第1话");
         std::fs::create_dir_all(&chapter_dir).unwrap();
+        std::fs::write(chapter_dir.join("0001.jpg"), b"x").unwrap();
         std::fs::write(
             comic_dir.join("元数据.json"),
             comic_json(42, "测试漫画", &[11, 12]),
@@ -577,6 +589,7 @@ mod tests {
         let comic_dir = app.download_dir().join("漫画");
         let chapter_dir = comic_dir.join("第1话");
         std::fs::create_dir_all(&chapter_dir).unwrap();
+        std::fs::write(chapter_dir.join("0001.jpg"), b"x").unwrap();
         std::fs::write(
             chapter_dir.join("章节元数据.json"),
             r#"{"chapterId":11,"chapterTitle":"第1话","order":1,"isPdfExported":true}"#,
@@ -607,6 +620,41 @@ mod tests {
         );
     }
 
+    /// 测试用例：空章节目录不会被标记为已下载，但保留导出标记且不补建旧版元数据。
+    #[test]
+    fn 空章节目录不视为已下载() {
+        let app = TestApp::new();
+        let comic_dir = app.download_dir().join("空目录漫画");
+        let chapter_dir = comic_dir.join("第1话");
+        std::fs::create_dir_all(&chapter_dir).unwrap();
+        std::fs::write(
+            chapter_dir.join("章节元数据.json"),
+            r#"{"chapterId":11,"chapterTitle":"第1话","order":1,"isCbzExported":true}"#,
+        )
+        .unwrap();
+        let metadata_path = comic_dir.join("元数据.json");
+        std::fs::write(&metadata_path, comic_json(8, "空目录漫画", &[11])).unwrap();
+
+        let comic = Comic::from_metadata(&metadata_path, 0).unwrap();
+        assert_eq!(comic.is_downloaded, Some(true));
+        assert_eq!(comic.chapter_infos[0].is_downloaded, None);
+        assert_eq!(comic.chapter_infos[0].chapter_download_dir, None);
+        assert!(comic.chapter_infos[0].is_cbz_exported);
+
+        // 旧版目录没有章节元数据且为空时，不补建元数据，章节保持未下载。
+        let legacy_dir = comic_dir.join("第2话");
+        std::fs::create_dir_all(&legacy_dir).unwrap();
+        std::fs::write(
+            metadata_path.clone(),
+            comic_json(8, "空目录漫画", &[11, 12]),
+        )
+        .unwrap();
+        let comic = Comic::from_metadata(&metadata_path, 0).unwrap();
+        assert!(!legacy_dir.join("章节元数据.json").exists());
+        assert_eq!(comic.chapter_infos[0].is_downloaded, None);
+        assert_eq!(comic.chapter_infos[0].chapter_download_dir, None);
+    }
+
     /// 测试用例：update fields 未命中时保持原样。
     #[test]
     fn update_fields_未命中时保持原样() {
@@ -623,6 +671,7 @@ mod tests {
         let comic_dir = app.download_dir().join("漫画");
         let chapter_dir = comic_dir.join("第1话");
         std::fs::create_dir_all(&chapter_dir).unwrap();
+        std::fs::write(chapter_dir.join("0001.jpg"), b"x").unwrap();
         let metadata_path = comic_dir.join("元数据.json");
         std::fs::write(&metadata_path, comic_json(7, "漫画", &[21])).unwrap();
         std::fs::write(

@@ -96,7 +96,7 @@ Dockerfile 使用 BuildKit 缓存 Cargo 依赖和 pnpm 包；需要 Docker 23+�
 | `/data/db/jmcomic.db` | SQLite 数据库，可通过 `DB_PATH` 修改 |
 | `/data/secrets/jm.key` | 配置加密密钥，请与数据库一起备份 |
 
-旧桌面版的下载目录可以直接挂载为 `/data/downloads`，服务会通过 `元数据.json` / `章节元数据.json` 扫描并识别已有漫画，无需迁移数据库。
+旧桌面版的下载目录可以直接挂载为 `/data/downloads`，服务会通过 `元数据.json` / `章节元数据.json` 扫描并识别已有漫画，无需迁移数据库。章节只有在目录里至少有一张非空的受支持图片（jpg/jpeg/png/webp/gif/avif/bmp，当前层普通文件）时才算已下载可读；空目录或仅剩元数据的章节不会被误判为已下载，可重新勾选下载，已导出的 CBZ/PDF 标记会保留用于归档阅读。
 
 ## 阅读器
 

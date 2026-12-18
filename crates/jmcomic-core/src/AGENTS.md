@@ -23,7 +23,7 @@
 | `task.rs` | 下载任务记录与状态快照 |
 | `events.rs` | 事件枚举与广播总线 |
 | `logger.rs` | tracing 初始化、文件日志轮转、级别热更新 |
-| `utils.rs` | 元数据扫描、章节缓存、自然排序、原子写 |
+| `utils.rs` | 元数据扫描、章节可读性判定（`is_supported_image_path` / `directory_has_readable_images`）、章节缓存、自然排序、原子写 |
 | `test_support.rs` | 仅测试使用的临时 `AppHandle` 夹具 |
 
 ## 修改提示

@@ -1132,13 +1132,10 @@ fn insert_chapter_cache(root: PathBuf, comic_id: i64, chapter_id: i64, source: C
 }
 
 /// 判断目录中是否存在可读图片页。
+///
+/// 复用核心库的统一规则：只认当前层、非空、扩展名受支持的普通文件。
 fn directory_has_pages(dir: &Path) -> bool {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return false;
-    };
-    entries.flatten().any(|entry| {
-        entry.file_type().is_ok_and(|kind| kind.is_file()) && is_supported_image(&entry.path())
-    })
+    jmcomic_core::utils::directory_has_readable_images(dir)
 }
 
 /// 同步读取漫画元数据。
@@ -1268,6 +1265,10 @@ fn collect_page_files(chapter_dir: &Path) -> eyre::Result<Vec<PageFile>> {
             continue;
         }
         let metadata = entry.metadata()?;
+        if metadata.len() == 0 {
+            // 空图片文件无法被浏览器展示，和库存扫描保持同一可读性口径。
+            continue;
+        }
         files.push(PageFile {
             filename: path.to_string_lossy().into_owned(),
             path,
@@ -1355,12 +1356,7 @@ fn source_version(metadata: &std::fs::Metadata) -> String {
 
 /// 判断文件是否为支持的图片格式。
 fn is_supported_image(path: &Path) -> bool {
-    let Some(extension) = path.extension().and_then(|ext| ext.to_str()) else {
-        return false;
-    };
-    ["jpg", "jpeg", "png", "webp", "gif", "avif", "bmp"]
-        .iter()
-        .any(|supported| extension.eq_ignore_ascii_case(supported))
+    jmcomic_core::utils::is_supported_image_path(path)
 }
 
 /// 直接返回原图响应。
@@ -2397,6 +2393,7 @@ mod tests {
         std::fs::write(dir.join("0010.png"), b"x").unwrap();
         std::fs::write(dir.join("0002.jpg"), b"x").unwrap();
         std::fs::write(dir.join("0001.webp"), b"x").unwrap();
+        std::fs::write(dir.join("0003.jpg"), b"").unwrap();
         std::fs::write(dir.join("章节元数据.json"), b"{}").unwrap();
 
         let pages = collect_page_files(&dir).unwrap();
@@ -3752,6 +3749,8 @@ mod helper_tests {
         fs::create_dir_all(dir.join("nested")).unwrap();
         assert!(!directory_has_pages(&dir));
         fs::write(dir.join("nested/0001.jpg"), b"x").unwrap();
+        assert!(!directory_has_pages(&dir));
+        fs::write(dir.join("0001.jpg"), b"").unwrap();
         assert!(!directory_has_pages(&dir));
         fs::write(dir.join("0001.JPG"), b"x").unwrap();
         assert!(directory_has_pages(&dir));

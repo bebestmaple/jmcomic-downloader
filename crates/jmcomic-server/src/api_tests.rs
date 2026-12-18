@@ -375,6 +375,103 @@ async fn 库存接口读取本地元数据() {
 }
 
 #[tokio::test]
+/// 集成测试：空章节目录不会被当成已下载，保留导出标记且补入图片后恢复可下载状态。
+async fn 空章节目录不标记已下载并保留导出标记() {
+    let server = TestServer::new();
+    let cookie = server.login_cookie().await;
+    let comic_dir = server.download_dir().join("空目录漫画880");
+    write_jpeg(&comic_dir.join("cover.jpg"), [200, 10, 10]);
+    let readable_dir = comic_dir.join("第1话");
+    write_jpeg(&readable_dir.join("1.jpg"), [10, 200, 10]);
+    let empty_dir = comic_dir.join("第2话");
+    let legacy_empty_dir = comic_dir.join("第3话");
+    std::fs::create_dir_all(&empty_dir).unwrap();
+    std::fs::create_dir_all(&legacy_empty_dir).unwrap();
+
+    for (chapter, dir) in [
+        (
+            ChapterInfo {
+                chapter_id: 101,
+                chapter_title: "第1话".to_string(),
+                order: 1,
+                chapter_download_dir: Some(readable_dir.clone()),
+                ..Default::default()
+            },
+            readable_dir.clone(),
+        ),
+        (
+            ChapterInfo {
+                chapter_id: 102,
+                chapter_title: "第2话".to_string(),
+                order: 2,
+                is_cbz_exported: true,
+                chapter_download_dir: Some(empty_dir.clone()),
+                ..Default::default()
+            },
+            empty_dir.clone(),
+        ),
+    ] {
+        chapter.save_chapter_metadata().unwrap();
+        assert!(dir.join("章节元数据.json").exists());
+    }
+
+    let comic = Comic {
+        id: 880,
+        name: "空目录漫画880".to_string(),
+        addtime: "2024-01-01".to_string(),
+        comic_download_dir: Some(comic_dir.clone()),
+        chapter_infos: vec![
+            ChapterInfo {
+                chapter_id: 101,
+                chapter_title: "第1话".to_string(),
+                order: 1,
+                ..Default::default()
+            },
+            ChapterInfo {
+                chapter_id: 102,
+                chapter_title: "第2话".to_string(),
+                order: 2,
+                is_cbz_exported: true,
+                ..Default::default()
+            },
+            ChapterInfo {
+                chapter_id: 103,
+                chapter_title: "第3话".to_string(),
+                order: 3,
+                ..Default::default()
+            },
+        ],
+        ..Default::default()
+    };
+    comic.save_comic_metadata().unwrap();
+
+    let response = server.get("/api/v1/library/comics/880", &cookie).await;
+    assert_eq!(response.status, StatusCode::OK);
+    let json = response.json();
+    let chapters = json["chapterInfos"].as_array().unwrap();
+    assert_eq!(chapters.len(), 3);
+    // 第一话有真实图片，保持已下载并可读。
+    assert_eq!(chapters[0]["isDownloaded"], true);
+    assert!(chapters[0]["chapterDownloadDir"].is_string());
+    // 第二话只有元数据，不再标记已下载；导出标记保留，前端仍可阅读归档并重新勾选下载。
+    assert!(chapters[1].get("isDownloaded").is_none());
+    assert!(chapters[1].get("chapterDownloadDir").is_none());
+    assert_eq!(chapters[1]["isCbzExported"], true);
+    // 第三话是空的旧版目录，不会补建章节元数据，也不会变成已下载。
+    assert!(chapters[2].get("isDownloaded").is_none());
+    assert!(!legacy_empty_dir.join("章节元数据.json").exists());
+
+    // 补入真实图片后重新获取漫画详情，空目录章节会恢复为已下载且可读。
+    write_jpeg(&empty_dir.join("1.jpg"), [10, 10, 200]);
+    let response = server.get("/api/v1/library/comics/880", &cookie).await;
+    assert_eq!(response.status, StatusCode::OK);
+    let json = response.json();
+    assert_eq!(json["chapterInfos"][1]["isDownloaded"], true);
+    assert!(json["chapterInfos"][1]["chapterDownloadDir"].is_string());
+    assert_eq!(json["chapterInfos"][1]["isCbzExported"], true);
+}
+
+#[tokio::test]
 /// 集成测试：同一来源连续登录失败会被临时锁定，正确密码也先拒绝。
 async fn 连续登录失败触发锁定() {
     let server = TestServer::new();
