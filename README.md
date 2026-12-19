@@ -120,6 +120,8 @@ Dockerfile 使用 BuildKit 缓存 Cargo 依赖和 pnpm 包；需要 Docker 23+�
 
 单本本地漫画为 `GET /api/v1/library/comics/{id}`，书架续读直接取这一本，不扫描整个库存。阅读进度接口为 `GET/PUT /api/v1/reading/progress`，继续阅读为 `GET /api/v1/reading/continue?limit=50`，下一页把响应里的 `nextCursor` 原样传回；单页最多 100 本，书架默认每页 50 本，点击页面底部的“加载更多”继续取下一页。游标基于 `(updated_at, comic_id)`，阅读进度在两页之间更新也不会漏项。
 
+本地库存列表接口 `GET /api/v1/downloaded` 使用服务端缓存（TTL 跟随 `dir_scan_cache_ttl_sec`，默认 60 秒）：缓存过期或失效时立即返回旧列表并设置响应头 `x-inventory-stale: 1`，后台单飞刷新完成后前端自动重拉；创建任务、删除漫画、保存扫描配置以及下载/导出完成事件都会触发失效，因此重复进入库存页无需每次等待整库扫描。
+
 本地库存删除接口：`DELETE /api/v1/library/comics/{id}` 删除整本下载目录，`DELETE /api/v1/library/comics/{id}/chapters/{chapter_id}` 删除单章下载目录，返回 `freedBytes`/`freedFiles`。存在排队中、下载中或暂停任务时返回 409 `download_in_progress`；路径会校验必须位于下载目录内。删除后同步清理该章节/整本的阅读进度、阅读缓存和封面缩略图缓存，只删除 `downloads/` 中的原图目录，不影响已经导出的 PDF/CBZ。
 
 阅读图片转码默认关闭，开启后由服务端根据浏览器 `Accept` 选择格式，并在 `DATA_DIR/cache/reader-images` 缓存转换结果：

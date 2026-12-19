@@ -15,6 +15,7 @@
 | `reader.rs` | 阅读页面清单、图片流、封面缩略图、转码缓存、阅读进度、继续阅读游标分页 |
 | `cache.rs` | 上游只读浏览接口的短 TTL 内存缓存（`UPSTREAM_CACHE_TTL_SEC`，默认 60 秒，0 禁用） |
 | `storage.rs` | 各数据目录存储占用统计、60 秒单飞缓存与文件系统磁盘余量/低空间判定 |
+| `inventory.rs` | 本地库存列表响应的 TTL 缓存、stale-while-revalidate 后台单飞刷新、下载/导出事件自动失效监听 |
 | `auth.rs` | 管理员创建、登录、会话、限流、改密、重置密码 |
 | `db.rs` | SQLite 表结构、迁移、配置/用户/会话/任务/进度/审计读写 |
 | `config_service.rs` | 配置读写、字段加密、旧配置迁移与脱敏、`LOW_RESOURCE_MODE` 预设接入 |
@@ -35,6 +36,7 @@
 - 上游只读接口结果可进 `state.upstream_cache`；登录、清凭据、同步收藏夹、保存配置后要清空缓存，失败响应不缓存。
 - 完整备份接口 `/api/v1/admin/backup` 输出 ZIP（`manifest.json` + `db/jmcomic.db` + `secrets/jm.key`），不是裸 SQLite 文件；`manifest.json` 为 `formatVersion=2`，每个条目含 `sizeBytes` 与 `sha256`。恢复走 `bootstrap.rs::restore_backup_command` / `backup.rs::restore_backup_archive`，需要先停服获取实例锁，兼容 v1 旧归档。
 - 存储接口：`GET /api/v1/admin/storage` 返回各分区占用、下载目录所在磁盘容量与 `lowSpace` 标记；详情来自 `state.storage_cache`（60 秒 TTL，过期后台单飞刷新），清理缓存或删除漫画后要 `invalidate()`。`POST /api/v1/admin/storage/cleanup` 按当前保留策略手动清理并写审计。
+- 库存接口：`GET /api/v1/downloaded` 走 `state.inventory_cache`（TTL 取配置 `dir_scan_cache_ttl_sec`，0 表示禁用缓存直接扫描）；首次同步扫描，TTL 过期或已失效时立即返回旧快照并带 `x-inventory-stale: 1`，后台单飞刷新；响应带 `Cache-Control: no-store`。创建下载任务、删除漫画/章节、保存扫描相关配置会主动 `invalidate()`，`bootstrap.rs` 还会启动事件监听在下载完成、CBZ/PDF 导出结束时自动失效。目录扫描逻辑保持在 `get_downloaded_comics_inner`，不要绕过缓存直接扫描。
 - 库存删除接口：`DELETE /api/v1/library/comics/:comic_id` 删除整本，`DELETE /api/v1/library/comics/:comic_id/chapters/:chapter_id` 删除单章，由 `library.rs` 实现；存在活动下载任务返回 409 `download_in_progress`，目标必须 canonicalize 后位于允许根目录，成功后清理阅读进度、内存阅读缓存、封面缓存（整本）与存储缓存，已导出文件不动。
 - 安全响应头由 `router.rs::apply_security_headers` 统一添加：除 nosniff/X-Frame-Options/Referrer-Policy/Permissions-Policy 外还包含 CSP，允许同源脚本与内联样式、同源/data/blob 图片以及两个封面 CDN 域名；新增外链域必须同步更新 `CONTENT_SECURITY_POLICY`。
 

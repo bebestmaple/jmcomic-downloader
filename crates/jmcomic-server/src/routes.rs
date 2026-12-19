@@ -295,6 +295,7 @@ pub async fn save_config(
     if scan_config_changed {
         utils::invalidate_id_to_dir_map_cache();
         utils::invalidate_comic_chapter_cache();
+        state.inventory_cache.invalidate();
     }
     if proxy_changed {
         state.app.jm_client_ref().reload_client();
@@ -557,6 +558,7 @@ pub async fn create_download_task(
         .download_manager_ref()
         .create_download_task(payload.comic, payload.chapter_id)
         .map_err(|err| AppError::from_eyre("创建下载任务失败", err))?;
+    state.inventory_cache.invalidate();
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -571,6 +573,7 @@ pub async fn create_download_tasks(
         .download_manager_ref()
         .create_download_tasks(payload.comic, &payload.chapter_ids)
         .map_err(|err| AppError::from_eyre("批量创建下载任务失败", err))?;
+    state.inventory_cache.invalidate();
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -663,6 +666,7 @@ pub async fn download_comic(
         .download_manager_ref()
         .create_download_tasks(comic, &chapter_ids)
         .map_err(|err| AppError::from_eyre("一键下载漫画失败", err))?;
+    state.inventory_cache.invalidate();
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -783,6 +787,7 @@ pub async fn download_all_favorites(State(state): State<ServerState>) -> ApiResu
                     sleep(Duration::from_secs(interval)).await;
                     continue;
                 }
+                state.inventory_cache.invalidate();
                 for current in 1..=chapter_count {
                     let _ = DownloadAllFavoritesEvent::CreatingDownloadTask { comic_id, current }
                         .emit(&state.app);
@@ -887,6 +892,7 @@ pub async fn update_downloaded_comics(State(state): State<ServerState>) -> ApiRe
                     sleep(Duration::from_secs(interval)).await; // coverage-exclude: 更新库存后台任务创建失败的防御分支
                     continue; // coverage-exclude: 更新库存后台任务创建失败的防御分支
                 }
+                state.inventory_cache.invalidate();
                 for current in 1..=chapter_count {
                     let _ = UpdateDownloadedComicsEvent::CreateDownloadTaskProgress {
                         comic_id,
@@ -936,17 +942,31 @@ pub async fn downloaded_update_status(
 }
 
 /// 列出本地已下载漫画及其章节状态。
+///
+/// 优先返回库存缓存；缓存过期或已失效时先返回旧快照，并带上
+/// `x-inventory-stale: 1` 响应头，后台单飞刷新完成后前端再次拉取即可。
 #[instrument(level = "error", skip_all)]
-pub async fn downloaded_comics(State(state): State<ServerState>) -> Json<Vec<Comic>> {
+pub async fn downloaded_comics(State(state): State<ServerState>) -> Response {
     let app = state.app.clone();
-    let comics = tokio::task::spawn_blocking(move || get_downloaded_comics_inner(&app))
+    let cache = state.inventory_cache.clone();
+    let ttl = Duration::from_secs(state.app.config_ref().read().dir_scan_cache_ttl_sec);
+    let (body, stale) = tokio::task::spawn_blocking(move || cache.get_or_load(&app, ttl))
         .await
         .unwrap_or_else(|err| {
             // coverage-exclude: 阻塞扫描任务 JoinError 防御分支
             tracing::error!(error = ?err, "扫描已下载漫画任务失败"); // coverage-exclude: 阻塞扫描任务 JoinError 防御日志
-            Vec::new() // coverage-exclude: 阻塞扫描任务 JoinError 防御分支
-        }); // coverage-exclude: 阻塞扫描任务 JoinError 防御分支
-    Json(comics)
+            (Bytes::from_static(b"[]"), false) // coverage-exclude: 阻塞扫描任务 JoinError 防御分支
+        });
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::CACHE_CONTROL, "no-store")
+        .header(
+            crate::inventory::INVENTORY_STALE_HEADER,
+            if stale { "1" } else { "0" },
+        )
+        .body(Body::from(body))
+        .unwrap_or_else(|_| Response::new(Body::from("[]"))) // coverage-exclude: 静态响应头构造不会失败
 }
 
 /// 扫描下载目录并构造本地库存漫画列表。

@@ -199,6 +199,7 @@ pub async fn delete_downloaded_comic(
         &format!("删除漫画 {comic_id}，释放 {} 字节", result.freed_bytes),
     );
     state.storage_cache.invalidate();
+    state.inventory_cache.invalidate();
     Ok(Json(result))
 }
 
@@ -227,6 +228,7 @@ pub async fn delete_downloaded_chapter(
         ),
     );
     state.storage_cache.invalidate();
+    state.inventory_cache.invalidate();
     Ok(Json(result))
 }
 #[cfg(test)]

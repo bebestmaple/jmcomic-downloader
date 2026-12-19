@@ -451,13 +451,14 @@ impl Comic {
 
         for chapter_info in &self.chapter_infos {
             let old_chapter_dir = comic_download_dir.join(&chapter_info.chapter_title);
-            let old_chapter_dir_exists = chapter_dirs.contains(&old_chapter_dir);
-            let old_chapter_metadata_exists = old_chapter_dir.join("章节元数据.json").exists();
-            // 只有确实包含可读图片的旧章节目录才补建元数据；空目录不算已下载，允许重新下载。
-            if old_chapter_dir_exists
-                && !old_chapter_metadata_exists
-                && utils::directory_has_readable_images(&old_chapter_dir)
+            // 先用内存中的目录集合过滤，常见的新版布局下大量章节根本不需要再发起磁盘 stat。
+            if !chapter_dirs.contains(&old_chapter_dir)
+                || old_chapter_dir.join("章节元数据.json").exists()
             {
+                continue;
+            }
+            // 只有确实包含可读图片的旧章节目录才补建元数据；空目录不算已下载，允许重新下载。
+            if utils::directory_has_readable_images(&old_chapter_dir) {
                 // 如果旧版本的章节目录存在，但没有元数据文件，就创建一个
                 let mut info = chapter_info.clone();
                 info.chapter_download_dir = Some(old_chapter_dir);

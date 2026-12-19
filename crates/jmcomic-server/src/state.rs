@@ -12,7 +12,7 @@ use jmcomic_core::{paths::AppPaths, AppHandle};
 
 use crate::{
     auth::AuthService, cache::ResponseCache, config_service::ConfigService, db::Database,
-    storage::StorageCache,
+    inventory::InventoryCache, storage::StorageCache,
 };
 
 /// 服务端共享状态：数据库、核心句柄、认证、路径和后台任务。
@@ -38,6 +38,8 @@ pub struct ServerState {
     pub upstream_cache: Arc<ResponseCache>,
     /// 存储占用概览的 TTL 缓存，过期后后台单飞刷新。
     pub storage_cache: Arc<StorageCache>,
+    /// 本地库存列表缓存，避免每次进入库存页都同步扫描整个下载目录。
+    pub inventory_cache: InventoryCache,
 }
 
 /// 长耗时后台任务的单飞标记。

@@ -1,5 +1,5 @@
 <script setup lang="tsx">
-import { CheckDownloadedUpdatesEvent, Comic, ComicUpdateStatus, ContinueReadingItem, commands, events } from '../../bindings.ts'
+import { CheckDownloadedUpdatesEvent, Comic, ComicUpdateStatus, ContinueReadingItem, commands, events, getDownloadedComicsSnapshot } from '../../bindings.ts'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, useTemplateRef, watch, watchEffect } from 'vue'
 import DownloadedComicCard from './components/DownloadedComicCard.vue'
 import { useStore } from '../../store.ts'
@@ -33,6 +33,11 @@ const selectedIds = ref<Set<number>>(new Set())
 const checkedIds = ref<Set<number>>(new Set())
 const checkedCount = computed(() => checkedIds.value.size)
 const loading = ref(false)
+// 服务端返回旧快照时按递增间隔补拉，直到后台扫描完成或超过重试上限。
+const INVENTORY_STALE_RETRY_DELAYS = [400, 800, 1500, 2500, 4000]
+let inventoryRequestSeq = 0
+let inventoryRetryTimer: number | undefined
+let inventoryRetryAttempt = 0
 const exporting = ref(false)
 const deletingIds = ref<Set<number>>(new Set())
 const deletingBatch = ref(false)
@@ -129,15 +134,60 @@ watch(currentPage, () => {
   selectionAreaRef.value?.selection?.clearSelection()
 })
 
-/** 加载本地库存并清理失效选择。 */
-async function loadDownloadedComics() {
-  loading.value = true
+/** 取消待执行的库存旧快照补拉。 */
+function clearInventoryRetryTimer() {
+  if (inventoryRetryTimer !== undefined) {
+    window.clearTimeout(inventoryRetryTimer)
+    inventoryRetryTimer = undefined
+  }
+}
+
+/** 服务端正在后台刷新时，稍后静默重拉直到拿到最新库存；慢速 NAS 上持续以 4 秒间隔补拉。 */
+function scheduleInventoryRetry() {
+  const delay =
+    INVENTORY_STALE_RETRY_DELAYS[inventoryRetryAttempt] ??
+    INVENTORY_STALE_RETRY_DELAYS[INVENTORY_STALE_RETRY_DELAYS.length - 1] ??
+    4000
+  inventoryRetryAttempt += 1
+  clearInventoryRetryTimer()
+  inventoryRetryTimer = window.setTimeout(() => {
+    inventoryRetryTimer = undefined
+    void loadDownloadedComics({ silent: true })
+  }, delay)
+}
+
+/** 加载本地库存；已展示过列表时静默刷新，不再用全屏转圈阻塞浏览。 */
+async function loadDownloadedComics(options: { silent?: boolean } = {}) {
+  const isFirstLoad = !store.downloadedComicsLoaded
+  if (isFirstLoad && !options.silent) {
+    loading.value = true
+  }
+  const requestId = ++inventoryRequestSeq
   try {
-    store.downloadedComics = await commands.getDownloadedComics()
+    const snapshot = await getDownloadedComicsSnapshot()
+    if (requestId !== inventoryRequestSeq) {
+      return
+    }
+    // 已展示过库存时跳过旧快照，避免把刚删除的漫画或用乐观更新移除的卡片重新覆盖回来；
+    // 随后补拉拿到的新快照会正常刷新列表。首次进入没有本地数据时先展示旧快照。
+    if (!snapshot.stale || !store.downloadedComicsLoaded) {
+      store.downloadedComics = snapshot.comics
+      store.downloadedComicsLoaded = true
+    }
+    if (snapshot.stale) {
+      scheduleInventoryRetry()
+    } else {
+      inventoryRetryAttempt = 0
+      clearInventoryRetryTimer()
+    }
   } catch (error) {
-    message.error(error instanceof Error ? error.message : '读取本地库存失败')
+    if (!options.silent) {
+      message.error(error instanceof Error ? error.message : '读取本地库存失败')
+    }
   } finally {
-    loading.value = false
+    if (requestId === inventoryRequestSeq) {
+      loading.value = false
+    }
   }
 }
 
@@ -210,6 +260,8 @@ onMounted(async () => {
 
 onBeforeUnmount(() => {
   window.removeEventListener('jm:reading-progress', onReadingProgressChanged)
+  clearInventoryRetryTimer()
+  inventoryRequestSeq += 1
   if (clockTimer !== undefined) {
     window.clearInterval(clockTimer)
   }
@@ -388,6 +440,7 @@ async function deleteComic(comic: Comic) {
     const result = await commands.deleteDownloadedComic(comic.id)
     checkedIds.value.delete(comic.id)
     selectedIds.value.delete(comic.id)
+    store.downloadedComics = store.downloadedComics.filter((item) => item.id !== comic.id)
     message.success(`已删除《${comic.name}》，释放 ${formatBytes(result.freedBytes)}`)
     await Promise.all([loadDownloadedComics(), loadContinueReading(), loadUpdateStatuses()])
   } catch (error) {
@@ -410,12 +463,14 @@ async function deleteCheckedComics() {
   let deleted = 0
   let freedBytes = 0
   let firstError = ''
+  const deletedIds: number[] = []
   for (const comic of comics) {
     setDeleting(comic.id, true)
     try {
       const result = await commands.deleteDownloadedComic(comic.id)
       deleted += 1
       freedBytes += result.freedBytes
+      deletedIds.push(comic.id)
       checkedIds.value.delete(comic.id)
       selectedIds.value.delete(comic.id)
     } catch (error) {
@@ -427,6 +482,9 @@ async function deleteCheckedComics() {
     }
   }
   deletingBatch.value = false
+  if (deletedIds.length > 0) {
+    store.downloadedComics = store.downloadedComics.filter((item) => !deletedIds.includes(item.id))
+  }
   if (deleted > 0) {
     message.success(`已删除 ${deleted} 本漫画，释放 ${formatBytes(freedBytes)}`)
   }

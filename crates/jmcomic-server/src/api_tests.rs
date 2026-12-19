@@ -375,6 +375,70 @@ async fn 库存接口读取本地元数据() {
 }
 
 #[tokio::test]
+/// 集成测试：库存接口带缓存响应头，删除后先返回旧快照并标记 stale，后台刷新后恢复最新列表。
+async fn 库存接口缓存响应头与删除失效() {
+    let server = TestServer::with_config(|config| {
+        config.dir_scan_cache_ttl_sec = 60;
+    });
+    let cookie = server.login_cookie().await;
+    seed_comic(&server, 801, &[1]);
+    let first = server.get("/api/v1/downloaded", &cookie).await;
+    assert_eq!(first.status, StatusCode::OK);
+    assert_eq!(first.headers.get("x-inventory-stale").unwrap(), "0");
+    assert_eq!(first.headers.get("cache-control").unwrap(), "no-store");
+    assert_eq!(first.json().as_array().unwrap().len(), 1);
+
+    // 绕过接口直接新增另一本，TTL 内仍命中缓存。
+    seed_comic(&server, 802, &[1]);
+    let cached = server.get("/api/v1/downloaded", &cookie).await;
+    assert_eq!(cached.headers.get("x-inventory-stale").unwrap(), "0");
+    let ids: Vec<i64> = cached
+        .json()
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item["id"].as_i64().unwrap())
+        .collect();
+    assert_eq!(ids, vec![801]);
+
+    let deleted = server
+        .send(
+            Request::delete("/api/v1/library/comics/801")
+                .header("cookie", &cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(deleted.status, StatusCode::OK, "{}", deleted.text());
+
+    let stale = server.get("/api/v1/downloaded", &cookie).await;
+    assert_eq!(stale.status, StatusCode::OK);
+    assert_eq!(
+        stale.headers.get("x-inventory-stale").unwrap(),
+        "1",
+        "删除后首次读取应直接返回旧快照并标记后台刷新"
+    );
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        let response = server.get("/api/v1/downloaded", &cookie).await;
+        if response.headers.get("x-inventory-stale").unwrap() == "0" {
+            let ids: Vec<i64> = response
+                .json()
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|item| item["id"].as_i64().unwrap())
+                .collect();
+            assert_eq!(ids, vec![802]);
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "库存后台刷新超时");
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+}
+
+#[tokio::test]
 /// 集成测试：空章节目录不会被当成已下载，保留导出标记且补入图片后恢复可下载状态。
 async fn 空章节目录不标记已下载并保留导出标记() {
     let server = TestServer::new();

@@ -59,6 +59,8 @@ export const useStore = defineStore('store', () => {
   const progressesPaneTabName = ref<ProgressesPaneTabName>('uncompleted')
   const getWeeklyResult = ref<GetWeeklyResult>()
   const downloadedComics = ref<Comic[]>([])
+  // 首次加载完成标记：再次进入库存页时先展示已有列表，不再用全屏转圈遮挡
+  const downloadedComicsLoaded = ref(false)
   const continueReading = ref<ContinueReadingItem[]>([])
   const readerSession = ref<ReaderSession>()
 
@@ -112,6 +114,7 @@ export const useStore = defineStore('store', () => {
     progressesPaneTabName,
     getWeeklyResult,
     downloadedComics,
+    downloadedComicsLoaded,
     continueReading,
     readerSession,
     openReader,

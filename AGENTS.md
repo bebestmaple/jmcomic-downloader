@@ -31,6 +31,7 @@
 - v1 只支持 SQLite。配置、管理员、会话、阅读进度、下载任务快照、导出记录、审计都在数据库；漫画元数据继续用目录内的 `元数据.json`，不迁库。
 - 上游只读浏览接口使用进程内短 TTL 缓存（`UPSTREAM_CACHE_TTL_SEC`，默认 60 秒，0 禁用），只缓存成功响应；登录、清凭据、同步收藏夹、保存配置会清空缓存。缓存模块在 `crates/jmcomic-server/src/cache.rs`。
 - 存储占用概览使用 `StorageCache`（`crates/jmcomic-server/src/storage.rs`，默认 TTL 60 秒）：首次同步扫描一次，过期后立即返回旧快照并在后台单飞刷新；清理缓存或删除库存后必须调用 `state.storage_cache.invalidate()`，失效前启动的刷新结果会被 generation 丢弃。概览同时通过 `fs2` 返回下载目录所在文件系统的总容量/可用容量，可用低于 10% 或 5 GiB 时标记 `lowSpace`。
+- 本地库存列表使用 `InventoryCache`（`crates/jmcomic-server/src/inventory.rs`，TTL 取 `dir_scan_cache_ttl_sec`，0 禁用缓存）：首次同步扫描，过期或失效后立即返回旧 JSON 并通过 `x-inventory-stale: 1` 通知前端，后台单飞刷新；创建下载任务、删除库存、保存扫描配置会主动失效，事件监听在下载完成及 CBZ/PDF 导出结束时失效。前端库存页首次加载后才显示全屏转圈，后续进入先展示已有列表并静默刷新，`stale=1` 时按递增间隔重拉；新增会改变库存文件结构的操作时记得调用 `state.inventory_cache.invalidate()`。
 - 响应安全头统一由 `router.rs::apply_security_headers` 写入，包含 `Content-Security-Policy`：脚本仅同源、样式放行内联（Vue/Naive UI）、图片放行同源/data/blob 及两个封面兜底域名 `cdn-msp2.jmapiproxy2.cc`、`cdn-msp.18comic.vip`；如新增外链资源域，必须同步更新 CSP 常量并跑浏览器冒烟。HSTS 不在应用内设置，由 HTTPS 反向代理负责。
 - 选 SQLite 是因为单用户、零外部服务、备份就是一个文件；不要为“以后可能多用户”提前引入 MySQL/PostgreSQL 或 ORM。
 - 元数据不迁库，是为了让下载目录保持可移植：把旧桌面版的 `downloads` 直接挂进来就能扫描识别，不依赖数据库。

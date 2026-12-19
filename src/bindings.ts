@@ -637,6 +637,14 @@ async function TAURI_INVOKE<T = any>(command: string, args?: any): Promise<T> {
     headers: spec.body === undefined ? undefined : { "Content-Type": "application/json" },
     body: spec.body === undefined ? undefined : JSON.stringify(spec.body),
   })
+  await ensureResponseOk(response)
+  if (response.status === 204) return null as T
+  const value = await response.json()
+  return (spec.transform ? spec.transform(value) : value) as T
+}
+
+/** 统一处理登录失效与非 2xx 错误，保持桌面版命令和直接请求行为一致。 */
+async function ensureResponseOk(response: Response): Promise<void> {
   if (response.status === 401) {
     window.dispatchEvent(new CustomEvent("jm:auth-required"))
     throw { err_title: "未登录", message: "登录已失效，请重新登录" }
@@ -651,9 +659,20 @@ async function TAURI_INVOKE<T = any>(command: string, args?: any): Promise<T> {
     }
     throw { err_title: "请求失败", message }
   }
-  if (response.status === 204) return null as T
-  const value = await response.json()
-  return (spec.transform ? spec.transform(value) : value) as T
+}
+
+/** 本地库存快照：`stale=true` 表示服务端返回了旧缓存并正在后台刷新。 */
+export type DownloadedComicsSnapshot = { comics: Comic[]; stale: boolean }
+
+/** 获取本地库存列表，并读取服务端是否正在后台刷新旧快照。 */
+export async function getDownloadedComicsSnapshot(): Promise<DownloadedComicsSnapshot> {
+  const response = await fetch(new URL("/api/v1/downloaded", window.location.origin).toString(), {
+    method: "GET",
+    credentials: "include",
+  })
+  await ensureResponseOk(response)
+  const comics = await response.json()
+  return { comics, stale: response.headers.get("x-inventory-stale") === "1" }
 }
 
 /** 命令结果：成功 `data` 或失败 `error`。 */

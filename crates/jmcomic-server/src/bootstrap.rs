@@ -65,6 +65,7 @@ pub async fn bootstrap(paths: AppPaths, options: StartupOptions) -> eyre::Result
         export_lock: Arc::new(tokio::sync::Mutex::new(())),
         upstream_cache: Arc::new(ResponseCache::from_env()),
         storage_cache: Arc::new(crate::storage::StorageCache::from_default_ttl()),
+        inventory_cache: crate::inventory::InventoryCache::new(),
     };
 
     // 必须先完成启动清理，再恢复下载任务；否则清理线程可能删掉正在写入的 .part 文件。
@@ -91,6 +92,10 @@ pub async fn bootstrap(paths: AppPaths, options: StartupOptions) -> eyre::Result
     if options.start_background {
         maintenance::spawn_maintenance(state.clone());
         crate::update_check::spawn_auto_check(state.clone());
+        crate::inventory::spawn_inventory_event_listener(
+            state.inventory_cache.clone(),
+            app.clone(),
+        );
         spawn_jm_auto_login(app);
     }
 
