@@ -29,7 +29,7 @@ Vue 3 + TypeScript + Pinia + Naive UI + UnoCSS。构建产物是纯静态文件�
 - 工具栏在手机端必须换行或改成网格，不能产生横向滚动；`n-pagination` 的跳页输入框在 `sm` 以下隐藏（全局样式已处理）。
 - 顶部栏和阅读器使用 `env(safe-area-inset-*)` 适配刘海屏；`index.html` 的 viewport 已开启 `viewport-fit=cover`，新增全屏层时不要写死高度。
 - 阅读器点击分区逻辑在 `panes/ReaderPane/readerGestures.ts`，有独立 Vitest 用例；修改分区比例、RTL 或切章区域时要同步测试。
-- 阅读器 `PageList.source` 有三种值 `directory`/`archive`/`online`，`ReaderPane` 通过 `fetchChapterPages` 选择接口，并在底栏显示“归档”或“在线”标记；保存进度时同时传漫画名与章节标题，供书架在线续读使用。在线续读条目（`ContinueReadingItem.online=true`）在书架打开时需要先 `commands.getComic` 拉取漫画详情。
+- 阅读器 `PageList.source` 有三种值 `directory`/`archive`/`online`，`ReaderPane` 通过 `fetchChapterPages` 选择接口，并在底栏显示“归档”或“在线”标记；保存进度时同时传漫画名与章节标题，供书架在线续读使用。在线续读条目（`ContinueReadingItem.online=true`）在书架打开时优先复用 `store.comicCache` 中仍包含目标章节的漫画详情，未命中再调用 `commands.getComic` 并写入缓存。
 - 本地库存删除必须二次确认并提示“阅读进度同步清除，已导出 PDF/CBZ 不受影响”；删除成功后刷新库存、继续阅读与更新状态。章节删除成功后重新拉取漫画详情，避免 stale 状态残留。
 - 修改后执行 `pnpm test`（Vitest 纯逻辑 + 组件交互测试）和 `pnpm run build`（含 `vue-tsc` 类型检查）；布局改动至少检查 320px、390px、834px、1440px 四种宽度无横向溢出。
 - `vite.config.ts` 只固定拆分 `vue`/`pinia` 与 `@phosphor-icons/vue`；不要重新把 `naive-ui` 合并成单 chunk，否则会产生 >500KB 警告并拖慢首屏。

@@ -224,12 +224,12 @@ async deleteDownloadedChapter(comicId: number, chapterId: number) : Promise<Dele
     return await TAURI_INVOKE("delete_downloaded_chapter", { comicId, chapterId });
 },
 /** 获取本地已下载/归档章节的阅读页清单。 */
-async getReaderPages(comicId: number, chapterId: number) : Promise<PageList> {
-    return await TAURI_INVOKE("get_reader_pages", { comicId, chapterId });
+async getReaderPages(comicId: number, chapterId: number, signal?: AbortSignal) : Promise<PageList> {
+    return await TAURI_INVOKE("get_reader_pages", { comicId, chapterId }, signal);
 },
 /** 获取未下载章节的在线阅读页清单，不会创建下载任务。 */
-async getOnlineReaderPages(comicId: number, chapterId: number) : Promise<PageList> {
-    return await TAURI_INVOKE("get_online_reader_pages", { comicId, chapterId });
+async getOnlineReaderPages(comicId: number, chapterId: number, signal?: AbortSignal) : Promise<PageList> {
+    return await TAURI_INVOKE("get_online_reader_pages", { comicId, chapterId }, signal);
 },
 /** 读取指定章节的阅读进度。 */
 async getReadingProgress(comicId: number, chapterId: number) : Promise<ReadingProgress | null> {
@@ -628,7 +628,7 @@ function commandSpec(command: string, args: any): RequestSpec {
 }
 
 /** 兼容桌面版 `invoke` 的调用入口，实际转发到 Web API。 */
-async function TAURI_INVOKE<T = any>(command: string, args?: any): Promise<T> {
+async function TAURI_INVOKE<T = any>(command: string, args?: any, signal?: AbortSignal): Promise<T> {
   const spec = commandSpec(command, args)
   const url = new URL(spec.path, window.location.origin)
   if (spec.query) {
@@ -641,6 +641,7 @@ async function TAURI_INVOKE<T = any>(command: string, args?: any): Promise<T> {
     credentials: "include",
     headers: spec.body === undefined ? undefined : { "Content-Type": "application/json" },
     body: spec.body === undefined ? undefined : JSON.stringify(spec.body),
+    signal,
   })
   await ensureResponseOk(response)
   if (response.status === 204) return null as T

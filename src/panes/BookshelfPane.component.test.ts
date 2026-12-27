@@ -88,4 +88,27 @@ describe('BookshelfPane 在线续读', () => {
     expect(store.readerSession?.page).toBe(2)
     wrapper.unmount()
   })
+
+  it('已有漫画详情缓存且章节仍在时不再请求上游', async () => {
+    const { wrapper, store } = await mountShelf()
+    const comic = {
+      id: 701,
+      name: '在线书架漫画',
+      author: ['作者'],
+      tags: [],
+      chapterInfos: [
+        { chapterId: 303, chapterTitle: '第3话', order: 3, isPdfExported: false, isCbzExported: false },
+      ],
+    } as unknown as Comic
+    store.cacheComic(comic)
+
+    await wrapper.find('button[title="继续阅读 在线书架漫画：第3话"]').trigger('click')
+    await vi.waitFor(() => {
+      expect(store.readerSession?.comic.id).toBe(701)
+    })
+
+    expect(mocks.getComic).not.toHaveBeenCalled()
+    expect(store.readerSession?.chapterId).toBe(303)
+    wrapper.unmount()
+  })
 })

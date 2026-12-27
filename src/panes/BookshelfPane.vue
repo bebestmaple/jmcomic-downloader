@@ -99,12 +99,19 @@ async function openItem(item: ContinueReadingItem) {
   try {
     let comic: Comic
     if (item.online) {
-      const result = await commands.getComic(item.comicId)
-      if (result.status === 'error') {
-        message.error(result.error.message || '获取在线漫画信息失败')
-        return
+      // 刚浏览或阅读过的漫画已有详情缓存，且目标章节仍在其中时直接复用，省去一次上游请求。
+      const cachedComic = store.comicCache.get(item.comicId)
+      if (cachedComic !== undefined && cachedComic.chapterInfos.some((chapter) => chapter.chapterId === item.chapterId)) {
+        comic = cachedComic
+      } else {
+        const result = await commands.getComic(item.comicId)
+        if (result.status === 'error') {
+          message.error(result.error.message || '获取在线漫画信息失败')
+          return
+        }
+        comic = result.data
+        store.cacheComic(comic)
       }
-      comic = result.data
     } else {
       // 库存已经加载过时直接复用；否则只取这一本，避免冷启动时扫描整个下载目录。
       const cachedComic = store.downloadedComics.find((candidate) => candidate.id === item.comicId)

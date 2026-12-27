@@ -70,6 +70,8 @@ export const useStore = defineStore('store', () => {
     if (chapter === undefined) {
       return false
     }
+    // 记录最近浏览的漫画详情，供书架在线续读和下载失败重试复用。
+    cacheComic(comic)
     readerSession.value = {
       comic,
       chapterId,

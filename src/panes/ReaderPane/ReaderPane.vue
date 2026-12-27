@@ -19,6 +19,8 @@ import {
 } from 'naive-ui'
 import { PhArrowLeft, PhArrowsOut, PhCaretLeft, PhCaretRight, PhCheckCircle, PhGearSix, PhMoon, PhSkipBack, PhSkipForward, PhSun, PhX } from '@phosphor-icons/vue'
 import { readerTapAction, type ReaderTapAction } from './readerGestures.ts'
+import { ImagePrefetchQueue, type PrefetchRequest } from './imagePrefetchQueue.ts'
+import { buildPrefetchPages, nextChapterImageLimit, shouldPrefetchNextChapter } from './readerPrefetch.ts'
 
 type ReaderMode = 'paged' | 'webtoon'
 type ReaderDirection = 'ltr' | 'rtl'
@@ -120,15 +122,24 @@ const webtoonPageHeights = ref<Record<number, number>>({})
 const pageSource = ref<PageList['source']>('directory')
 
 let loadSeq = 0
+let loadController: AbortController | undefined
 let saveTimer: number | undefined
 let scrollFrame: number | undefined
 let programmaticScroll = false
-const preloadImages = new Map<number, HTMLImageElement>()
+// 预取图片限制并发并按窗口取消，避免预读占满服务端上游名额拖慢当前页。
+const preloadQueue = new ImagePrefetchQueue(2)
+const nextChapterQueue = new ImagePrefetchQueue(1)
 let preloadWindowStart = 0
 let preloadWindowEnd = 0
 let prefetchedChapter: { chapterId: number; pages: PageInfo[]; source: PageList['source'] } | undefined
-let nextChapterPrefetch: { chapterId: number; promise: Promise<{ pages: PageInfo[]; source: PageList['source'] } | null> } | undefined
-let nextChapterFirstImage: HTMLImageElement | undefined
+let nextChapterPrefetch:
+  | {
+      chapterId: number
+      controller: AbortController
+      promise: Promise<{ pages: PageInfo[]; source: PageList['source'] } | null>
+    }
+  | undefined
+let nextChapterImagesReady = false
 let nextChapterPrefetchTimer: number | undefined
 let retryCounts = new Map<number, number>()
 let resizeFrame: number | undefined
@@ -469,63 +480,74 @@ function scrollToPage(target: number) {
   }
 }
 
-/** 清理下一章预取图片，释放内存。 */
-function clearNextChapterPrefetchImage(): void {
+/** 清理下一章预取的定时器和图片队列，释放内存。 */
+function clearNextChapterPrefetchArtifacts(): void {
   if (nextChapterPrefetchTimer !== undefined) {
     window.clearTimeout(nextChapterPrefetchTimer)
     nextChapterPrefetchTimer = undefined
   }
-  if (nextChapterFirstImage !== undefined) {
-    nextChapterFirstImage.src = 'data:,'
-    nextChapterFirstImage = undefined
+  nextChapterQueue.clear()
+  nextChapterImagesReady = false
+}
+
+/** 取消进行中的下一章清单预取，避免切章或退出后继续占用网络。 */
+function cancelNextChapterPrefetch(clearResult = true): void {
+  clearNextChapterPrefetchArtifacts()
+  if (nextChapterPrefetch !== undefined) {
+    const pending = nextChapterPrefetch
+    nextChapterPrefetch = undefined
+    pending.controller.abort()
+  }
+  if (clearResult) {
+    prefetchedChapter = undefined
   }
 }
 
 /** 清理当前章节的预加载状态。 */
 function clearPreloads() {
-  for (const image of preloadImages.values()) {
-    image.src = 'data:,'
-  }
-  preloadImages.clear()
+  preloadQueue.clear()
   preloadWindowStart = 0
   preloadWindowEnd = 0
-  clearNextChapterPrefetchImage()
+  clearNextChapterPrefetchArtifacts()
 }
 
-/** 预取下一章图片，减少切换章节等待。 */
-function prefetchNextChapterImage(list: PageInfo[]): void {
-  const firstPage = list[0]
-  if (firstPage === undefined || nextChapterFirstImage !== undefined) {
+/** 按顺序预取下一章前几张图片，减少切章后等待后续页。 */
+function prefetchNextChapterImages(list: PageInfo[]): void {
+  if (list.length === 0) {
     return
   }
-  // 首图只做浏览器缓存预热，不在页面上显示；加载完成后仍保留引用直到切章。
-  const image = new Image()
-  image.decoding = 'async'
-  image.src = firstPage.url
-  nextChapterFirstImage = image
+  const limit = nextChapterImageLimit(settings.preloadAhead)
+  const requests: PrefetchRequest[] = list.slice(0, limit).map((item, index) => ({
+    key: `next-${item.page}`,
+    url: item.url,
+    priority: index === 0 ? 'auto' : 'low',
+  }))
+  nextChapterImagesReady = true
+  nextChapterQueue.update(requests)
 }
 
-/** 预取下一章页面清单和首屏图片。 */
+/** 预取下一章页面清单和前几张图片。 */
 function prefetchNextChapter(): void {
   const activeSession = store.readerSession
   const next = nextChapterInfo.value
   if (activeSession === undefined || next === undefined || pages.value.length === 0) {
     return
   }
-  if (page.value < pages.value.length - 2) {
+  if (!shouldPrefetchNextChapter(page.value, pages.value.length)) {
     return
   }
   if (prefetchedChapter?.chapterId === next.chapterId) {
-    prefetchNextChapterImage(prefetchedChapter.pages)
+    prefetchNextChapterImages(prefetchedChapter.pages)
     return
   }
   if (nextChapterPrefetch?.chapterId === next.chapterId) {
     return
   }
   const chapterId = next.chapterId
-  const promise = fetchChapterPages(activeSession.comic, chapterId)
+  const controller = new AbortController()
+  const promise = fetchChapterPages(activeSession.comic, chapterId, controller.signal)
     .then((pageList) => {
-      if (pageList.pages.length === 0) {
+      if (controller.signal.aborted || pageList.pages.length === 0) {
         return null
       }
       prefetchedChapter = {
@@ -536,16 +558,16 @@ function prefetchNextChapter(): void {
       return { pages: pageList.pages, source: pageList.source }
     })
     .catch(() => null)
-  nextChapterPrefetch = { chapterId, promise }
+  nextChapterPrefetch = { chapterId, controller, promise }
   void promise
     .then((result) => {
-      if (result === null) {
+      if (result === null || controller.signal.aborted) {
         return
       }
       if (session.value?.comic.id !== activeSession.comic.id || nextChapterInfo.value?.chapterId !== chapterId) {
         return
       }
-      prefetchNextChapterImage(result.pages)
+      prefetchNextChapterImages(result.pages)
     })
     .finally(() => {
       if (nextChapterPrefetch?.promise === promise) {
@@ -556,10 +578,10 @@ function prefetchNextChapter(): void {
 
 /** 在接近章节末尾时安排下一章预取。 */
 function scheduleNextChapterPrefetch(): void {
-  if (nextChapterPrefetchTimer !== undefined || nextChapterFirstImage !== undefined) {
+  if (nextChapterPrefetchTimer !== undefined || nextChapterImagesReady || nextChapterPrefetch !== undefined) {
     return
   }
-  // 让当前页先发请求，下一章清单和首图稍后再占用网络。
+  // 让当前页先发请求，下一章清单和图片稍后再占用网络。
   nextChapterPrefetchTimer = window.setTimeout(() => {
     nextChapterPrefetchTimer = undefined
     prefetchNextChapter()
@@ -581,32 +603,24 @@ function preloadAroundPage(force = false) {
     return
   }
 
-  // 只保留当前窗口内的预取图；窗口前后移动时立即中止已经跑远的请求。
-  for (const [preloadPage, image] of preloadImages) {
-    if (preloadPage < start || preloadPage > end || preloadPage === page.value) {
-      image.src = ''
-      preloadImages.delete(preloadPage)
-    }
-  }
-  for (let preloadPage = start; preloadPage <= end; preloadPage += 1) {
-    if (preloadPage === page.value || preloadImages.has(preloadPage)) {
-      continue
-    }
+  // 按离当前页由近到远排队；窗口移动时队列会取消已经跑远的请求并优先加载近页。
+  const requests: PrefetchRequest[] = []
+  for (const preloadPage of buildPrefetchPages(page.value, pages.value.length, ahead, behind)) {
     const target = pages.value[preloadPage - 1]
     if (target === undefined) {
       continue
     }
-    const image = new Image()
-    image.decoding = 'async'
-    // 下一张优先，远处预取降级，避免和当前可见页抢带宽。
-    const priority = preloadPage === page.value + 1 ? 'auto' : 'low'
-    ;(image as HTMLImageElement & { fetchPriority?: string }).fetchPriority = priority
-    image.src = target.url
-    preloadImages.set(preloadPage, image)
+    requests.push({
+      key: String(preloadPage),
+      url: target.url,
+      // 下一张优先，远处预取降级，避免和当前可见页抢带宽。
+      priority: preloadPage === page.value + 1 ? 'auto' : 'low',
+    })
   }
+  preloadQueue.update(requests)
   preloadWindowStart = start
   preloadWindowEnd = end
-  if (page.value >= pages.value.length - 2) {
+  if (shouldPrefetchNextChapter(page.value, pages.value.length)) {
     scheduleNextChapterPrefetch()
   }
 }
@@ -657,25 +671,26 @@ async function loadChapter(chapterId: number, targetPage?: number) {
   if (activeSession === undefined) {
     return
   }
+  loadController?.abort()
+  const controller = new AbortController()
+  loadController = controller
   const requestId = ++loadSeq
   loading.value = true
   error.value = ''
   progressOverride.value = undefined
   pages.value = []
+  const cached = prefetchedChapter?.chapterId === chapterId ? prefetchedChapter : undefined
+  cancelNextChapterPrefetch(true)
   clearPreloads()
   resetPageRetries()
   webtoonPageHeights.value = {}
-  const cached = prefetchedChapter?.chapterId === chapterId ? prefetchedChapter : undefined
-  if (prefetchedChapter !== undefined && cached === undefined) {
-    prefetchedChapter = undefined
-  }
   const requestedChapter = activeSession.comic.chapterInfos.find((chapter) => chapter.chapterId === chapterId)
   const requestedLocal = isChapterLocallyReadable(requestedChapter)
   try {
     // 页面清单和阅读进度互不依赖，并发请求减少一次往返等待。
     const pageListPromise = cached
       ? Promise.resolve({ pages: cached.pages, pageCount: cached.pages.length, source: cached.source })
-      : fetchChapterPages(activeSession.comic, chapterId)
+      : fetchChapterPages(activeSession.comic, chapterId, controller.signal)
     const [pageList, progress] = await Promise.all([
       pageListPromise,
       commands.getReadingProgress(activeSession.comic.id, chapterId).catch(() => null),
@@ -704,7 +719,7 @@ async function loadChapter(chapterId: number, targetPage?: number) {
       void persistProgress()
     }
   } catch (reason) {
-    if (requestId !== loadSeq) {
+    if (requestId !== loadSeq || controller.signal.aborted) {
       return
     }
     const text = errorMessage(reason, '加载章节失败')
@@ -721,6 +736,9 @@ async function loadChapter(chapterId: number, targetPage?: number) {
   } finally {
     if (requestId === loadSeq) {
       loading.value = false
+      if (loadController === controller) {
+        loadController = undefined
+      }
     }
   }
 }
@@ -1142,9 +1160,11 @@ onBeforeUnmount(() => {
   if (resizeFrame !== undefined) {
     window.cancelAnimationFrame(resizeFrame)
   }
+  loadSeq += 1
+  loadController?.abort()
+  loadController = undefined
+  cancelNextChapterPrefetch(true)
   clearPreloads()
-  prefetchedChapter = undefined
-  nextChapterPrefetch = undefined
   webtoonPageElements = []
 })
 </script>
@@ -1260,7 +1280,7 @@ onBeforeUnmount(() => {
               :src="pageImageUrl(item)"
               :alt="`第 ${item.page} 页`"
               class="block h-auto w-full select-none"
-              :loading="item.page <= 2 || Math.abs(item.page - page) <= 2 ? 'eager' : 'lazy'"
+              :loading="item.page <= 2 || item.page === page ? 'eager' : 'lazy'"
               :fetchpriority="item.page === page ? 'high' : 'auto'"
               decoding="async"
               draggable="false"

@@ -322,7 +322,10 @@ def smoke_online_reading(
     install_online_reader_mocks(page)
     login(page, base_url, username, password)
 
-    page.get_by_role("button", name="搜索").first.click()
+    # 手机端搜索页的提交按钮也叫“搜索”，这里明确点导航里的搜索标签，避免误点表单提交。
+    page.locator(
+        'aside button[title="搜索"]:visible, nav[aria-label="主导航"] button[aria-label="搜索"]:visible'
+    ).first.click()
     search_input = page.get_by_placeholder("搜索标题、作者或 JM 号")
     search_input.fill("在线冒烟漫画")
     search_input.press("Enter")
