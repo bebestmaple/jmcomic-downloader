@@ -1102,6 +1102,8 @@ async fn 在线阅读未下载章节不落盘并支持图片缓存() {
     for path in [
         "/api/v1/online/comics/0/chapters/1/pages",
         "/api/v1/online/comics/901/chapters/0/pages",
+        "/api/v1/online/comics/0/chapters/1/pages/1",
+        "/api/v1/online/comics/901/chapters/0/pages/1",
     ] {
         let response = mock.get(path, &cookie).await;
         assert_eq!(response.status, StatusCode::BAD_REQUEST, "{path}");

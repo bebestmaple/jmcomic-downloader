@@ -217,7 +217,7 @@ python3 scripts/coverage_gate.py target/coverage/lcov.info --min 99
 
 直接运行服务端时用 `PORT` 改端口，例如 `PORT=8080 cargo run -p jmcomic-server`；默认监听 `9063`。
 
-浏览器端冒烟与视觉回归测试（Playwright + Pillow，CI 的 `e2e` 任务会自动执行；覆盖桌面/手机视口与分数 DPR、登录、库存、阅读器、Webtoon 页间接缝像素检查、设置页存储概览、完整备份下载、库存删除）：
+浏览器端冒烟与视觉回归测试（Playwright + Pillow，CI 的 `e2e` 任务会自动执行；覆盖桌面/手机视口与分数 DPR、登录、库存、本地阅读器、未下载章节在线阅读与书架在线续读、Webtoon 页间接缝像素检查、设置页存储概览、完整备份下载、库存删除）：
 
 ```bash
 pnpm run build

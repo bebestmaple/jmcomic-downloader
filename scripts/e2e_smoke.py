@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""浏览器端冒烟测试：登录、本地库存、阅读器打开/退出、设置页存储概览与完整备份下载。
+"""浏览器端冒烟测试：登录、本地库存、阅读器打开/退出、在线阅读、设置页存储概览与完整备份下载。
 
 默认会启动本仓库编译好的后端二进制（target/debug/jmcomic-server），使用临时数据目录并
 自动写入一本带两页图片的测试漫画，然后分别以桌面（1440x900）和手机（390x844）视口访问。
+在线阅读流程由浏览器路由拦截模拟 JM 上游漫画详情和在线图片，进度仍写入真实后端数据库。
 也可以传入 --base-url 指向已运行的实例（此模式需要目标实例已有登录账号）。
 
 依赖：Python 3.9+、playwright 与 Pillow（`pip install playwright pillow && playwright install chromium`）、
@@ -223,6 +224,146 @@ def assert_webtoon_seam(page: Page, artifacts_dir: Path) -> None:
     page.get_by_role("button", name="退出阅读").wait_for(state="detached", timeout=10000)
 
 
+def install_online_reader_mocks(page: Page) -> None:
+    """拦截搜索/详情/在线图片请求，返回未下载漫画与在线页面；阅读进度仍走真实后端。"""
+    mock_comic = {
+        "id": 990099,
+        "name": "在线冒烟漫画",
+        "addtime": "2025-01-01",
+        "description": "在线阅读冒烟测试",
+        "total_views": "10",
+        "likes": "5",
+        "chapterInfos": [
+            {
+                "chapterId": 201,
+                "chapterTitle": "第1话",
+                "order": 1,
+                "isPdfExported": False,
+                "isCbzExported": False,
+                "isDownloaded": False,
+                "chapterDownloadDir": None,
+            },
+            {
+                "chapterId": 202,
+                "chapterTitle": "第2话",
+                "order": 2,
+                "isPdfExported": False,
+                "isCbzExported": False,
+                "isDownloaded": False,
+                "chapterDownloadDir": None,
+            },
+        ],
+        "series_id": "0",
+        "comment_total": "0",
+        "author": ["在线作者"],
+        "tags": ["在线"],
+        "works": [],
+        "actors": [],
+        "related_list": [],
+        "liked": False,
+        "is_favorite": False,
+        "is_aids": False,
+        "isDownloaded": False,
+        "comicDownloadDir": None,
+    }
+
+    def fulfill_json(route, payload) -> None:
+        route.fulfill(status=200, content_type="application/json", body=json.dumps(payload, ensure_ascii=False))
+
+    page.route("**/api/v1/jm/search**", lambda route: fulfill_json(route, {"Comic": mock_comic}))
+    page.route("**/api/v1/jm/comics/990099", lambda route: fulfill_json(route, mock_comic))
+
+    def handle_online_pages(route) -> None:
+        path = route.request.url.split("?", 1)[0]
+        chapter_id = int(path.split("/chapters/", 1)[1].split("/", 1)[0])
+        page_count = 3 if chapter_id == 201 else 2
+        fulfill_json(
+            route,
+            {
+                "pages": [
+                    {"page": index, "url": f"/mock-online/{chapter_id}/{index}.png?v=on1-e2e"}
+                    for index in range(1, page_count + 1)
+                ],
+                "pageCount": page_count,
+                "source": "online",
+            },
+        )
+
+    page.route(
+        lambda url: "/api/v1/online/comics/990099/chapters/" in url and url.split("?", 1)[0].endswith("/pages"),
+        handle_online_pages,
+    )
+
+    def handle_mock_image(route) -> None:
+        route.fulfill(status=200, content_type="image/png", body=TINY_PNG)
+
+    page.route(lambda url: "/mock-online/" in url or "/media/albums/" in url, handle_mock_image)
+
+
+def smoke_online_reading(
+    browser,
+    base_url: str,
+    username: str,
+    password: str,
+    label: str,
+    mobile: bool = False,
+) -> None:
+    """搜索未下载漫画 -> 在线读 -> 书架在线续读；同时校验手机/桌面布局无横向溢出。"""
+    viewport = {"width": 390, "height": 844} if mobile else {"width": 1440, "height": 900}
+    context = browser.new_context(
+        viewport=viewport,
+        is_mobile=mobile,
+        has_touch=mobile,
+        device_scale_factor=2.625 if mobile else 1.25,
+    )
+    page = context.new_page()
+    page_errors: list[str] = []
+    page.on("pageerror", lambda error: page_errors.append(str(error)))
+    install_online_reader_mocks(page)
+    login(page, base_url, username, password)
+
+    page.get_by_role("button", name="搜索").first.click()
+    search_input = page.get_by_placeholder("搜索标题、作者或 JM 号")
+    search_input.fill("在线冒烟漫画")
+    search_input.press("Enter")
+    page.get_by_text(re.compile(r"共 2 章 · 本地 0 章")).wait_for(timeout=15000)
+    assert_no_horizontal_overflow(page, f"{label}未下载漫画详情页")
+    assert page.get_by_role("button", name="在线阅读 第1话", exact=True).is_visible(), "未下载章节应显示在线读入口"
+    assert page.get_by_role("button", name="阅读 第1话", exact=True).count() == 0, "未下载章节不应显示本地阅读按钮"
+
+    page.get_by_role("button", name="在线阅读 第1话", exact=True).click()
+    page.get_by_role("button", name="退出阅读").wait_for(timeout=15000)
+    page.locator('[title="正在在线阅读，不会下载到本地"]').wait_for(timeout=15000)
+    page.wait_for_function(
+        """() => {
+          const image = document.querySelector('img[src*="/mock-online/201/1.png"]')
+          return image !== null && image.complete && image.naturalWidth > 0
+        }""",
+        timeout=15000,
+    )
+    assert_no_horizontal_overflow(page, f"{label}在线阅读器")
+
+    with page.expect_response(
+        lambda response: response.url.endswith("/api/v1/reading/progress") and response.request.method == "PUT",
+        timeout=15000,
+    ) as progress_info:
+        page.get_by_role("button", name="退出阅读").click()
+    assert progress_info.value.ok, "在线阅读退出时应成功保存进度"
+    page.get_by_role("button", name="退出阅读").wait_for(state="detached", timeout=10000)
+
+    page.get_by_role("button", name="书架").first.click()
+    shelf_item = page.locator('button[title="继续阅读 在线冒烟漫画：第1话"]')
+    shelf_item.wait_for(timeout=15000)
+    assert_no_horizontal_overflow(page, f"{label}书架在线续读")
+    shelf_item.click()
+    page.get_by_role("button", name="退出阅读").wait_for(timeout=15000)
+    page.locator('[title="正在在线阅读，不会下载到本地"]').wait_for(timeout=15000)
+    page.get_by_role("button", name="退出阅读").click()
+    page.get_by_role("button", name="退出阅读").wait_for(state="detached", timeout=10000)
+    assert not page_errors, f"页面脚本错误: {page_errors}"
+    context.close()
+
+
 def smoke_desktop(browser, base_url: str, username: str, password: str, downloads_dir: Path) -> None:
     """桌面视口（1.25 倍分数 DPR）：登录、库存、阅读器、Webtoon 接缝、设置页存储概览与完整备份下载。"""
     context = browser.new_context(viewport={"width": 1440, "height": 900}, device_scale_factor=1.25)
@@ -346,6 +487,10 @@ def main() -> int:
             try:
                 smoke_desktop(browser, base_url, args.username, args.password, artifacts_dir)
                 smoke_mobile(browser, base_url, args.username, args.password)
+                smoke_online_reading(browser, base_url, args.username, args.password, "桌面端")
+                smoke_online_reading(
+                    browser, base_url, args.username, args.password, "手机端", mobile=True
+                )
                 if args.base_url:
                     print("使用外部实例模式，跳过删除库存测试")
                 else:
@@ -358,7 +503,7 @@ def main() -> int:
                     )
             finally:
                 browser.close()
-        print(f"浏览器冒烟测试通过：桌面、手机、Webtoon 接缝与库存删除（{base_url}）")
+        print(f"浏览器冒烟测试通过：桌面、手机、Webtoon 接缝、在线阅读与库存删除（{base_url}）")
         return 0
     except PlaywrightTimeoutError as error:
         print(f"浏览器冒烟测试超时: {error}", file=sys.stderr)

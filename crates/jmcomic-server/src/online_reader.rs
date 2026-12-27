@@ -175,14 +175,20 @@ async fn load_online_chapter(
         .map_err(|err| AppError::from_eyre("获取在线章节失败", err))
 }
 
+/// 校验在线阅读接口的漫画与章节 ID。
+fn validate_online_ids(comic_id: i64, chapter_id: i64) -> ApiResult<()> {
+    if comic_id <= 0 || chapter_id <= 0 {
+        return Err(AppError::bad_request("漫画或章节 ID 无效"));
+    }
+    Ok(())
+}
+
 /// 在线章节页面清单。
 pub async fn pages(
     State(state): State<ServerState>,
     AxumPath((comic_id, chapter_id)): AxumPath<(i64, i64)>,
 ) -> ApiResult<axum::Json<PageList>> {
-    if comic_id <= 0 || chapter_id <= 0 {
-        return Err(AppError::bad_request("漫画或章节 ID 无效"));
-    }
+    validate_online_ids(comic_id, chapter_id)?;
     let chapter = load_online_chapter(&state, chapter_id).await?;
     let pages = chapter
         .specs
@@ -211,10 +217,11 @@ pub async fn pages(
 /// 在线单页图片：服务端代取上游图片、按需还原打散分块并返回同源响应。
 pub async fn page_image(
     State(state): State<ServerState>,
-    AxumPath((_comic_id, chapter_id, page)): AxumPath<(i64, i64, i64)>,
+    AxumPath((comic_id, chapter_id, page)): AxumPath<(i64, i64, i64)>,
     Query(query): Query<PageImageQuery>,
     headers: HeaderMap,
 ) -> ApiResult<Response> {
+    validate_online_ids(comic_id, chapter_id)?;
     if page <= 0 {
         return Err(AppError::not_found("页码不存在"));
     }
@@ -471,6 +478,22 @@ mod tests {
             .expect_err("加载失败应透传");
         assert!(failure.to_string().contains("上游失败"));
         assert!(cache.get(9).is_none());
+    }
+
+    /// 缓存锁中毒后仍能继续读写，不让单次 panic 永久拖垮在线阅读。
+    #[test]
+    fn cache_recovers_from_poisoned_lock() {
+        let cache = OnlineChapterCache::new(Duration::from_secs(60), 4);
+        let poisoned = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _guard = cache.entries.write().expect("获取写锁");
+            panic!("模拟持有缓存锁时 panic");
+        }));
+        assert!(poisoned.is_err());
+        assert!(cache.get(1).is_none());
+        cache.insert(1, Arc::new(chapter("1")));
+        assert!(cache.get(1).is_some());
+        cache.clear();
+        assert!(cache.get(1).is_none());
     }
 
     /// 版本号对章节、页码、文件名和分块数敏感。

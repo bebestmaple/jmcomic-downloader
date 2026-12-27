@@ -4,7 +4,11 @@ import { commands, type ChapterInfo, type Comic, type PageList } from '../bindin
 export function isChapterLocallyReadable(
   chapter: Pick<ChapterInfo, 'chapterDownloadDir' | 'isCbzExported'> | undefined,
 ): boolean {
-  return chapter !== undefined && (chapter.chapterDownloadDir != null || chapter.isCbzExported === true)
+  if (chapter === undefined) {
+    return false
+  }
+  const hasDownloadDir = typeof chapter.chapterDownloadDir === 'string' && chapter.chapterDownloadDir.trim() !== ''
+  return hasDownloadDir || chapter.isCbzExported === true
 }
 
 /**

@@ -28,6 +28,8 @@ describe('章节在线阅读选择', () => {
   it('只有下载目录或 CBZ 导出标记才算本地可读', () => {
     expect(isChapterLocallyReadable(undefined)).toBe(false)
     expect(isChapterLocallyReadable({ chapterDownloadDir: null, isCbzExported: false })).toBe(false)
+    expect(isChapterLocallyReadable({ chapterDownloadDir: '', isCbzExported: false })).toBe(false)
+    expect(isChapterLocallyReadable({ chapterDownloadDir: '   ', isCbzExported: false })).toBe(false)
     expect(isChapterLocallyReadable({ chapterDownloadDir: '/data/c1', isCbzExported: false })).toBe(true)
     expect(isChapterLocallyReadable({ chapterDownloadDir: null, isCbzExported: true })).toBe(true)
   })
