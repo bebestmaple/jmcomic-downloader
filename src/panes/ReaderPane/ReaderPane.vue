@@ -713,6 +713,8 @@ async function loadChapter(chapterId: number, targetPage?: number) {
       error.value = `${text}。文件可能已被移动或删除，返回本地库存刷新后再试`
     } else if (!requestedLocal && /没有可阅读/.test(text)) {
       error.value = `${text}，可能站点暂无图片或该章节暂不支持在线阅读`
+    } else if (!requestedLocal) {
+      error.value = `${text}，请确认 JM 登录状态与站点网络后重试`
     } else {
       error.value = text
     }
