@@ -33,6 +33,7 @@
 - 存储占用概览使用 `StorageCache`（`crates/jmcomic-server/src/storage.rs`，默认 TTL 60 秒）：首次同步扫描一次，过期后立即返回旧快照并在后台单飞刷新；清理缓存或删除库存后必须调用 `state.storage_cache.invalidate()`，失效前启动的刷新结果会被 generation 丢弃。概览同时通过 `fs2` 返回下载目录所在文件系统的总容量/可用容量，可用低于 10% 或 5 GiB 时标记 `lowSpace`。
 - 本地库存列表使用 `InventoryCache`（`crates/jmcomic-server/src/inventory.rs`，TTL 取 `dir_scan_cache_ttl_sec`，0 禁用缓存）：首次同步扫描，过期或失效后立即返回旧 JSON 并通过 `x-inventory-stale: 1` 通知前端，后台单飞刷新；创建下载任务、删除库存、保存扫描配置会主动失效，事件监听在下载完成及 CBZ/PDF 导出结束时失效。前端库存页首次加载后才显示全屏转圈，后续进入先展示已有列表并静默刷新，`stale=1` 时按递增间隔重拉；新增会改变库存文件结构的操作时记得调用 `state.inventory_cache.invalidate()`。
 - 响应安全头统一由 `router.rs::apply_security_headers` 写入，包含 `Content-Security-Policy`：脚本仅同源、样式放行内联（Vue/Naive UI）、图片放行同源/data/blob 及两个封面兜底域名 `cdn-msp2.jmapiproxy2.cc`、`cdn-msp.18comic.vip`；如新增外链资源域，必须同步更新 CSP 常量并跑浏览器冒烟。HSTS 不在应用内设置，由 HTTPS 反向代理负责。
+- 未下载章节在线阅读走 `online_reader.rs`：`GET /api/v1/online/comics/:comic_id/chapters/:chapter_id/pages` 返回清单（`source=online`），`GET .../pages/:page` 由服务端代取上游图片、按打散规则还原后返回同源图片；复用 `jmcomic_core::chapter_media`，不在 `downloads/` 或 `cache/` 落盘，也不创建下载任务。章节清单缓存在 `OnlineChapterCache`（10 分钟 TTL、最多 64 章、全局单飞加载），登录/清凭据/保存配置时随上游缓存一起清空；图片响应使用版本化 URL + ETag，条件请求返回 304 且不访问上游，上游并发上限 4，还原/转码复用共享转码并发限制器。
 - 选 SQLite 是因为单用户、零外部服务、备份就是一个文件；不要为“以后可能多用户”提前引入 MySQL/PostgreSQL 或 ORM。
 - 元数据不迁库，是为了让下载目录保持可移植：把旧桌面版的 `downloads` 直接挂进来就能扫描识别，不依赖数据库。
 - 启动路径与密钥来自环境变量，业务配置以 SQLite 中的值为准；设置页保存即写库并热更新，不需要重启。
@@ -60,7 +61,9 @@
 
 ### 阅读器决策
 
-- 章节优先读目录；目录不存在或没有图片时回退到 `exports/` 中同名 CBZ/ZIP。
+- 章节来源分三种：已下载目录、`exports/` 中同名 CBZ/ZIP、以及未下载章节的在线阅读（`source=online`）。前端统一用 `src/utils/chapter.ts::isChapterLocallyReadable` 判定本地可读：有 `chapterDownloadDir` 或 `isCbzExported` 走本地接口，否则走 `/api/v1/online/...`；章节列表展示全部章节，支持本地/在线章节连续切换。
+- 未下载章节在章节列表中显示“在线读”，漫画详情页顶部“开始阅读”在本地无章节时从第一话在线打开；阅读器底栏对在线来源显示“在线”标记，页面可正常使用翻页、Webtoon、预取、重试和进度保存，但不会落盘、不创建下载任务。
+- 继续阅读记录可来自本地或在线阅读：`reading_progress` 保存可选的 `comic_name`/`chapter_title`（schema v4，旧库自动补列并先备份），本地校验不可读时按名称回退为 `online=true` 的在线续读条目；书架点击在线条目会拉取上游漫画详情后打开阅读器。
 - 归档只读 ZIP 中央目录，单页按需解压，不整包展开；跳过 `ComicInfo.xml`、目录项和加密项；按归档内路径自然排序。
 - 图片转码默认关闭。开启后按浏览器 `Accept` 选择 WebP/JPEG/PNG，只有结果严格小于原图才写缓存，失败回退原图；服务端不做 AVIF 编码。
 - 转码并发按 CPU 核心数一半限制在 1–4；缓存有 TTL 和容量上限，属于可再生数据。
@@ -77,7 +80,7 @@
 ### 当前状态
 
 - 项目由 Tauri 桌面版改造而来；桌面壳、Tauri 命令和前端直连调用已移除，不要恢复。
-- `reader` 分支已具备：Web 登录、SQLite 配置与任务持久化、搜索/推荐/书架续读/收藏/每周、章节下载、CBZ/PDF 导出、库存扫描与删除（章节/整本/批量）、目录与 CBZ/ZIP 阅读、已下载漫画更新检查（只标注不下载）、存储概览（缓存 + 磁盘余量与低空间预警）、CSP 安全头、带 SHA-256 校验的备份与 `restore-backup` 命令、`LOW_RESOURCE_MODE` 低配预设、Playwright 冒烟与 Webtoon 接缝视觉回归、SSE 进度、Docker/GHCR 发布和完整目录文档。
+- `reader` 分支已具备：Web 登录、SQLite 配置与任务持久化、搜索/推荐/书架续读/收藏/每周、章节下载、CBZ/PDF 导出、库存扫描与删除（章节/整本/批量）、目录与 CBZ/ZIP 阅读、未下载章节在线阅读（不落盘、书架可续读）、已下载漫画更新检查（只标注不下载）、存储概览（缓存 + 磁盘余量与低空间预警）、CSP 安全头、带 SHA-256 校验的备份与 `restore-backup` 命令、`LOW_RESOURCE_MODE` 低配预设、Playwright 冒烟与 Webtoon 接缝视觉回归、SSE 进度、Docker/GHCR 发布和完整目录文档。
 - 质量目标是 99% 覆盖率；新增或修改逻辑必须补测试，不要以“历史代码没测”为理由跳过。前端用 `pnpm test`（Vitest，纯逻辑测试默认 node 环境；需要挂载组件的测试在文件首行写 `// @vitest-environment happy-dom`，用 `@vue/test-utils` 并 mock `bindings.ts`），后端用 `cargo test --workspace`。
 - 后端覆盖率门禁为 `mkdir -p target/coverage && cargo llvm-cov --workspace --lcov --output-path target/coverage/lcov.info --ignore-run-fail && python3 scripts/coverage_gate.py target/coverage/lcov.info --min 99`。统计口径排除 `test_support.rs` 测试夹具；确实不可达的防御分支（锁中毒、并发竞态、平台专属分支、日志宏多行续行、测试专用断言等）可在行尾加 `// coverage-exclude: 原因` 标注，禁止用它掩盖可测逻辑，能补测试的优先补测试。
 - 明确不做：多用户、文件浏览、桌面端、元数据入库、内置 HTTPS、AVIF 服务端编码。
@@ -94,6 +97,7 @@
 - 前端开发服务器代理到 `127.0.0.1:8080`，而服务端默认 `9063`；联调时显式 `PORT=8080`，否则代理打空。
 - 两个 Rust 库都启用了 `#![deny(missing_docs)]`，新增公开项必须写中文文档，否则编译失败。
 - 修改 DTO、枚举序列化名或接口路径时，必须同步 `src/bindings.ts`、相关页面和测试。
+- 未下载章节在线阅读的图片必须经服务端同源代理（不要在前端直接引用上游图片地址，CSP 只放行同源与封面 CDN）；在线章节分块还原与下载器共用 `jmcomic_core::chapter_media::restore_image_rgb` / `build_chapter_image_specs`，不要复制两套打散算法。
 - 删除库存只动下载目录，不动 `exports/`；不要为了“省事”把已导出归档一起删掉。阅读缓存和进度清理是删除流程的一部分，新增相关缓存时记得接入失效逻辑。
 - 章节目录是否“已下载”以可读性为准：至少包含一张非空的受支持图片（当前层普通文件）才算可读并写入 `chapterDownloadDir`/`isDownloaded`；空目录或仅有元数据时清空这两个字段但保留 `isCbzExported`/`isPdfExported` 标记，前端据此允许重新勾选下载，同时已导出的归档仍可阅读。库存扫描与阅读器共用 `jmcomic_core::utils::directory_has_readable_images` / `is_supported_image_path`，不要复制一套判定。
 - 存储概览、清理、删除库存与清配置缓存后要检查 `storage_cache` 失效；新增目录统计不要绕过 `StorageCache` 在请求线程同步遍历大目录。

@@ -238,7 +238,7 @@ pub async fn clear_jm_credentials(
     state.app.replace_config(config.clone());
     // 同时丢弃内存中的 JM Cookie，清除凭据后立即回到未登录状态。
     state.app.jm_client_ref().clear_session();
-    state.upstream_cache.clear();
+    state.clear_upstream_caches();
     let _ = state.db.record_audit(
         "jm_credentials_clear",
         &user.username,
@@ -283,7 +283,7 @@ pub async fn save_config(
 
     state.app.replace_config(new_config.clone());
     // 代理、登录凭据等配置变化后旧响应可能不再适用，直接清空上游缓存。
-    state.upstream_cache.clear();
+    state.clear_upstream_caches();
 
     if concurrency_changed {
         // 并发数不再需要重启：新任务立即按新上限排队，已下载中的任务不会被打断。
@@ -338,6 +338,7 @@ pub async fn jm_login(
             .map_err(|err| AppError::from_eyre("保存 JM 凭据失败", err))?; // coverage-exclude: JM 凭据保存失败的防御分支
         state.app.replace_config(config);
     }
+    state.clear_upstream_caches();
     Ok(Json(serde_json::to_value(profile)?))
 }
 
@@ -1029,7 +1030,7 @@ pub async fn sync_favorite_folder(State(state): State<ServerState>) -> ApiResult
             eyre!("两个请求都是`{:?}`操作", first.toggle_type),
         ));
     }
-    state.upstream_cache.clear();
+    state.clear_upstream_caches();
     Ok(StatusCode::NO_CONTENT)
 }
 

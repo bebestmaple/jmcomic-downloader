@@ -12,7 +12,8 @@
 | `routes.rs` | 配置、JM 代理、下载任务、库存、导出、日志、同步、存储接口 |
 | `backup.rs` | 完整备份清单 v2 与 SHA-256 校验、ZIP 构建、备份归档校验与原子恢复 |
 | `library.rs` | 本地库存删除：整本/章节目录校验与删除、活动任务拦截、进度/缓存清理、审计 |
-| `reader.rs` | 阅读页面清单、图片流、封面缩略图、转码缓存、阅读进度、继续阅读游标分页 |
+| `reader.rs` | 本地/归档阅读页面清单、图片流、封面缩略图、转码缓存、阅读进度、继续阅读游标分页 |
+| `online_reader.rs` | 未下载章节在线阅读：章节清单缓存、同源图片代理、打散还原与条件缓存、在线续读封面 |
 | `cache.rs` | 上游只读浏览接口的短 TTL 内存缓存（`UPSTREAM_CACHE_TTL_SEC`，默认 60 秒，0 禁用） |
 | `storage.rs` | 各数据目录存储占用统计、60 秒单飞缓存与文件系统磁盘余量/低空间判定 |
 | `inventory.rs` | 本地库存列表响应的 TTL 缓存、stale-while-revalidate 后台单飞刷新、下载/导出事件自动失效监听 |
@@ -30,9 +31,10 @@
 - 浏览器 -> `router` -> 认证层 -> handler -> core -> SQLite/文件系统。
 - 错误统一为 `{"error":{"code","message"}}`，不要返回裸字符串。
 - 配置保存在 SQLite；漫画元数据保持在下载目录的 `元数据.json`。
-- 阅读图片和封面缩略图缓存位于 `<data>/cache/reader-images`，可按 TTL/容量清理。
+- 阅读图片和封面缩略图缓存位于 `<data>/cache/reader-images`，可按 TTL/容量清理；在线阅读只做内存章节清单缓存和浏览器 HTTP 缓存，不写入磁盘缓存或 `downloads/`。
+- 在线阅读接口：`GET /api/v1/online/comics/:comic_id/chapters/:chapter_id/pages` 与 `GET .../pages/:page`；清单缓存 `state.online_reader_cache`（10 分钟 TTL、最多 64 章、单飞加载），登录/清凭据/保存配置调用 `state.clear_upstream_caches()` 一并清空。图片使用版本化 URL/ETag 与条件 304，上游拉取并发上限 4，分块还原与下载器共用 `jmcomic_core::chapter_media`。
 - 阅读器解析章节目录时复用 `jmcomic_core::utils::directory_has_readable_images`，页面清单跳过 0 字节图片；空目录不会被当作可读章节，导出标记保留后 CBZ/ZIP 仍可经导出目录回退阅读。
-- 继续阅读用 `(updated_at, comic_id)` 游标分页；接口返回 `items`/`hasMore`/`nextCursor`，不要改回 offset。
+- 继续阅读用 `(updated_at, comic_id)` 游标分页；接口返回 `items`/`hasMore`/`nextCursor`，不要改回 offset。`reading_progress.comic_name`/`chapter_title` 为 schema v4 新增列（旧库升级自动补列），本地不可读时据此生成 `online=true` 的在线续读条目。
 - 上游只读接口结果可进 `state.upstream_cache`；登录、清凭据、同步收藏夹、保存配置后要清空缓存，失败响应不缓存。
 - 完整备份接口 `/api/v1/admin/backup` 输出 ZIP（`manifest.json` + `db/jmcomic.db` + `secrets/jm.key`），不是裸 SQLite 文件；`manifest.json` 为 `formatVersion=2`，每个条目含 `sizeBytes` 与 `sha256`。恢复走 `bootstrap.rs::restore_backup_command` / `backup.rs::restore_backup_archive`，需要先停服获取实例锁，兼容 v1 旧归档。
 - 存储接口：`GET /api/v1/admin/storage` 返回各分区占用、下载目录所在磁盘容量与 `lowSpace` 标记；详情来自 `state.storage_cache`（60 秒 TTL，过期后台单飞刷新），清理缓存或删除漫画后要 `invalidate()`。`POST /api/v1/admin/storage/cleanup` 按当前保留策略手动清理并写审计。

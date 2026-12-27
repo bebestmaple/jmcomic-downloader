@@ -19,7 +19,7 @@ use tracing::warn;
 
 use crate::{
     auth::{self, require_auth},
-    library, reader, routes,
+    library, online_reader, reader, routes,
     state::ServerState,
 };
 
@@ -114,6 +114,14 @@ pub fn build_router(state: ServerState) -> Router {
         .route(
             "/api/v1/library/comics/:comic_id/chapters/:chapter_id/pages/:page",
             get(reader::page_image),
+        )
+        .route(
+            "/api/v1/online/comics/:comic_id/chapters/:chapter_id/pages",
+            get(online_reader::pages),
+        )
+        .route(
+            "/api/v1/online/comics/:comic_id/chapters/:chapter_id/pages/:page",
+            get(online_reader::page_image),
         )
         .route(
             "/api/v1/reading/progress",

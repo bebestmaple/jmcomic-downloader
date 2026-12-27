@@ -1,4 +1,5 @@
 import type { Comic, ComicUpdateStatus } from '../../bindings.ts'
+import { isChapterLocallyReadable } from '../../utils/chapter.ts'
 
 /**
  * 把时间戳格式化成“多久之前”的简短文案。
@@ -69,7 +70,7 @@ export function countFailed(statuses: Iterable<ComicUpdateStatus>): number {
 /** 统计一本漫画已经落盘的章节数：目录下载完成或已导出 CBZ 都算。 */
 export function localDownloadedChapters(comic: Comic): number {
   return comic.chapterInfos.filter(
-    (chapter) => chapter.chapterDownloadDir != null || chapter.isCbzExported === true,
+    (chapter) => isChapterLocallyReadable(chapter),
   ).length
 }
 

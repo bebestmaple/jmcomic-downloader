@@ -13,6 +13,8 @@ pub mod error;
 pub mod inventory;
 pub mod library;
 pub mod maintenance;
+/// 在线阅读：章节图片清单缓存与同源图片代理。
+pub mod online_reader;
 pub mod reader;
 pub mod router;
 /// HTTP 路由处理函数。

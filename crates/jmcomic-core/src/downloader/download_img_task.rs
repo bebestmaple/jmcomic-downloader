@@ -13,18 +13,20 @@ use bytes::Bytes;
 use eyre::WrapErr;
 use image::codecs::png;
 use image::codecs::png::PngEncoder;
-use image::{ImageFormat, RgbImage};
+use image::ImageFormat;
 use tokio::{
     sync::{watch, OwnedSemaphorePermit},
     time::sleep,
 };
 use tracing::instrument;
 
+pub use crate::chapter_media::calculate_block_num;
+
 use crate::{
+    chapter_media::restore_image_rgb,
     downloader::{download_task::DownloadTask, download_task_state::DownloadTaskState},
     extensions::{AppHandleExt, EyreReportToMessage},
     types::DownloadFormat,
-    utils,
 };
 
 /// 单张图片下载任务，负责下载、解密、转码和原子落盘。
@@ -267,24 +269,6 @@ async fn handle_delete_receiver_change(permit: &mut Option<OwnedSemaphorePermit>
     tracing::trace!("图片取消下载");
 }
 
-/// 按打散 ID、图片 ID 和文件名计算分块数量。
-pub fn calculate_block_num(scramble_id: i64, id: i64, filename: &str) -> u32 {
-    if id < scramble_id {
-        0
-    } else if id < 268_850 {
-        10
-    } else {
-        let x = if id < 421_926 { 10 } else { 8 };
-        let s = format!("{id}{filename}");
-        let s = utils::md5_hex(&s);
-        // md5十六进制字符串一定非空且只包含ASCII字符，直接取最后一个字节即可。
-        let mut block_num = u32::from(*s.as_bytes().last().unwrap());
-        block_num %= x;
-        block_num = block_num * 2 + 2;
-        block_num
-    }
-}
-
 #[instrument(
     level = "error",
     skip_all,
@@ -322,14 +306,7 @@ async fn save_img(
     // 避免在 rayon 工作线程里做阻塞文件IO，也避免在 Tokio 工作线程里做CPU密集解码。
     let process_img = move || -> eyre::Result<Vec<u8>> {
         let _enter = current_span.enter();
-        let mut src_img = image::load_from_memory_with_format(&src_img_data, src_format)
-            .wrap_err("解码图片失败")?
-            .into_rgb8();
-
-        if block_num != 0 {
-            // 原地反转块顺序，省掉第二张完整图片的分配和拷贝
-            stitch_img_in_place(&mut src_img, block_num);
-        }
+        let src_img = restore_image_rgb(&src_img_data, src_format, block_num)?;
 
         let mut dst_img_data = Vec::new();
         match download_format {
@@ -385,54 +362,6 @@ async fn write_atomic(save_path: &Path, data: &[u8]) -> eyre::Result<()> {
         ));
     }
     Ok(())
-}
-
-/// 原地按原来的“从最后一块到第一块”的顺序重排图片。
-///
-/// 原实现为每个块计算源/目标行区间并复制到一张新图；这里先整图上下翻转，
-/// 再把每个块内部翻转，结果与原实现逐字节一致，但只需要一行交换缓冲。
-fn stitch_img_in_place(src_img: &mut RgbImage, block_num: u32) {
-    let (width, height) = src_img.dimensions();
-    if block_num <= 1 || width == 0 || height == 0 {
-        return;
-    }
-
-    let remainder_height = height % block_num;
-    let block_height = height / block_num;
-    let row_bytes = width as usize * 3;
-    let data = src_img.as_mut();
-
-    reverse_rows(data, 0, height, row_bytes);
-
-    let mut y = 0;
-    for i in 0..block_num {
-        let rows = if i == 0 {
-            block_height + remainder_height
-        } else {
-            block_height
-        };
-        reverse_rows(data, y, rows, row_bytes);
-        y += rows;
-    }
-}
-
-/// 原地反转从`start_row`开始的`rows`行，使用`swap_with_slice`逐行交换。
-fn reverse_rows(data: &mut [u8], start_row: u32, rows: u32, row_bytes: usize) {
-    if rows <= 1 {
-        return;
-    }
-
-    let mut top = start_row as usize;
-    let mut bottom = top + rows as usize - 1;
-
-    while top < bottom {
-        let top_start = top * row_bytes;
-        let bottom_start = bottom * row_bytes;
-        let (left, right) = data.split_at_mut(bottom_start);
-        left[top_start..top_start + row_bytes].swap_with_slice(&mut right[..row_bytes]);
-        top += 1;
-        bottom -= 1;
-    }
 }
 
 #[cfg(test)]
@@ -558,30 +487,6 @@ mod unit_tests {
         assert!(!dir.path().join("0001.jpg.part").exists());
     }
 
-    /// 分块拼接按“整图翻转 + 块内翻转”还原，并忽略非法分块数。
-    #[test]
-    fn stitch_img_in_place_restores_block_order() {
-        let mut img = RgbImage::new(1, 6);
-        for y in 0..6 {
-            img.put_pixel(0, y, Rgb([y as u8, 0, 0]));
-        }
-        stitch_img_in_place(&mut img, 3);
-        let rows: Vec<u8> = (0..6).map(|y| img.get_pixel(0, y).0[0]).collect();
-        assert_eq!(rows, vec![4, 5, 2, 3, 0, 1]);
-
-        let mut untouched = RgbImage::new(1, 4);
-        for y in 0..4 {
-            untouched.put_pixel(0, y, Rgb([y as u8, 0, 0]));
-        }
-        stitch_img_in_place(&mut untouched, 1);
-        let rows: Vec<u8> = (0..4).map(|y| untouched.get_pixel(0, y).0[0]).collect();
-        assert_eq!(rows, vec![0, 1, 2, 3]);
-
-        let mut data = vec![0u8; 6];
-        reverse_rows(&mut data, 0, 1, 3);
-        assert_eq!(data, vec![0u8; 6]);
-    }
-
     /// 状态变化在暂停/失败时释放并发许可，运行中保持许可。
     #[tokio::test]
     async fn state_change_releases_permit_only_when_not_running() {
@@ -615,15 +520,5 @@ mod unit_tests {
         handle_delete_receiver_change(&mut permit).await;
         let mut empty = None;
         handle_delete_receiver_change(&mut empty).await;
-    }
-    /// 分块数量：未混淆、固定 10 块、按 MD5 取模的 10/8 块分支。
-    #[test]
-    fn calculate_block_num_covers_scramble_ranges() {
-        assert_eq!(calculate_block_num(1_000_000, 100, "0001.jpg"), 0);
-        assert_eq!(calculate_block_num(0, 268_849, "0001.jpg"), 10);
-        let value = calculate_block_num(0, 300_000, "0001.jpg");
-        assert!((2..=20).contains(&value) && value.is_multiple_of(2));
-        let value = calculate_block_num(0, 500_000, "0001.jpg");
-        assert!((2..=16).contains(&value) && value.is_multiple_of(2));
     }
 }

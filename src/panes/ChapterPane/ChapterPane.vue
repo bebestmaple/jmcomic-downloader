@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { commands } from '../../bindings.ts'
+import { isChapterLocallyReadable } from '../../utils/chapter.ts'
 import { useStore } from '../../store.ts'
 import ChapterDownloadPanel from './components/ChapterDownloadPanel.vue'
 import ChapterExportPanel from './components/ChapterExportPanel.vue'
@@ -28,9 +29,7 @@ const authorText = computed(() => store.pickedComic?.author.join(' / ') || '未�
 const tags = computed(() => store.pickedComic?.tags.slice(0, 5) ?? [])
 const downloadedChapterCount = computed(
   () =>
-    store.pickedComic?.chapterInfos.filter(
-      (chapter) => chapter.chapterDownloadDir != null || chapter.isCbzExported === true,
-    ).length ?? 0,
+    store.pickedComic?.chapterInfos.filter((chapter) => isChapterLocallyReadable(chapter)).length ?? 0,
 )
 const coverSrc = computed(() => {
   if (store.pickedComic === undefined) {
@@ -40,24 +39,20 @@ const coverSrc = computed(() => {
     ? `https://cdn-msp2.jmapiproxy2.cc/media/albums/${store.pickedComic.id}_3x4.jpg`
     : `/api/v1/library/comics/${store.pickedComic.id}/cover`
 })
-const firstDownloadedChapter = computed(() => {
-  return store.pickedComic?.chapterInfos
-    .filter(
-      (chapter) => chapter.chapterDownloadDir != null || chapter.isCbzExported === true,
-    )
-    .slice()
-    .sort((left, right) => left.order - right.order)[0]
-})
+const orderedChapters = computed(() =>
+  (store.pickedComic?.chapterInfos ?? []).slice().sort((left, right) => left.order - right.order),
+)
+const firstReadableChapter = computed(
+  () => orderedChapters.value.find((chapter) => isChapterLocallyReadable(chapter)) ?? orderedChapters.value[0],
+)
 
-/** 打开当前漫画的阅读入口。 */
+/** 打开当前漫画的阅读入口：优先本地已下载章节，否则从第一话在线阅读。 */
 function startReading() {
-  if (store.pickedComic === undefined || firstDownloadedChapter.value === undefined) {
-    message.warning('还没有可阅读的章节')
+  if (store.pickedComic === undefined || firstReadableChapter.value === undefined) {
+    message.warning('这本漫画还没有章节')
     return
   }
-  if (!store.openReader(store.pickedComic, firstDownloadedChapter.value.chapterId, 0)) {
-    message.warning('这一话尚未下载或导出')
-  }
+  store.openReader(store.pickedComic, firstReadableChapter.value.chapterId, 0)
 }
 
 const backLabel = computed(() => {
@@ -104,10 +99,10 @@ async function reloadPickedComic() {
         返回{{ backLabel }}
       </n-button>
       <span v-if="store.pickedComic !== undefined" class="truncate text-[12px] text-[#9aa4b2]">
-        共 {{ store.pickedComic.chapterInfos.length }} 章 · 可阅读 {{ downloadedChapterCount }} 章
+        共 {{ store.pickedComic.chapterInfos.length }} 章 · 本地 {{ downloadedChapterCount }} 章
       </span>
       <n-button
-        v-if="firstDownloadedChapter !== undefined"
+        v-if="firstReadableChapter !== undefined"
         class="ml-auto shrink-0"
         size="small"
         type="primary"

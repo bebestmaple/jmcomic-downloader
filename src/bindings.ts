@@ -223,17 +223,21 @@ async deleteDownloadedComic(comicId: number) : Promise<DeleteDownloadResult> {
 async deleteDownloadedChapter(comicId: number, chapterId: number) : Promise<DeleteDownloadResult> {
     return await TAURI_INVOKE("delete_downloaded_chapter", { comicId, chapterId });
 },
-/** 获取章节阅读页清单。 */
+/** 获取本地已下载/归档章节的阅读页清单。 */
 async getReaderPages(comicId: number, chapterId: number) : Promise<PageList> {
     return await TAURI_INVOKE("get_reader_pages", { comicId, chapterId });
+},
+/** 获取未下载章节的在线阅读页清单，不会创建下载任务。 */
+async getOnlineReaderPages(comicId: number, chapterId: number) : Promise<PageList> {
+    return await TAURI_INVOKE("get_online_reader_pages", { comicId, chapterId });
 },
 /** 读取指定章节的阅读进度。 */
 async getReadingProgress(comicId: number, chapterId: number) : Promise<ReadingProgress | null> {
     return await TAURI_INVOKE("get_reading_progress", { comicId, chapterId });
 },
-/** 保存指定章节的阅读进度。 */
-async saveReadingProgress(comicId: number, chapterId: number, page: number, pageCount: number, completed?: boolean) : Promise<ReadingProgress> {
-    return await TAURI_INVOKE("save_reading_progress", { comicId, chapterId, page, pageCount, completed });
+/** 保存指定章节的阅读进度，可附带续读所需的漫画与章节名称。 */
+async saveReadingProgress(comicId: number, chapterId: number, page: number, pageCount: number, completed?: boolean, comicName?: string, chapterTitle?: string) : Promise<ReadingProgress> {
+    return await TAURI_INVOKE("save_reading_progress", { comicId, chapterId, page, pageCount, completed, comicName, chapterTitle });
 },
 /** 获取最近阅读列表，使用游标分页。 */
 async getContinueReading(limit = 12, cursor?: string) : Promise<ContinueReadingPage> {
@@ -538,11 +542,11 @@ export type CleanupReport = { orphanTempDirs: number; tempFiles: number; exportF
 /** 阅读器单页信息。 */
 export type PageInfo = { page: number; url: string }
 /** 章节阅读页清单。 */
-export type PageList = { pages: PageInfo[]; pageCount: number; source: "directory" | "archive" }
+export type PageList = { pages: PageInfo[]; pageCount: number; source: "directory" | "archive" | "online" }
 /** 章节阅读进度。 */
 export type ReadingProgress = { comicId: number; chapterId: number; page: number; pageCount: number; completed: boolean; updatedAt: number }
 /** 继续阅读条目。 */
-export type ContinueReadingItem = { comicId: number; comicName: string; coverUrl: string; chapterId: number; chapterTitle: string; page: number; pageCount: number; updatedAt: number }
+export type ContinueReadingItem = { comicId: number; comicName: string; coverUrl: string; chapterId: number; chapterTitle: string; page: number; pageCount: number; updatedAt: number; online: boolean }
 /** 继续阅读分页结果。 */
 export type ContinueReadingPage = { items: ContinueReadingItem[]; hasMore: boolean; nextCursor?: string }
 
@@ -594,8 +598,9 @@ function commandSpec(command: string, args: any): RequestSpec {
     case "get_downloaded_updates": return { method: "GET", path: "/api/v1/downloaded/updates" }
     case "get_library_comic": return { method: "GET", path: `/api/v1/library/comics/${a.comicId}` }
     case "get_reader_pages": return { method: "GET", path: `/api/v1/library/comics/${a.comicId}/chapters/${a.chapterId}/pages` }
+    case "get_online_reader_pages": return { method: "GET", path: `/api/v1/online/comics/${a.comicId}/chapters/${a.chapterId}/pages` }
     case "get_reading_progress": return { method: "GET", path: "/api/v1/reading/progress", query: { comicId: a.comicId, chapterId: a.chapterId } }
-    case "save_reading_progress": return { method: "PUT", path: "/api/v1/reading/progress", body: { comicId: a.comicId, chapterId: a.chapterId, page: a.page, pageCount: a.pageCount, completed: a.completed } }
+    case "save_reading_progress": return { method: "PUT", path: "/api/v1/reading/progress", body: { comicId: a.comicId, chapterId: a.chapterId, page: a.page, pageCount: a.pageCount, completed: a.completed, comicName: a.comicName, chapterTitle: a.chapterTitle } }
     case "get_continue_reading": return { method: "GET", path: "/api/v1/reading/continue", query: { limit: a.limit, cursor: a.cursor } }
     case "export_cbz": return { method: "POST", path: "/api/v1/exports/cbz", body: { comic: a.comic } }
     case "export_pdf": return { method: "POST", path: "/api/v1/exports/pdf", body: { comic: a.comic } }

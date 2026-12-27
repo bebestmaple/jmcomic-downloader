@@ -64,11 +64,10 @@ export const useStore = defineStore('store', () => {
   const continueReading = ref<ContinueReadingItem[]>([])
   const readerSession = ref<ReaderSession>()
 
-  /** 打开阅读会话；章节必须已下载或已导出 CBZ，否则返回 `false`。 */
+  /** 打开阅读会话；未下载章节会自动走在线阅读，章节不存在时返回 `false`。 */
   function openReader(comic: Comic, chapterId: number, page = 1): boolean {
     const chapter = comic.chapterInfos.find((item) => item.chapterId === chapterId)
-    const readable = chapter !== undefined && (chapter.chapterDownloadDir != null || chapter.isCbzExported === true)
-    if (!readable) {
+    if (chapter === undefined) {
       return false
     }
     readerSession.value = {

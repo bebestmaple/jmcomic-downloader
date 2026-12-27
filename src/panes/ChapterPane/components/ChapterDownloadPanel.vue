@@ -7,6 +7,7 @@ import { DropdownOption, NButton, NCheckbox, NDropdown, NIcon, NPopconfirm, NRad
 import { ChapterPaneMode } from '../ChapterPane.vue'
 import { PhBookOpen, PhTrash } from '@phosphor-icons/vue'
 import { formatBytes } from '../../../utils/formatBytes.ts'
+import { isChapterLocallyReadable } from '../../../utils/chapter.ts'
 
 type State = DownloadTaskState | 'Idle'
 
@@ -192,11 +193,6 @@ function isDownloadedChapter(chapter: ChapterInfo) {
   return chapter.isDownloaded === true
 }
 
-/** 判断章节是否可以打开阅读器。 */
-function isReadableChapter(chapter: ChapterInfo) {
-  return chapter.chapterDownloadDir != null || chapter.isCbzExported === true
-}
-
 /** 判断章节是否允许选择下载。 */
 function isChapterSelectable(chapter: ChapterInfo) {
   return !isDownloadingChapter(chapter) && !isDownloadedChapter(chapter)
@@ -230,14 +226,12 @@ async function deleteChapter(chapter: ChapterInfo) {
   }
 }
 
-/** 打开章节阅读器。 */
+/** 打开章节阅读器；未下载章节会自动走在线阅读。 */
 function openReader(chapter: ChapterInfo) {
   if (store.pickedComic === undefined) {
     return
   }
-  if (!store.openReader(store.pickedComic, chapter.chapterId, 0)) {
-    message.warning('这一话尚未下载或导出')
-  }
+  store.openReader(store.pickedComic, chapter.chapterId, 0)
 }
 
 const ChapterCheckbox = defineComponent({
@@ -275,7 +269,7 @@ const ChapterCheckbox = defineComponent({
           label={props.chapter.chapterTitle}
           disabled={!isChapterSelectable(props.chapter)}
         />
-        {isReadableChapter(props.chapter) && (
+        {isChapterLocallyReadable(props.chapter) && (
           <NButton
             size="tiny"
             quaternary
@@ -292,6 +286,20 @@ const ChapterCheckbox = defineComponent({
                 </NIcon>
               ),
             }}
+          </NButton>
+        )}
+        {!isChapterLocallyReadable(props.chapter) && (
+          <NButton
+            class="shrink-0"
+            size="tiny"
+            quaternary
+            type="primary"
+            aria-label={`在线阅读 ${props.chapter.chapterTitle}`}
+            onClick={(event: MouseEvent) => {
+              event.stopPropagation()
+              openReader(props.chapter)
+            }}>
+            在线读
           </NButton>
         )}
         {isDownloadedChapter(props.chapter) && (

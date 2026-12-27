@@ -9,7 +9,7 @@ use jmcomic_core::{
     types::{ChapterInfo, Comic},
 };
 
-use crate::test_support::{TestServer, ADMIN_PASSWORD, ADMIN_USER};
+use crate::test_support::{MockServer, TestServer, ADMIN_PASSWORD, ADMIN_USER};
 
 /// 把文件路径编码为可放入 URL 的形式。
 fn encode_path(path: &std::path::Path) -> String {
@@ -981,6 +981,258 @@ async fn 继续阅读支持游标分页() {
         .get("/api/v1/reading/continue?cursor=bad", &cookie)
         .await;
     assert_eq!(response.status, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+/// 集成测试：未下载章节可在线阅读，不创建下载文件或任务，并复用缓存与还原逻辑。
+async fn 在线阅读未下载章节不落盘并支持图片缓存() {
+    use axum::http::header;
+    use jmcomic_core::test_support::pin_image_base;
+
+    let mock = MockServer::new();
+    let _guard = pin_image_base(&mock.site);
+    let cookie = mock.login_cookie().await;
+    assert!(mock.download_dir().read_dir().unwrap().next().is_none());
+
+    let response = mock
+        .get("/api/v1/online/comics/901/chapters/1/pages", &cookie)
+        .await;
+    assert_eq!(response.status, StatusCode::OK);
+    let page_list = response.json();
+    assert_eq!(page_list["source"], "online");
+    assert_eq!(page_list["pageCount"], 3);
+    let pages = page_list["pages"].as_array().unwrap();
+    assert_eq!(pages.len(), 3);
+    assert_eq!(pages[0]["page"], 1);
+    assert!(pages[0]["url"]
+        .as_str()
+        .unwrap()
+        .starts_with("/api/v1/online/comics/901/chapters/1/pages/1?v="));
+    assert_eq!(mock.site.count("/chapter"), 1);
+    assert_eq!(mock.site.count("/chapter_view_template"), 1);
+
+    // 同一章节重复获取清单命中缓存，不再请求上游章节接口。
+    let cached = mock
+        .get("/api/v1/online/comics/901/chapters/1/pages", &cookie)
+        .await;
+    assert_eq!(cached.status, StatusCode::OK);
+    assert_eq!(mock.site.count("/chapter"), 1);
+
+    let first_url = pages[0]["url"].as_str().unwrap().to_string();
+    let image = mock.get(&first_url, &cookie).await;
+    assert_eq!(image.status, StatusCode::OK);
+    assert_eq!(image.header("content-type").as_deref(), Some("image/png"));
+    assert_eq!(
+        image.header("content-disposition").as_deref(),
+        Some("inline")
+    );
+    assert!(image.header("cache-control").unwrap().contains("immutable"));
+    let etag = image.header("etag").expect("应返回 ETag");
+    assert_eq!(
+        image::guess_format(&image.body).unwrap(),
+        image::ImageFormat::Png
+    );
+    assert_eq!(mock.site.count("/media/photos/1/0001.webp"), 1);
+
+    // 条件请求直接返回 304，不触发上游图片下载。
+    let conditional = mock
+        .send(
+            Request::get(&first_url)
+                .header("cookie", &cookie)
+                .header(header::IF_NONE_MATCH.as_str(), &etag)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(conditional.status, StatusCode::NOT_MODIFIED);
+    assert!(conditional.body.is_empty());
+    assert_eq!(mock.site.count("/media/photos/1/0001.webp"), 1);
+
+    // 没有版本参数时使用短缓存，便于手动访问或缓存失效后重新校验。
+    let unversioned = mock
+        .get("/api/v1/online/comics/901/chapters/1/pages/1", &cookie)
+        .await;
+    assert_eq!(unversioned.status, StatusCode::OK);
+    assert!(unversioned
+        .header("cache-control")
+        .unwrap()
+        .contains("max-age=600"));
+    assert_eq!(mock.site.count("/media/photos/1/0001.webp"), 2);
+
+    // GIF 不参与还原，原样返回。
+    let gif_url = pages[2]["url"].as_str().unwrap().to_string();
+    let gif = mock.get(&gif_url, &cookie).await;
+    assert_eq!(gif.status, StatusCode::OK);
+    assert_eq!(gif.header("content-type").as_deref(), Some("image/gif"));
+    assert_eq!(
+        image::guess_format(&gif.body).unwrap(),
+        image::ImageFormat::Gif
+    );
+
+    // 有打散分块数时走解码还原与重新编码分支。
+    mock.site.set_scramble_id(0);
+    let scrambled = mock
+        .get("/api/v1/online/comics/901/chapters/2/pages", &cookie)
+        .await;
+    assert_eq!(scrambled.status, StatusCode::OK);
+    let scrambled_url = scrambled.json()["pages"][0]["url"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let restored = mock.get(&scrambled_url, &cookie).await;
+    assert_eq!(restored.status, StatusCode::OK);
+    assert_eq!(
+        restored.header("content-type").as_deref(),
+        Some("image/png")
+    );
+    assert_eq!(
+        image::guess_format(&restored.body).unwrap(),
+        image::ImageFormat::Png
+    );
+    assert_eq!(mock.site.count("/media/photos/2/0001.webp"), 1);
+
+    // 页码越界、非法 ID、空章节与上游异常均返回明确错误。
+    for path in [
+        "/api/v1/online/comics/901/chapters/1/pages/9",
+        "/api/v1/online/comics/901/chapters/1/pages/0",
+    ] {
+        let response = mock.get(path, &cookie).await;
+        assert_eq!(response.status, StatusCode::NOT_FOUND, "{path}");
+    }
+    for path in [
+        "/api/v1/online/comics/0/chapters/1/pages",
+        "/api/v1/online/comics/901/chapters/0/pages",
+    ] {
+        let response = mock.get(path, &cookie).await;
+        assert_eq!(response.status, StatusCode::BAD_REQUEST, "{path}");
+    }
+
+    // 上游图片请求失败时返回明确错误，不把错误页当作图片缓存。
+    mock.site
+        .set_status("/media/photos/5/0001.webp", 404, "not found");
+    let failed_pages = mock
+        .get("/api/v1/online/comics/901/chapters/5/pages", &cookie)
+        .await;
+    let failed_url = failed_pages.json()["pages"][0]["url"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let failed_image = mock.get(&failed_url, &cookie).await;
+    assert_eq!(failed_image.status, StatusCode::BAD_REQUEST);
+    assert!(failed_image.json()["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("获取在线图片失败"));
+
+    mock.site.set_images(&["说明.txt"]);
+    let empty = mock
+        .get("/api/v1/online/comics/901/chapters/3/pages", &cookie)
+        .await;
+    assert_eq!(empty.status, StatusCode::OK);
+    assert_eq!(empty.json()["pageCount"], 0);
+    let missing_page = mock
+        .get("/api/v1/online/comics/901/chapters/3/pages/1", &cookie)
+        .await;
+    assert_eq!(missing_page.status, StatusCode::NOT_FOUND);
+
+    mock.site.set_status("/chapter", 500, "");
+    let failed = mock
+        .get("/api/v1/online/comics/901/chapters/4/pages", &cookie)
+        .await;
+    assert_eq!(failed.status, StatusCode::BAD_REQUEST);
+    assert!(failed.json()["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("获取在线章节失败"));
+
+    // 在线阅读不得产生下载文件或下载任务。
+    assert!(mock.download_dir().read_dir().unwrap().next().is_none());
+    let tasks = mock.get("/api/v1/download-tasks", &cookie).await;
+    assert_eq!(tasks.json(), serde_json::json!([]));
+
+    // 在线阅读进度带漫画和章节名称时，可进入书架续读。
+    let response = mock
+        .json(
+            "PUT",
+            "/api/v1/reading/progress",
+            &cookie,
+            serde_json::json!({
+                "comicId": 777,
+                "chapterId": 1,
+                "page": 1,
+                "pageCount": 3,
+                "comicName": "在线测试漫画",
+                "chapterTitle": "第1话"
+            }),
+        )
+        .await;
+    assert_eq!(response.status, StatusCode::OK);
+    let continue_page = mock.get("/api/v1/reading/continue", &cookie).await;
+    let continue_json = continue_page.json();
+    let items = continue_json["items"].as_array().unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0]["online"], true);
+    assert_eq!(items[0]["comicName"], "在线测试漫画");
+    assert_eq!(items[0]["chapterTitle"], "第1话");
+    assert_eq!(items[0]["page"], 1);
+    assert!(items[0]["coverUrl"]
+        .as_str()
+        .unwrap()
+        .ends_with("/777_3x4.jpg"));
+
+    // 后续进度更新未带名称时保留上一次的续读元数据。
+    let response = mock
+        .json(
+            "PUT",
+            "/api/v1/reading/progress",
+            &cookie,
+            serde_json::json!({
+                "comicId": 777,
+                "chapterId": 1,
+                "page": 2,
+                "pageCount": 3
+            }),
+        )
+        .await;
+    assert_eq!(response.status, StatusCode::OK);
+    let continue_page = mock.get("/api/v1/reading/continue", &cookie).await;
+    let items = continue_page.json()["items"].as_array().unwrap().clone();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0]["page"], 2);
+    assert_eq!(items[0]["chapterTitle"], "第1话");
+
+    // 名称过长会被拒绝，空白名称按未提供处理。
+    let too_long = "漫".repeat(513);
+    let response = mock
+        .json(
+            "PUT",
+            "/api/v1/reading/progress",
+            &cookie,
+            serde_json::json!({
+                "comicId": 777,
+                "chapterId": 1,
+                "page": 2,
+                "pageCount": 3,
+                "comicName": too_long
+            }),
+        )
+        .await;
+    assert_eq!(response.status, StatusCode::BAD_REQUEST);
+    let response = mock
+        .json(
+            "PUT",
+            "/api/v1/reading/progress",
+            &cookie,
+            serde_json::json!({
+                "comicId": 777,
+                "chapterId": 1,
+                "page": 2,
+                "pageCount": 3,
+                "chapterTitle": "   "
+            }),
+        )
+        .await;
+    assert_eq!(response.status, StatusCode::OK);
 }
 
 #[tokio::test]

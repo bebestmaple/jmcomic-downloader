@@ -13,6 +13,7 @@ function item(comicId: number, chapterId: number, page = 1): ContinueReadingItem
     page,
     pageCount: 10,
     updatedAt: 1_700_000_000,
+    online: false,
   }
 }
 

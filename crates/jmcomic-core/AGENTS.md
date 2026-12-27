@@ -5,6 +5,7 @@
 ## 功能模块
 
 - `src/jm_client.rs` / `src/api_failover.rs`：JM 上游接口、签名、Cookie、域名故障转移与重试。
+- `src/chapter_media.rs`：章节图片清单过滤/URL 组装/打散分块计算，以及 `restore_image_rgb` 打散还原；下载器和在线阅读共用，不要各自复制实现。
 - `src/downloader/`：下载任务队列、章节任务、单图下载、并发控制、暂停/恢复与持久化。
 - `src/export/`：CBZ / PDF 导出，导出锁、跳过策略、临时文件与事件。
 - `src/types/`：领域模型（`Comic`、`ChapterInfo`、搜索结果、排序枚举等）。
@@ -22,3 +23,4 @@
 - 修改目录格式、扫描缓存或文件命名时，必须同时检查旧数据兼容和缓存失效。
 - 下载/导出事件通过 `EventBus` 广播；新增事件要同步前端 `src/bindings.ts`。
 - 不在这里引入 Axum、Cookie、HTTP 状态码等 Web 概念。
+- 新增或修改章节图片来源规则（支持格式、分块数、URL）时同时检查下载器和 `jmcomic-server/src/online_reader.rs` 的在线阅读行为。

@@ -12,7 +12,7 @@ use jmcomic_core::{paths::AppPaths, AppHandle};
 
 use crate::{
     auth::AuthService, cache::ResponseCache, config_service::ConfigService, db::Database,
-    inventory::InventoryCache, storage::StorageCache,
+    inventory::InventoryCache, online_reader::OnlineChapterCache, storage::StorageCache,
 };
 
 /// 服务端共享状态：数据库、核心句柄、认证、路径和后台任务。
@@ -40,6 +40,16 @@ pub struct ServerState {
     pub storage_cache: Arc<StorageCache>,
     /// 本地库存列表缓存，避免每次进入库存页都同步扫描整个下载目录。
     pub inventory_cache: InventoryCache,
+    /// 在线阅读章节清单缓存，避免每个图片请求都重复访问上游。
+    pub online_reader_cache: Arc<OnlineChapterCache>,
+}
+
+impl ServerState {
+    /// 清空依赖 JM 登录态或网络配置的进程内缓存。
+    pub fn clear_upstream_caches(&self) {
+        self.upstream_cache.clear();
+        self.online_reader_cache.clear();
+    }
 }
 
 /// 长耗时后台任务的单飞标记。

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, ref } from 'vue'
 import { Comic, ComicUpdateStatus, ContinueReadingItem, commands } from '../../../bindings.ts'
+import { isChapterLocallyReadable } from '../../../utils/chapter.ts'
 import { useStore } from '../../../store.ts'
 import { PhFilePdf, PhFileZip, PhTrash } from '@phosphor-icons/vue'
 import { NButton, NCheckbox, NIcon, NPopconfirm, useMessage } from 'naive-ui'
@@ -51,7 +52,7 @@ const readingContinue = computed(() => {
   const chapter = props.comic.chapterInfos.find(
     (candidate) =>
       candidate.chapterId === props.continueItem?.chapterId &&
-      (candidate.chapterDownloadDir != null || candidate.isCbzExported === true),
+      (isChapterLocallyReadable(candidate)),
   )
   return chapter === undefined ? undefined : props.continueItem
 })
@@ -60,7 +61,7 @@ const readingChapter = computed(() => {
     return readingContinue.value
   }
   const first = props.comic.chapterInfos
-    .filter((chapter) => chapter.chapterDownloadDir != null || chapter.isCbzExported === true)
+    .filter((chapter) => isChapterLocallyReadable(chapter))
     .slice()
     .sort((left, right) => left.order - right.order)[0]
   return first === undefined

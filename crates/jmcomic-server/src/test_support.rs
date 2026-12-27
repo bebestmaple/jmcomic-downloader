@@ -117,6 +117,7 @@ impl TestServer {
             upstream_cache: Arc::new(ResponseCache::new(std::time::Duration::from_secs(60))),
             storage_cache: Arc::new(crate::storage::StorageCache::from_default_ttl()),
             inventory_cache: crate::inventory::InventoryCache::new(),
+            online_reader_cache: Arc::new(crate::online_reader::OnlineChapterCache::default()),
         };
         let router = build_router(state.clone());
         Self {

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
-import { ContinueReadingItem, ContinueReadingPage, commands } from '../bindings.ts'
+import { ContinueReadingItem, ContinueReadingPage, commands, type Comic } from '../bindings.ts'
 import { appendContinueItems } from './bookshelfPagination.ts'
 import { useStore } from '../store.ts'
 import { NButton, NEmpty, NSpin, useMessage } from 'naive-ui'
@@ -97,22 +97,34 @@ async function openItem(item: ContinueReadingItem) {
   }
   openingId.value = item.comicId
   try {
-    // 库存已经加载过时直接复用；否则只取这一本，避免冷启动时扫描整个下载目录。
-    let comic = store.downloadedComics.find((candidate) => candidate.id === item.comicId)
-    if (comic === undefined) {
-      try {
-        comic = await commands.getLibraryComic(item.comicId)
-      } catch {
-        message.warning('这本漫画已不在本地库存中')
+    let comic: Comic
+    if (item.online) {
+      const result = await commands.getComic(item.comicId)
+      if (result.status === 'error') {
+        message.error(result.error.message || '获取在线漫画信息失败')
         return
+      }
+      comic = result.data
+    } else {
+      // 库存已经加载过时直接复用；否则只取这一本，避免冷启动时扫描整个下载目录。
+      const cachedComic = store.downloadedComics.find((candidate) => candidate.id === item.comicId)
+      if (cachedComic !== undefined) {
+        comic = cachedComic
+      } else {
+        try {
+          comic = await commands.getLibraryComic(item.comicId)
+        } catch {
+          message.warning('这本漫画已不在本地库存中')
+          return
+        }
       }
     }
     if (!store.openReader(comic, item.chapterId, item.page)) {
-      message.warning('这一话尚未下载或导出')
+      message.warning('这一章已不存在')
       return
     }
   } catch (error) {
-    message.error(error instanceof Error ? error.message : '打开阅读器失败')
+    message.error((error as { message?: string })?.message ?? '打开阅读器失败')
   } finally {
     openingId.value = undefined
   }
@@ -123,9 +135,9 @@ function onReadingProgressChanged() {
   void loadBookshelf()
 }
 
-/** 书架卡片只需要小图，交给服务端生成并缓存缩略图。 */
+/** 书架卡片只需要小图：本地封面交给服务端生成缩略图，在线封面直接使用 CDN 地址。 */
 function coverThumbnail(url: string): string {
-  return `${url}?w=320`
+  return url.startsWith('/api/') ? `${url}?w=320` : url
 }
 
 /** 阅读页的大小换算成进度百分比，异常数据不显示为负数。 */

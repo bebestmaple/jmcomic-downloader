@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
-import { commands, PageInfo } from '../../bindings.ts'
+import { commands, type Comic, type PageInfo, type PageList } from '../../bindings.ts'
+import { fetchChapterPages, isChapterLocallyReadable } from '../../utils/chapter.ts'
 import { useStore } from '../../store.ts'
 import {
   darkTheme,
@@ -116,7 +117,7 @@ const progressOverride = ref<{ page: number; completed: boolean }>()
 const failedPage = ref<PageInfo>()
 const pageSources = ref<Record<number, string>>({})
 const webtoonPageHeights = ref<Record<number, number>>({})
-const pageSource = ref<'directory' | 'archive'>('directory')
+const pageSource = ref<PageList['source']>('directory')
 
 let loadSeq = 0
 let saveTimer: number | undefined
@@ -125,8 +126,8 @@ let programmaticScroll = false
 const preloadImages = new Map<number, HTMLImageElement>()
 let preloadWindowStart = 0
 let preloadWindowEnd = 0
-let prefetchedChapter: { chapterId: number; pages: PageInfo[]; source: 'directory' | 'archive' } | undefined
-let nextChapterPrefetch: { chapterId: number; promise: Promise<{ pages: PageInfo[]; source: 'directory' | 'archive' } | null> } | undefined
+let prefetchedChapter: { chapterId: number; pages: PageInfo[]; source: PageList['source'] } | undefined
+let nextChapterPrefetch: { chapterId: number; promise: Promise<{ pages: PageInfo[]; source: PageList['source'] } | null> } | undefined
 let nextChapterFirstImage: HTMLImageElement | undefined
 let nextChapterPrefetchTimer: number | undefined
 let retryCounts = new Map<number, number>()
@@ -141,14 +142,9 @@ let suppressTapUntil = 0
 
 const session = computed(() => store.readerSession)
 const comic = computed(() => session.value?.comic)
+// 所有章节都进入阅读序列：已下载章节读本地，未下载章节自动走在线阅读。
 const chapters = computed(() =>
-  (comic.value?.chapterInfos ?? [])
-    .filter(
-      (chapter) =>
-        chapter.chapterDownloadDir != null || chapter.isCbzExported === true,
-    )
-    .slice()
-    .sort((left, right) => left.order - right.order),
+  (comic.value?.chapterInfos ?? []).slice().sort((left, right) => left.order - right.order),
 )
 const activeChapter = computed(() =>
   (comic.value?.chapterInfos ?? []).find((chapter) => chapter.chapterId === session.value?.chapterId),
@@ -317,6 +313,40 @@ function normalizePage(value: number): number {
   return clamped % 2 === 1 ? clamped - 1 : clamped
 }
 
+/** 从命令抛出的 Error 或 Web API 错误对象中提取可展示文案。 */
+function errorMessage(reason: unknown, fallback: string): string {
+  if (reason instanceof Error) {
+    return reason.message
+  }
+  if (typeof reason === 'object' && reason !== null && 'message' in reason) {
+    const message = (reason as { message?: unknown }).message
+    if (typeof message === 'string' && message !== '') {
+      return message
+    }
+  }
+  return fallback
+}
+
+/** 保存指定章节进度，同时记录漫画名称与章节标题供书架续读。 */
+function saveChapterProgress(
+  targetComic: Comic,
+  chapterId: number,
+  targetPage: number,
+  targetPageCount: number,
+  targetCompleted: boolean,
+) {
+  const chapterTitle = targetComic.chapterInfos.find((chapter) => chapter.chapterId === chapterId)?.chapterTitle
+  return commands.saveReadingProgress(
+    targetComic.id,
+    chapterId,
+    targetPage,
+    targetPageCount,
+    targetCompleted,
+    targetComic.name,
+    chapterTitle,
+  )
+}
+
 /** 返回页面当前使用的图片地址，失败重试时带缓存破坏参数。 */
 function pageImageUrl(item: PageInfo): string {
   return pageSources.value[item.page] ?? item.url
@@ -396,8 +426,8 @@ async function persistProgress(completed?: boolean) {
   const targetPage = completed === true ? pages.value.length : (override?.page ?? page.value)
   const targetCompleted = completed ?? override?.completed ?? page.value >= pages.value.length
   try {
-    await commands.saveReadingProgress(
-      activeSession.comic.id,
+    await saveChapterProgress(
+      activeSession.comic,
       activeSession.chapterId,
       targetPage,
       pages.value.length,
@@ -493,8 +523,7 @@ function prefetchNextChapter(): void {
     return
   }
   const chapterId = next.chapterId
-  const promise = commands
-    .getReaderPages(activeSession.comic.id, chapterId)
+  const promise = fetchChapterPages(activeSession.comic, chapterId)
     .then((pageList) => {
       if (pageList.pages.length === 0) {
         return null
@@ -640,11 +669,13 @@ async function loadChapter(chapterId: number, targetPage?: number) {
   if (prefetchedChapter !== undefined && cached === undefined) {
     prefetchedChapter = undefined
   }
+  const requestedChapter = activeSession.comic.chapterInfos.find((chapter) => chapter.chapterId === chapterId)
+  const requestedLocal = isChapterLocallyReadable(requestedChapter)
   try {
     // 页面清单和阅读进度互不依赖，并发请求减少一次往返等待。
     const pageListPromise = cached
       ? Promise.resolve({ pages: cached.pages, pageCount: cached.pages.length, source: cached.source })
-      : commands.getReaderPages(activeSession.comic.id, chapterId)
+      : fetchChapterPages(activeSession.comic, chapterId)
     const [pageList, progress] = await Promise.all([
       pageListPromise,
       commands.getReadingProgress(activeSession.comic.id, chapterId).catch(() => null),
@@ -653,7 +684,7 @@ async function loadChapter(chapterId: number, targetPage?: number) {
       return
     }
     if (pageList.pages.length === 0) {
-      throw new Error('这一话没有可阅读的图片，可能尚未下载完成')
+      throw new Error('这一话没有可阅读的图片')
     }
     pages.value = pageList.pages
     pageSource.value = pageList.source
@@ -676,11 +707,15 @@ async function loadChapter(chapterId: number, targetPage?: number) {
     if (requestId !== loadSeq) {
       return
     }
-    const text = reason instanceof Error ? reason.message : '加载章节失败'
-    // 章节来源是文件系统，用户可能在外部删掉了章节目录或 CBZ，重试不会自愈，提示回库存刷新。
-    error.value = /不存在|没有可阅读/.test(text)
-      ? `${text}。文件可能已被移动或删除，返回本地库存刷新后再试`
-      : text
+    const text = errorMessage(reason, '加载章节失败')
+    if (requestedLocal && /不存在|没有可阅读/.test(text)) {
+      // 章节来源是文件系统，用户可能在外部删掉了章节目录或 CBZ，重试不会自愈，提示回库存刷新。
+      error.value = `${text}。文件可能已被移动或删除，返回本地库存刷新后再试`
+    } else if (!requestedLocal && /没有可阅读/.test(text)) {
+      error.value = `${text}，可能站点暂无图片或该章节暂不支持在线阅读`
+    } else {
+      error.value = text
+    }
   } finally {
     if (requestId === loadSeq) {
       loading.value = false
@@ -747,8 +782,8 @@ async function markRead() {
     return
   }
   try {
-    await commands.saveReadingProgress(
-      activeSession.comic.id,
+    await saveChapterProgress(
+      activeSession.comic,
       activeSession.chapterId,
       pages.value.length,
       pages.value.length,
@@ -769,7 +804,7 @@ async function markUnread() {
     return
   }
   try {
-    await commands.saveReadingProgress(activeSession.comic.id, activeSession.chapterId, 0, pages.value.length, false)
+    await saveChapterProgress(activeSession.comic, activeSession.chapterId, 0, pages.value.length, false)
     // 保持 page=0 的未读状态，避免关闭阅读器时把当前最后一页重新写成已读。
     progressOverride.value = { page: 0, completed: false }
     message.success('已标记本话为未读')
@@ -1323,6 +1358,12 @@ onBeforeUnmount(() => {
             class="reader-chip shrink-0 rounded-full px-1.5 py-0.5 text-[9px]"
             title="正在直接读取 CBZ/ZIP 归档">
             归档
+          </span>
+          <span
+            v-else-if="pageSource === 'online'"
+            class="reader-chip shrink-0 rounded-full px-1.5 py-0.5 text-[9px]"
+            title="正在在线阅读，不会下载到本地">
+            在线
           </span>
         </span>
         <span class="hidden md:block">方向键翻页 · F 全屏 · Esc 退出</span>

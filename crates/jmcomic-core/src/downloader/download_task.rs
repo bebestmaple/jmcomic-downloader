@@ -20,13 +20,11 @@ use tokio::{
 use tracing::{instrument, Instrument};
 
 use crate::{
-    downloader::{
-        download_img_task::{calculate_block_num, DownloadImgTask},
-        download_task_state::DownloadTaskState,
-    },
+    chapter_media::fetch_chapter_image_specs,
+    downloader::{download_img_task::DownloadImgTask, download_task_state::DownloadTaskState},
     events::DownloadEvent,
     extensions::{AppHandleExt, EyreReportToMessage},
-    jm_client::{cover_url, image_base},
+    jm_client::cover_url,
     task::TaskRecord,
     types::{ChapterInfo, Comic},
 };
@@ -422,43 +420,23 @@ impl DownloadTask {
     async fn get_urls_with_block_num(&self, chapter_id: i64) -> Option<Vec<(String, u32)>> {
         let jm_client = self.app.get_jm_client();
 
-        let res = tokio::try_join!(
-            jm_client.get_scramble_id(chapter_id),
-            jm_client.get_chapter(chapter_id)
-        );
+        let urls_with_block_num: Vec<(String, u32)> =
+            match fetch_chapter_image_specs(jm_client, chapter_id).await {
+                Ok(specs) => specs
+                    .into_iter()
+                    .map(|spec| (spec.url, spec.block_num))
+                    .collect(),
+                Err(err) => {
+                    let err_title = "获取图片下载链接失败";
+                    let message = err.to_message();
+                    tracing::error!(err_title, message);
 
-        let (scramble_id, chapter_resp_data) = match res {
-            Ok(data) => data,
-            Err(err) => {
-                let err_title = "获取图片下载链接失败";
-                let message = err.to_message();
-                tracing::error!(err_title, message);
+                    self.set_state(DownloadTaskState::Failed);
+                    self.emit_download_task_update_event();
 
-                self.set_state(DownloadTaskState::Failed);
-                self.emit_download_task_update_event();
-
-                return None;
-            }
-        };
-
-        let urls_with_block_num: Vec<(String, u32)> = chapter_resp_data
-            .images
-            .into_iter()
-            .filter_map(|filename| {
-                let file_path = Path::new(&filename);
-                let ext = file_path.extension()?.to_str()?;
-                let url = format!("{}/media/photos/{chapter_id}/{filename}", image_base());
-                if ext.eq_ignore_ascii_case("gif") {
-                    return Some((url, 0));
-                } else if !ext.eq_ignore_ascii_case("webp") {
                     return None;
                 }
-
-                let filename_without_ext = file_path.file_stem()?.to_str()?;
-                let block_num = calculate_block_num(scramble_id, chapter_id, filename_without_ext);
-                Some((url, block_num))
-            })
-            .collect();
+            };
 
         tracing::trace!("获取图片链接成功");
 

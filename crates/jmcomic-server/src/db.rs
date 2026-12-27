@@ -22,7 +22,7 @@ use jmcomic_core::{
 use rusqlite::{params, Connection, OptionalExtension};
 
 /// 当前数据库结构版本，用于启动时迁移。
-const CURRENT_SCHEMA_VERSION: i64 = 3;
+const CURRENT_SCHEMA_VERSION: i64 = 4;
 
 /// 已下载漫画的更新检查结果。
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
@@ -96,6 +96,10 @@ pub struct ReadingProgressRow {
     pub completed: bool,
     /// 更新时间。
     pub updated_at: i64,
+    /// 阅读时记录的漫画名称，用于未下载漫画进入书架续读。
+    pub comic_name: Option<String>,
+    /// 阅读时记录的章节标题，用于未下载漫画进入书架续读。
+    pub chapter_title: Option<String>,
 }
 
 /// 编码任务快照 JSON，兼容旧格式。
@@ -510,7 +514,8 @@ impl Database {
     ) -> eyre::Result<Option<ReadingProgressRow>> {
         let conn = self.lock()?;
         conn.query_row(
-            "SELECT comic_id, chapter_id, page, page_count, completed, updated_at
+            "SELECT comic_id, chapter_id, page, page_count, completed, updated_at,
+                    comic_name, chapter_title
              FROM reading_progress
              WHERE user_id = ?1 AND comic_id = ?2 AND chapter_id = ?3",
             params![user_id, comic_id, chapter_id],
@@ -530,17 +535,38 @@ impl Database {
         page_count: i64,
         completed: bool,
     ) -> eyre::Result<ReadingProgressRow> {
+        self.save_reading_progress_with_meta(
+            user_id, comic_id, chapter_id, page, page_count, completed, None, None,
+        )
+    }
+
+    /// 保存阅读进度，并同步记录漫画名与章节标题，便于未下载漫画在书架续读。
+    #[allow(clippy::too_many_arguments)]
+    pub fn save_reading_progress_with_meta(
+        &self,
+        user_id: i64,
+        comic_id: i64,
+        chapter_id: i64,
+        page: i64,
+        page_count: i64,
+        completed: bool,
+        comic_name: Option<&str>,
+        chapter_title: Option<&str>,
+    ) -> eyre::Result<ReadingProgressRow> {
         let conn = self.lock()?;
         let now = now_unix();
         conn.execute(
             "INSERT INTO reading_progress
-                (user_id, comic_id, chapter_id, page, page_count, completed, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                (user_id, comic_id, chapter_id, page, page_count, completed, updated_at,
+                 comic_name, chapter_title)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
              ON CONFLICT(user_id, comic_id, chapter_id) DO UPDATE SET
                 page = excluded.page,
                 page_count = excluded.page_count,
                 completed = excluded.completed,
-                updated_at = excluded.updated_at",
+                updated_at = excluded.updated_at,
+                comic_name = COALESCE(excluded.comic_name, reading_progress.comic_name),
+                chapter_title = COALESCE(excluded.chapter_title, reading_progress.chapter_title)",
             params![
                 user_id,
                 comic_id,
@@ -548,7 +574,9 @@ impl Database {
                 page,
                 page_count,
                 i64::from(completed),
-                now
+                now,
+                comic_name,
+                chapter_title
             ],
         )
         .wrap_err("保存阅读进度失败")?;
@@ -559,6 +587,8 @@ impl Database {
             page_count,
             completed,
             updated_at: now,
+            comic_name: comic_name.map(str::to_string),
+            chapter_title: chapter_title.map(str::to_string),
         })
     }
 
@@ -616,9 +646,11 @@ impl Database {
         let (cursor_updated_at, cursor_comic_id) = cursor.unwrap_or((0, 0));
         let conn = self.lock()?;
         let mut stmt = conn.prepare(
-            "SELECT comic_id, chapter_id, page, page_count, completed, updated_at
+            "SELECT comic_id, chapter_id, page, page_count, completed, updated_at,
+                    comic_name, chapter_title
              FROM (
                 SELECT comic_id, chapter_id, page, page_count, completed, updated_at,
+                       comic_name, chapter_title,
                        ROW_NUMBER() OVER (
                            PARTITION BY comic_id
                            ORDER BY updated_at DESC, id DESC
@@ -973,6 +1005,8 @@ fn reading_progress_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Readin
         page_count: row.get(3)?,
         completed: row.get::<_, i64>(4)? != 0,
         updated_at: row.get(5)?,
+        comic_name: row.get(6)?,
+        chapter_title: row.get(7)?,
     })
 }
 
@@ -1013,6 +1047,8 @@ fn migrate(conn: &Connection) -> eyre::Result<()> {
             page_count INTEGER NOT NULL DEFAULT 0,
             completed INTEGER NOT NULL DEFAULT 0,
             updated_at INTEGER NOT NULL,
+            comic_name TEXT,
+            chapter_title TEXT,
             UNIQUE(user_id, comic_id, chapter_id)
         );
         CREATE INDEX IF NOT EXISTS idx_reading_progress_recent
@@ -1076,7 +1112,32 @@ fn migrate(conn: &Connection) -> eyre::Result<()> {
         CREATE INDEX IF NOT EXISTS idx_audit_events_created_at ON audit_events(created_at);
         "#,
     )?;
+    // 旧版本 reading_progress 表没有续读展示所需的名称列，按需补齐列定义。
+    ensure_reading_progress_metadata_columns(conn)?;
     conn.pragma_update(None, "user_version", CURRENT_SCHEMA_VERSION)?;
+    Ok(())
+}
+
+/// 为旧版 `reading_progress` 表补充漫画名称与章节标题列。
+fn ensure_reading_progress_metadata_columns(conn: &Connection) -> eyre::Result<()> {
+    let mut stmt = conn.prepare("PRAGMA table_info(reading_progress)")?;
+    let columns: Vec<String> = stmt
+        .query_map([], |row| row.get::<_, String>(1))?
+        .collect::<Result<Vec<_>, _>>()?;
+    for (column, ddl) in [
+        (
+            "comic_name",
+            "ALTER TABLE reading_progress ADD COLUMN comic_name TEXT",
+        ),
+        (
+            "chapter_title",
+            "ALTER TABLE reading_progress ADD COLUMN chapter_title TEXT",
+        ),
+    ] {
+        if !columns.iter().any(|existing| existing == column) {
+            conn.execute(ddl, []).wrap_err("补充阅读进度元数据列失败")?;
+        }
+    }
     Ok(())
 }
 
@@ -1426,6 +1487,76 @@ mod coverage_tests {
             r#"{"chapterConcurrency":3}"#
         );
         db.ping().unwrap();
+    }
+
+    /// 测试用例：旧版阅读进度表升级时补齐元数据列并保留原有记录。
+    #[test]
+    fn 旧版阅读进度表升级后保留数据并补齐名称列() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = crate::test_support::test_paths(dir.path());
+        paths.create_dirs().unwrap();
+        let db_path = paths.db_path.clone();
+        let db = Database::open(&db_path, &paths).unwrap();
+        let user_id = db.create_user("legacy", "hash").unwrap();
+        db.save_reading_progress(user_id, 88, 9, 2, 5, false)
+            .unwrap();
+        drop(db);
+
+        // 还原成 schema v3 的旧表结构与版本号，再重新打开触发升级。
+        let conn = Connection::open(&db_path).unwrap();
+        conn.execute_batch(&format!(
+            r#"
+            PRAGMA foreign_keys = OFF;
+            DROP TABLE reading_progress;
+            CREATE TABLE reading_progress (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                comic_id INTEGER NOT NULL,
+                chapter_id INTEGER NOT NULL,
+                page INTEGER NOT NULL DEFAULT 0,
+                page_count INTEGER NOT NULL DEFAULT 0,
+                completed INTEGER NOT NULL DEFAULT 0,
+                updated_at INTEGER NOT NULL,
+                UNIQUE(user_id, comic_id, chapter_id)
+            );
+            INSERT INTO reading_progress
+                (user_id, comic_id, chapter_id, page, page_count, completed, updated_at)
+            VALUES ({user_id}, 88, 9, 2, 5, 0, 123);
+            PRAGMA user_version = 3;
+            "#,
+        ))
+        .unwrap();
+        drop(conn);
+
+        let db = Database::open(&db_path, &paths).unwrap();
+        let row = db.get_reading_progress(user_id, 88, 9).unwrap().unwrap();
+        assert_eq!(row.page, 2);
+        assert_eq!(row.comic_name, None);
+        assert_eq!(row.chapter_title, None);
+        let updated = db
+            .save_reading_progress_with_meta(
+                user_id,
+                88,
+                9,
+                3,
+                5,
+                false,
+                Some("旧库漫画"),
+                Some("第2话"),
+            )
+            .unwrap();
+        assert_eq!(updated.comic_name.as_deref(), Some("旧库漫画"));
+        let row = db.get_reading_progress(user_id, 88, 9).unwrap().unwrap();
+        assert_eq!(row.page, 3);
+        assert_eq!(row.comic_name.as_deref(), Some("旧库漫画"));
+        assert_eq!(row.chapter_title.as_deref(), Some("第2话"));
+        let version: i64 = db
+            .conn
+            .lock()
+            .unwrap()
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, super::CURRENT_SCHEMA_VERSION);
     }
 
     /// 测试用例：旧版本数据库升级前会备份。

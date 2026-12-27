@@ -84,9 +84,9 @@ pub fn invalidate_reader_caches() {
 }
 
 /// 短缓存策略，用于未带版本参数的图片请求。
-const CACHE_CONTROL_SHORT: &str = "private, max-age=600";
+pub(crate) const CACHE_CONTROL_SHORT: &str = "private, max-age=600";
 /// 长期缓存策略，用于带正确版本参数的图片请求。
-const CACHE_CONTROL_IMMUTABLE: &str = "private, max-age=31536000, immutable";
+pub(crate) const CACHE_CONTROL_IMMUTABLE: &str = "private, max-age=31536000, immutable";
 /// 转码是 CPU 和内存密集型操作；低配 NAS 上必须限制并发，不能跟随图片请求无限展开。
 /// 按可用核心数的一半限制在 1..=4：双核 NAS 只跑 1 个转码，避免解码和编码同时抢内存；
 /// 多核服务器最多 4 个，避免磁盘和内存带宽成为新的瓶颈。
@@ -101,6 +101,11 @@ static CHAPTER_CACHE: OnceLock<RwLock<HashMap<ChapterCacheKey, ChapterCacheEntry
     OnceLock::new();
 /// 图片转码并发限制器，避免低配设备同时解码过多图片。
 static TRANSCODE_LIMITER: OnceLock<Semaphore> = OnceLock::new();
+
+/// 返回共享的图片转码并发限制器；在线阅读的图片还原也复用它。
+pub(crate) fn transcode_limiter() -> &'static Semaphore {
+    TRANSCODE_LIMITER.get_or_init(|| Semaphore::new(transcode_max_concurrency()))
+}
 /// 归档解压同样会读磁盘、解压和写缓存；Webtoon 预取会同时发起多页请求，低配 NAS 上必须限流。
 static ARCHIVE_LIMITER: OnceLock<Semaphore> = OnceLock::new();
 /// 书架首屏可能同时请求几十张封面；缩略图生成也要限流，避免低配 NAS 瞬间解码过多图片。
@@ -177,6 +182,8 @@ pub enum PageSourceKind {
     Directory,
     /// 归档来源。
     Archive,
+    /// 上游在线阅读来源，图片不落盘。
+    Online,
 }
 
 /// 阅读器单页信息，包含页码、图片地址和尺寸。
@@ -258,6 +265,12 @@ pub struct SaveProgressRequest {
     #[serde(default)]
     /// 是否已完成。
     pub completed: Option<bool>,
+    #[serde(default)]
+    /// 漫画名称，供未下载章节进入书架续读。
+    pub comic_name: Option<String>,
+    #[serde(default)]
+    /// 章节标题，供未下载章节进入书架续读。
+    pub chapter_title: Option<String>,
 }
 
 /// 继续阅读列表的查询参数。
@@ -308,6 +321,8 @@ pub struct ContinueReadingItem {
     pub page_count: i64,
     /// 更新时间。
     pub updated_at: i64,
+    /// 是否是未下载章节的在线阅读记录。
+    pub online: bool,
 }
 
 /// 继续阅读分页结果。
@@ -588,18 +603,37 @@ pub async fn save_progress(
     } else {
         payload.page
     };
+    let comic_name = normalize_progress_meta(payload.comic_name, "漫画名称")?;
+    let chapter_title = normalize_progress_meta(payload.chapter_title, "章节标题")?;
     let progress = state
         .db
-        .save_reading_progress(
+        .save_reading_progress_with_meta(
             user.id,
             payload.comic_id,
             payload.chapter_id,
             page,
             payload.page_count,
             completed,
+            comic_name.as_deref(),
+            chapter_title.as_deref(),
         )
         .map_err(AppError::internal)?;
     Ok(Json(progress.into()))
+}
+
+/// 规范化续读展示用的名称字段：空白视为未提供，过长直接拒绝。
+fn normalize_progress_meta(value: Option<String>, field: &str) -> Result<Option<String>, AppError> {
+    let Some(value) = value else {
+        return Ok(None);
+    };
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    if trimmed.chars().count() > 512 {
+        return Err(AppError::bad_request(format!("{field}过长")));
+    }
+    Ok(Some(trimmed.to_string()))
 }
 
 /// 返回最近阅读的漫画和章节，供书架游标分页加载。
@@ -693,35 +727,57 @@ fn build_continue_items(
         if !seen_comics.insert(row.comic_id) {
             continue;
         }
-        let Some(comic_dir) = id_to_dir_map.get(&row.comic_id) else {
-            continue;
-        };
-        let metadata_path = comic_dir.join("元数据.json");
-        let Ok(comic) = Comic::from_metadata(&metadata_path, cache_ttl_sec) else {
-            continue;
-        };
-        let Some(chapter) = comic
-            .chapter_infos
-            .iter()
-            .find(|chapter| chapter.chapter_id == row.chapter_id)
-        else {
-            continue;
-        };
-        // 元数据里的 `is_cbz_exported` 只是“曾经导出成功”的标记，用户删掉或移动归档后
-        // 仍会为真。这里按真实文件再确认一次，避免继续阅读点进去才 404。
-        if !chapter_is_readable(app, &comic, chapter, &root, &export_root) {
-            continue;
+        let mut item = None;
+        if let Some(comic_dir) = id_to_dir_map.get(&row.comic_id) {
+            let metadata_path = comic_dir.join("元数据.json");
+            if let Ok(comic) = Comic::from_metadata(&metadata_path, cache_ttl_sec) {
+                if let Some(chapter) = comic
+                    .chapter_infos
+                    .iter()
+                    .find(|chapter| chapter.chapter_id == row.chapter_id)
+                {
+                    // 元数据里的 `is_cbz_exported` 只是“曾经导出成功”的标记，用户删掉或移动归档后
+                    // 仍会为真。这里按真实文件再确认一次，避免继续阅读点进去才 404。
+                    if chapter_is_readable(app, &comic, chapter, &root, &export_root) {
+                        item = Some(ContinueReadingItem {
+                            comic_id: row.comic_id,
+                            comic_name: comic.name.clone(),
+                            cover_url: format!("/api/v1/library/comics/{}/cover", row.comic_id),
+                            chapter_id: row.chapter_id,
+                            chapter_title: chapter.chapter_title.clone(),
+                            page: row.page,
+                            page_count: row.page_count,
+                            updated_at: row.updated_at,
+                            online: false,
+                        });
+                    }
+                }
+            }
         }
-        items.push(ContinueReadingItem {
-            comic_id: row.comic_id,
-            comic_name: comic.name.clone(),
-            cover_url: format!("/api/v1/library/comics/{}/cover", row.comic_id),
-            chapter_id: row.chapter_id,
-            chapter_title: chapter.chapter_title.clone(),
-            page: row.page,
-            page_count: row.page_count,
-            updated_at: row.updated_at,
-        });
+        // 本地没有可读文件时，只要阅读时记下了名称，就可以按在线阅读记录继续。
+        if item.is_none() {
+            if let (Some(comic_name), Some(chapter_title)) =
+                (row.comic_name.as_deref(), row.chapter_title.as_deref())
+            {
+                if !comic_name.trim().is_empty() && !chapter_title.trim().is_empty() {
+                    item = Some(ContinueReadingItem {
+                        comic_id: row.comic_id,
+                        comic_name: comic_name.to_string(),
+                        cover_url: crate::online_reader::online_cover_url(row.comic_id),
+                        chapter_id: row.chapter_id,
+                        chapter_title: chapter_title.to_string(),
+                        page: row.page,
+                        page_count: row.page_count,
+                        updated_at: row.updated_at,
+                        online: true,
+                    });
+                }
+            }
+        }
+        let Some(item) = item else {
+            continue;
+        };
+        items.push(item);
         if items.len() >= limit {
             break;
         }
@@ -1862,11 +1918,7 @@ async fn transcode_to_cache(
     quality: u8,
     max_pixels_megapixels: u64,
 ) -> Option<u64> {
-    let permit = TRANSCODE_LIMITER
-        .get_or_init(|| Semaphore::new(transcode_max_concurrency()))
-        .acquire()
-        .await
-        .ok()?; // coverage-exclude: 转码信号量不会关闭，此分支不可达
+    let permit = transcode_limiter().acquire().await.ok()?; // coverage-exclude: 转码信号量不会关闭，此分支不可达
     let source = source.to_path_buf();
     let cache_path = cache_path.to_path_buf();
     let result = tokio::task::spawn_blocking(move || {
@@ -4493,6 +4545,8 @@ mod extra_coverage_tests {
                 page_count: 10,
                 completed: false,
                 updated_at: 5,
+                comic_name: None,
+                chapter_title: None,
             },
             ReadingProgressRow {
                 comic_id: 9101,
@@ -4501,6 +4555,8 @@ mod extra_coverage_tests {
                 page_count: 10,
                 completed: false,
                 updated_at: 4,
+                comic_name: None,
+                chapter_title: None,
             },
             ReadingProgressRow {
                 comic_id: 9102,
@@ -4509,6 +4565,8 @@ mod extra_coverage_tests {
                 page_count: 10,
                 completed: false,
                 updated_at: 3,
+                comic_name: None,
+                chapter_title: None,
             },
             ReadingProgressRow {
                 comic_id: 9103,
@@ -4517,6 +4575,8 @@ mod extra_coverage_tests {
                 page_count: 10,
                 completed: false,
                 updated_at: 2,
+                comic_name: None,
+                chapter_title: None,
             },
             ReadingProgressRow {
                 comic_id: 9101,
@@ -4525,6 +4585,8 @@ mod extra_coverage_tests {
                 page_count: 10,
                 completed: false,
                 updated_at: 1,
+                comic_name: None,
+                chapter_title: None,
             },
         ];
         let items = build_continue_items(&server.app, rows, 50).unwrap();
