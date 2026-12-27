@@ -182,7 +182,7 @@ pub enum PageSourceKind {
     Directory,
     /// 归档来源。
     Archive,
-    /// 上游在线阅读来源，图片不落盘。
+    /// 上游在线阅读来源，由在线图片代理按需返回并边读边保存到下载目录。
     Online,
 }
 

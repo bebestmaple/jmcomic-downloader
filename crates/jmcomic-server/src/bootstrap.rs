@@ -67,7 +67,7 @@ pub async fn bootstrap(paths: AppPaths, options: StartupOptions) -> eyre::Result
         storage_cache: Arc::new(crate::storage::StorageCache::from_default_ttl()),
         inventory_cache: crate::inventory::InventoryCache::new(),
         online_reader_cache: Arc::new(crate::online_reader::OnlineChapterCache::default()),
-        online_image_cache: Arc::new(crate::online_reader::OnlineImageCache::default()),
+        online_image_flights: Arc::new(crate::online_reader::OnlineImageFlights::default()),
     };
 
     // 必须先完成启动清理，再恢复下载任务；否则清理线程可能删掉正在写入的 .part 文件。

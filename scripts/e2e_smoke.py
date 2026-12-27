@@ -336,7 +336,7 @@ def smoke_online_reading(
 
     page.get_by_role("button", name="在线阅读 第1话", exact=True).click()
     page.get_by_role("button", name="退出阅读").wait_for(timeout=15000)
-    page.locator('[title="正在在线阅读，不会下载到本地"]').wait_for(timeout=15000)
+    page.locator('[title="正在在线阅读，已读页面会自动保存到下载目录"]').wait_for(timeout=15000)
     page.wait_for_function(
         """() => {
           const image = document.querySelector('img[src*="/mock-online/201/1.png"]')
@@ -360,7 +360,7 @@ def smoke_online_reading(
     assert_no_horizontal_overflow(page, f"{label}书架在线续读")
     shelf_item.click()
     page.get_by_role("button", name="退出阅读").wait_for(timeout=15000)
-    page.locator('[title="正在在线阅读，不会下载到本地"]').wait_for(timeout=15000)
+    page.locator('[title="正在在线阅读，已读页面会自动保存到下载目录"]').wait_for(timeout=15000)
     page.get_by_role("button", name="退出阅读").click()
     page.get_by_role("button", name="退出阅读").wait_for(state="detached", timeout=10000)
     assert not page_errors, f"页面脚本错误: {page_errors}"

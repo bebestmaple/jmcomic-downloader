@@ -227,7 +227,7 @@ async deleteDownloadedChapter(comicId: number, chapterId: number) : Promise<Dele
 async getReaderPages(comicId: number, chapterId: number, signal?: AbortSignal) : Promise<PageList> {
     return await TAURI_INVOKE("get_reader_pages", { comicId, chapterId }, signal);
 },
-/** 获取未下载章节的在线阅读页清单，不会创建下载任务。 */
+/** 获取未下载章节的在线阅读页清单；已读页面会边看边保存到下载目录，但不创建下载任务。 */
 async getOnlineReaderPages(comicId: number, chapterId: number, signal?: AbortSignal) : Promise<PageList> {
     return await TAURI_INVOKE("get_online_reader_pages", { comicId, chapterId }, signal);
 },

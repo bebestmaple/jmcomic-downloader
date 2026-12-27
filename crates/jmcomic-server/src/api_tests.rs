@@ -5,6 +5,7 @@ use axum::{
     http::{Request, StatusCode},
 };
 use jmcomic_core::{
+    responses::{GetComicRespData, SeriesRespData},
     task::TaskStore,
     types::{ChapterInfo, Comic},
 };
@@ -984,8 +985,8 @@ async fn 继续阅读支持游标分页() {
 }
 
 #[tokio::test]
-/// 集成测试：未下载章节可在线阅读，不创建下载文件或任务，并复用缓存与还原逻辑。
-async fn 在线阅读未下载章节不落盘并支持图片缓存() {
+/// 集成测试：未下载章节可在线阅读，边读边保存到下载目录，读完整章后转为正式下载且不创建下载任务。
+async fn 在线阅读边看边保存到下载目录并支持磁盘缓存() {
     use axum::http::header;
     use jmcomic_core::test_support::pin_image_base;
 
@@ -993,6 +994,23 @@ async fn 在线阅读未下载章节不落盘并支持图片缓存() {
     let _guard = pin_image_base(&mock.site);
     let cookie = mock.login_cookie().await;
     assert!(mock.download_dir().read_dir().unwrap().next().is_none());
+    let comic_detail = GetComicRespData {
+        id: 901,
+        name: "在线阅读测试漫画".to_string(),
+        series: (1..=6)
+            .map(|id| SeriesRespData {
+                id: id.to_string(),
+                name: format!("章{id}"),
+                sort: id.to_string(),
+            })
+            .collect(),
+        ..Default::default()
+    };
+    mock.site.set_data_for_query_id(
+        "/album",
+        901,
+        serde_json::to_value(comic_detail).expect("序列化漫画详情"),
+    );
 
     let response = mock
         .get("/api/v1/online/comics/901/chapters/1/pages", &cookie)
@@ -1010,13 +1028,15 @@ async fn 在线阅读未下载章节不落盘并支持图片缓存() {
         .starts_with("/api/v1/online/comics/901/chapters/1/pages/1?v="));
     assert_eq!(mock.site.count("/chapter"), 1);
     assert_eq!(mock.site.count("/chapter_view_template"), 1);
+    assert_eq!(mock.site.count("/album"), 1);
 
-    // 同一章节重复获取清单命中缓存，不再请求上游章节接口。
+    // 同一章节重复获取清单命中缓存，不再请求上游章节或漫画详情接口。
     let cached = mock
         .get("/api/v1/online/comics/901/chapters/1/pages", &cookie)
         .await;
     assert_eq!(cached.status, StatusCode::OK);
     assert_eq!(mock.site.count("/chapter"), 1);
+    assert_eq!(mock.site.count("/album"), 1);
 
     let first_url = pages[0]["url"].as_str().unwrap().to_string();
     let image = mock.get(&first_url, &cookie).await;
@@ -1034,6 +1054,24 @@ async fn 在线阅读未下载章节不落盘并支持图片缓存() {
     );
     assert_eq!(mock.site.count("/media/photos/1/0001.webp"), 1);
 
+    // 翻过的第一页立即写入漫画目录下的隐藏暂存目录，但未读完整章前不会生成元数据或正式章节目录。
+    let comic_dir = mock.download_dir().join("在线阅读测试漫画");
+    let chapter_dir = comic_dir.join("第1话 章1");
+    assert!(!comic_dir.join("元数据.json").exists());
+    assert!(!chapter_dir.exists());
+    let staging_names: Vec<String> = std::fs::read_dir(&comic_dir)
+        .unwrap()
+        .filter_map(Result::ok)
+        .map(|entry| entry.file_name().to_string_lossy().to_string())
+        .collect();
+    assert_eq!(staging_names.len(), 1);
+    assert!(staging_names[0].starts_with(".在线阅读中-第1话 章1-"));
+    let staging_dir = comic_dir.join(&staging_names[0]);
+    assert_eq!(
+        std::fs::read(staging_dir.join("0001.png")).unwrap(),
+        image.body
+    );
+
     // 条件请求直接返回 304，不触发上游图片下载。
     let conditional = mock
         .send(
@@ -1048,26 +1086,41 @@ async fn 在线阅读未下载章节不落盘并支持图片缓存() {
     assert!(conditional.body.is_empty());
     assert_eq!(mock.site.count("/media/photos/1/0001.webp"), 1);
 
-    // 没有版本参数时响应用短缓存；同版本命中服务端内存图片缓存，不重复回源。
+    // 没有版本参数时响应用短缓存；同版本直接从磁盘暂存读取，不重复回源。
     let unversioned = mock
         .get("/api/v1/online/comics/901/chapters/1/pages/1", &cookie)
         .await;
     assert_eq!(unversioned.status, StatusCode::OK);
+    assert_eq!(unversioned.body, image.body);
     assert!(unversioned
         .header("cache-control")
         .unwrap()
         .contains("max-age=600"));
     assert_eq!(mock.site.count("/media/photos/1/0001.webp"), 1);
 
-    // 清空上游缓存（登录态/配置变化）后同步清掉图片内存缓存，再次访问重新回源。
+    // 清空上游缓存（登录态/配置变化）后章节清单会重新拉取，但已落盘的页面仍直接复用，不再回源图片。
     mock.state().clear_upstream_caches();
+    let before_refresh = mock.site.count("/album");
     let refreshed = mock
         .get("/api/v1/online/comics/901/chapters/1/pages/1", &cookie)
         .await;
     assert_eq!(refreshed.status, StatusCode::OK);
-    assert_eq!(mock.site.count("/media/photos/1/0001.webp"), 2);
+    assert_eq!(refreshed.body, image.body);
+    assert_eq!(mock.site.count("/album"), before_refresh + 1);
+    assert_eq!(mock.site.count("/media/photos/1/0001.webp"), 1);
 
-    // GIF 不参与还原，原样返回。
+    // 第二页保存后仍缺第三页，不提前生成正式章节目录或元数据。
+    let second_url = pages[1]["url"].as_str().unwrap().to_string();
+    let second = mock.get(&second_url, &cookie).await;
+    assert_eq!(second.status, StatusCode::OK);
+    assert_eq!(
+        std::fs::read(staging_dir.join("0002.png")).unwrap(),
+        second.body
+    );
+    assert!(!chapter_dir.exists());
+    assert!(!comic_dir.join("元数据.json").exists());
+
+    // 第三页 GIF 不参与还原、原样保存；整章页面齐全后原子转为正式已下载章节。
     let gif_url = pages[2]["url"].as_str().unwrap().to_string();
     let gif = mock.get(&gif_url, &cookie).await;
     assert_eq!(gif.status, StatusCode::OK);
@@ -1076,6 +1129,35 @@ async fn 在线阅读未下载章节不落盘并支持图片缓存() {
         image::guess_format(&gif.body).unwrap(),
         image::ImageFormat::Gif
     );
+    assert!(!staging_dir.exists());
+    assert_eq!(
+        std::fs::read(chapter_dir.join("0001.png")).unwrap(),
+        image.body
+    );
+    assert_eq!(
+        std::fs::read(chapter_dir.join("0002.png")).unwrap(),
+        second.body
+    );
+    assert_eq!(
+        std::fs::read(chapter_dir.join("0003.gif")).unwrap(),
+        gif.body
+    );
+    assert!(chapter_dir.join("章节元数据.json").is_file());
+    assert!(comic_dir.join("元数据.json").is_file());
+    let inventory = mock.get("/api/v1/downloaded", &cookie).await.json();
+    let comics = inventory.as_array().unwrap();
+    assert_eq!(comics.len(), 1);
+    assert_eq!(comics[0]["id"], 901);
+    let chapters = comics[0]["chapterInfos"].as_array().unwrap();
+    assert_eq!(chapters[0]["chapterId"], 1);
+    assert_eq!(chapters[0]["isDownloaded"], true);
+    assert!(chapters[1].get("chapterDownloadDir").is_none());
+
+    // 章节已经正式保存后，在线地址仍从正式章节目录读取，不再访问上游图片。
+    let finished = mock.get(&first_url, &cookie).await;
+    assert_eq!(finished.status, StatusCode::OK);
+    assert_eq!(finished.body, image.body);
+    assert_eq!(mock.site.count("/media/photos/1/0001.webp"), 1);
 
     // 有打散分块数时走解码还原与重新编码分支。
     mock.site.set_scramble_id(0);
@@ -1098,6 +1180,51 @@ async fn 在线阅读未下载章节不落盘并支持图片缓存() {
         image::ImageFormat::Png
     );
     assert_eq!(mock.site.count("/media/photos/2/0001.webp"), 1);
+    let scrambled_pages = scrambled.json();
+    for page in scrambled_pages["pages"].as_array().unwrap().iter().skip(1) {
+        let page_url = page["url"].as_str().unwrap();
+        let response = mock.get(page_url, &cookie).await;
+        assert_eq!(response.status, StatusCode::OK, "{page_url}");
+    }
+    assert!(comic_dir.join("第2话 章2/章节元数据.json").is_file());
+
+    // 正式章节目录只剩残缺页面时，在线阅读补齐整章后应先合并旧页再原子替换，不能把旧页覆盖丢失。
+    let partial_dir = comic_dir.join("第6话 章6");
+    std::fs::create_dir_all(&partial_dir).unwrap();
+    std::fs::write(partial_dir.join("0001.png"), &image.body).unwrap();
+    let partial_pages = mock
+        .get("/api/v1/online/comics/901/chapters/6/pages", &cookie)
+        .await
+        .json();
+    let partial_list = partial_pages["pages"].as_array().unwrap();
+    assert_eq!(partial_list.len(), 3);
+    let existing = mock
+        .get(partial_list[0]["url"].as_str().unwrap(), &cookie)
+        .await;
+    assert_eq!(existing.status, StatusCode::OK);
+    assert_eq!(existing.body, image.body);
+    assert_eq!(mock.site.count("/media/photos/6/0001.webp"), 0);
+    for page in &partial_list[1..] {
+        let response = mock.get(page["url"].as_str().unwrap(), &cookie).await;
+        assert_eq!(response.status, StatusCode::OK);
+    }
+    assert_eq!(
+        std::fs::read(partial_dir.join("0001.png")).unwrap(),
+        image.body
+    );
+    assert!(partial_dir.join("0002.png").is_file());
+    assert!(partial_dir.join("0003.gif").is_file());
+    assert!(partial_dir.join("章节元数据.json").is_file());
+    let replacing_dirs: Vec<String> = std::fs::read_dir(&comic_dir)
+        .unwrap()
+        .filter_map(Result::ok)
+        .map(|entry| entry.file_name().to_string_lossy().to_string())
+        .filter(|name| name.contains(".replacing-"))
+        .collect();
+    assert!(
+        replacing_dirs.is_empty(),
+        "替换备份应清理: {replacing_dirs:?}"
+    );
 
     // 页码越界、非法 ID、空章节与上游异常均返回明确错误。
     for path in [
@@ -1155,10 +1282,22 @@ async fn 在线阅读未下载章节不落盘并支持图片缓存() {
         .unwrap()
         .contains("获取在线章节失败"));
 
-    // 在线阅读不得产生下载文件或下载任务。
-    assert!(mock.download_dir().read_dir().unwrap().next().is_none());
+    // 在线阅读仍不创建下载任务；只保留读完章节形成的正式目录，没有暂存目录残留。
     let tasks = mock.get("/api/v1/download-tasks", &cookie).await;
     assert_eq!(tasks.json(), serde_json::json!([]));
+    let dir_names: Vec<String> = std::fs::read_dir(&comic_dir)
+        .unwrap()
+        .filter_map(Result::ok)
+        .map(|entry| entry.file_name().to_string_lossy().to_string())
+        .collect();
+    assert!(
+        dir_names
+            .iter()
+            .all(|name| !name.starts_with(".在线阅读中-")),
+        "残留暂存目录: {dir_names:?}"
+    );
+    assert!(dir_names.contains(&"第1话 章1".to_string()));
+    assert!(dir_names.contains(&"第2话 章2".to_string()));
 
     // 在线阅读进度带漫画和章节名称时，可进入书架续读。
     let response = mock

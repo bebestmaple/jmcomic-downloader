@@ -13,7 +13,7 @@ use jmcomic_core::{
 use serde::Serialize;
 use tracing::{info, warn};
 
-use crate::state::ServerState;
+use crate::{online_reader::ONLINE_READING_STAGING_PREFIX, state::ServerState};
 
 /// 启动清理在恢复下载任务前由主流程执行；这里只负责按配置间隔跑日常维护。
 pub fn spawn_maintenance(state: ServerState) {
@@ -211,8 +211,9 @@ fn recover_chapter_backups(root: &Path) -> eyre::Result<(usize, usize)> {
             let name = entry.file_name();
             let name = name.to_string_lossy();
             let Some((prefix, _)) = name.rsplit_once(".replacing-") else {
-                // 不进入下载中的临时目录，避免把其中的文件误当成章节备份。
-                if !name.starts_with(".下载中-") {
+                // 不进入下载中或在线阅读暂存的临时目录，避免把其中的文件误当成章节备份。
+                if !name.starts_with(".下载中-") && !name.starts_with(ONLINE_READING_STAGING_PREFIX)
+                {
                     stack.push(path);
                 }
                 continue;
@@ -342,7 +343,8 @@ fn find_temp_dirs(root: &Path) -> eyre::Result<Vec<PathBuf>> {
                 continue;
             }
             let name = entry.file_name();
-            if name.to_string_lossy().starts_with(".下载中-") {
+            let name = name.to_string_lossy();
+            if name.starts_with(".下载中-") || name.starts_with(ONLINE_READING_STAGING_PREFIX) {
                 dirs.push(path);
                 continue;
             }
@@ -898,10 +900,14 @@ mod coverage_tests {
         std::fs::create_dir_all(&nested).unwrap();
         let active = nested.join(".下载中-123");
         std::fs::create_dir_all(&active).unwrap();
+        let reading = nested.join(".在线阅读中-第1话-abc");
+        std::fs::create_dir_all(&reading).unwrap();
         std::fs::write(nested.join("cover.jpg"), b"x").unwrap();
 
         let dirs = find_temp_dirs(&root).unwrap();
-        assert_eq!(dirs, vec![active]);
+        assert_eq!(dirs.len(), 2);
+        assert!(dirs.contains(&active));
+        assert!(dirs.contains(&reading));
         std::fs::remove_dir_all(&root).unwrap();
     }
 

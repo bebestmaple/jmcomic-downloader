@@ -16,7 +16,7 @@ use crate::{
     config_service::ConfigService,
     db::Database,
     inventory::InventoryCache,
-    online_reader::{OnlineChapterCache, OnlineImageCache},
+    online_reader::{OnlineChapterCache, OnlineImageFlights},
     storage::StorageCache,
 };
 
@@ -47,8 +47,8 @@ pub struct ServerState {
     pub inventory_cache: InventoryCache,
     /// 在线阅读章节清单缓存，避免每个图片请求都重复访问上游。
     pub online_reader_cache: Arc<OnlineChapterCache>,
-    /// 在线图片内存缓存与同页请求单飞合并，不写入磁盘。
-    pub online_image_cache: Arc<OnlineImageCache>,
+    /// 在线图片同页请求单飞表；只合并进行中的请求，不缓存已完成图片。
+    pub online_image_flights: Arc<OnlineImageFlights>,
 }
 
 impl ServerState {
@@ -56,7 +56,6 @@ impl ServerState {
     pub fn clear_upstream_caches(&self) {
         self.upstream_cache.clear();
         self.online_reader_cache.clear();
-        self.online_image_cache.clear();
     }
 }
 

@@ -118,7 +118,7 @@ impl TestServer {
             storage_cache: Arc::new(crate::storage::StorageCache::from_default_ttl()),
             inventory_cache: crate::inventory::InventoryCache::new(),
             online_reader_cache: Arc::new(crate::online_reader::OnlineChapterCache::default()),
-            online_image_cache: Arc::new(crate::online_reader::OnlineImageCache::default()),
+            online_image_flights: Arc::new(crate::online_reader::OnlineImageFlights::default()),
         };
         let router = build_router(state.clone());
         Self {

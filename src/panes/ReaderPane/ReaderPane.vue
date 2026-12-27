@@ -1392,7 +1392,7 @@ onBeforeUnmount(() => {
           <span
             v-else-if="pageSource === 'online'"
             class="reader-chip shrink-0 rounded-full px-1.5 py-0.5 text-[9px]"
-            title="正在在线阅读，不会下载到本地">
+            title="正在在线阅读，已读页面会自动保存到下载目录">
             在线
           </span>
         </span>
