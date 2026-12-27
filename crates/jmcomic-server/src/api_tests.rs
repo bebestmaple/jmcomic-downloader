@@ -1048,7 +1048,7 @@ async fn 在线阅读未下载章节不落盘并支持图片缓存() {
     assert!(conditional.body.is_empty());
     assert_eq!(mock.site.count("/media/photos/1/0001.webp"), 1);
 
-    // 没有版本参数时使用短缓存，便于手动访问或缓存失效后重新校验。
+    // 没有版本参数时响应用短缓存；同版本命中服务端内存图片缓存，不重复回源。
     let unversioned = mock
         .get("/api/v1/online/comics/901/chapters/1/pages/1", &cookie)
         .await;
@@ -1057,6 +1057,14 @@ async fn 在线阅读未下载章节不落盘并支持图片缓存() {
         .header("cache-control")
         .unwrap()
         .contains("max-age=600"));
+    assert_eq!(mock.site.count("/media/photos/1/0001.webp"), 1);
+
+    // 清空上游缓存（登录态/配置变化）后同步清掉图片内存缓存，再次访问重新回源。
+    mock.state().clear_upstream_caches();
+    let refreshed = mock
+        .get("/api/v1/online/comics/901/chapters/1/pages/1", &cookie)
+        .await;
+    assert_eq!(refreshed.status, StatusCode::OK);
     assert_eq!(mock.site.count("/media/photos/1/0001.webp"), 2);
 
     // GIF 不参与还原，原样返回。

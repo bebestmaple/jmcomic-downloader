@@ -31,8 +31,8 @@
 - 浏览器 -> `router` -> 认证层 -> handler -> core -> SQLite/文件系统。
 - 错误统一为 `{"error":{"code","message"}}`，不要返回裸字符串。
 - 配置保存在 SQLite；漫画元数据保持在下载目录的 `元数据.json`。
-- 阅读图片和封面缩略图缓存位于 `<data>/cache/reader-images`，可按 TTL/容量清理；在线阅读只做内存章节清单缓存和浏览器 HTTP 缓存，不写入磁盘缓存或 `downloads/`。
-- 在线阅读接口：`GET /api/v1/online/comics/:comic_id/chapters/:chapter_id/pages` 与 `GET .../pages/:page`；清单缓存 `state.online_reader_cache`（10 分钟 TTL、最多 64 章、单飞加载），登录/清凭据/保存配置调用 `state.clear_upstream_caches()` 一并清空。图片使用版本化 URL/ETag 与条件 304，上游拉取并发上限 4，分块还原与下载器共用 `jmcomic_core::chapter_media`。
+- 阅读图片和封面缩略图缓存位于 `<data>/cache/reader-images`，可按 TTL/容量清理；在线阅读只做内存章节清单缓存、内存图片缓存和浏览器 HTTP 缓存，不写入磁盘缓存或 `downloads/`。
+- 在线阅读接口：`GET /api/v1/online/comics/:comic_id/chapters/:chapter_id/pages` 与 `GET .../pages/:page`；清单缓存 `state.online_reader_cache`（10 分钟 TTL、最多 64 章、单飞加载），图片内存缓存 `state.online_image_cache`（10 分钟 TTL、最多 64 张、总量 32 MiB、LRU 淘汰、同版本请求单飞合并），登录/清凭据/保存配置调用 `state.clear_upstream_caches()` 一并清空。图片使用版本化 URL/ETag 与条件 304，上游拉取并发上限 4，分块还原与下载器共用 `jmcomic_core::chapter_media`。
 - 阅读器解析章节目录时复用 `jmcomic_core::utils::directory_has_readable_images`，页面清单跳过 0 字节图片；空目录不会被当作可读章节，导出标记保留后 CBZ/ZIP 仍可经导出目录回退阅读。
 - 继续阅读用 `(updated_at, comic_id)` 游标分页；接口返回 `items`/`hasMore`/`nextCursor`，不要改回 offset。`reading_progress.comic_name`/`chapter_title` 为 schema v4 新增列（旧库升级自动补列），本地不可读时据此生成 `online=true` 的在线续读条目。
 - 上游只读接口结果可进 `state.upstream_cache`；登录、清凭据、同步收藏夹、保存配置后要清空缓存，失败响应不缓存。

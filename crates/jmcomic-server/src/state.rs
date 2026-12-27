@@ -11,8 +11,13 @@ use std::{
 use jmcomic_core::{paths::AppPaths, AppHandle};
 
 use crate::{
-    auth::AuthService, cache::ResponseCache, config_service::ConfigService, db::Database,
-    inventory::InventoryCache, online_reader::OnlineChapterCache, storage::StorageCache,
+    auth::AuthService,
+    cache::ResponseCache,
+    config_service::ConfigService,
+    db::Database,
+    inventory::InventoryCache,
+    online_reader::{OnlineChapterCache, OnlineImageCache},
+    storage::StorageCache,
 };
 
 /// 服务端共享状态：数据库、核心句柄、认证、路径和后台任务。
@@ -42,6 +47,8 @@ pub struct ServerState {
     pub inventory_cache: InventoryCache,
     /// 在线阅读章节清单缓存，避免每个图片请求都重复访问上游。
     pub online_reader_cache: Arc<OnlineChapterCache>,
+    /// 在线图片内存缓存与同页请求单飞合并，不写入磁盘。
+    pub online_image_cache: Arc<OnlineImageCache>,
 }
 
 impl ServerState {
@@ -49,6 +56,7 @@ impl ServerState {
     pub fn clear_upstream_caches(&self) {
         self.upstream_cache.clear();
         self.online_reader_cache.clear();
+        self.online_image_cache.clear();
     }
 }
 

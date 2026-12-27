@@ -1,6 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Comic } from '../bindings'
-import { clearChapterPagesCache, fetchChapterPages, isChapterLocallyReadable } from './chapter'
+import {
+  CHAPTER_PAGES_FETCH_TIMEOUT_MS,
+  clearChapterPagesCache,
+  fetchChapterPages,
+  isChapterLocallyReadable,
+} from './chapter'
 
 const mocks = vi.hoisted(() => ({
   getReaderPages: vi.fn(),
@@ -41,7 +46,7 @@ describe('章节在线阅读选择', () => {
     ])
     mocks.getReaderPages.mockResolvedValue({ pages: [], pageCount: 0, source: 'directory' })
     await fetchChapterPages(comic, 11)
-    expect(mocks.getReaderPages).toHaveBeenCalledWith(321, 11)
+    expect(mocks.getReaderPages).toHaveBeenCalledWith(321, 11, expect.any(AbortSignal))
     expect(mocks.getOnlineReaderPages).not.toHaveBeenCalled()
   })
 
@@ -50,8 +55,8 @@ describe('章节在线阅读选择', () => {
     mocks.getOnlineReaderPages.mockResolvedValue({ pages: [], pageCount: 0, source: 'online' })
     await fetchChapterPages(comic, 12)
     await fetchChapterPages(comic, 99)
-    expect(mocks.getOnlineReaderPages).toHaveBeenNthCalledWith(1, 321, 12)
-    expect(mocks.getOnlineReaderPages).toHaveBeenNthCalledWith(2, 321, 99)
+    expect(mocks.getOnlineReaderPages).toHaveBeenNthCalledWith(1, 321, 12, expect.any(AbortSignal))
+    expect(mocks.getOnlineReaderPages).toHaveBeenNthCalledWith(2, 321, 99, expect.any(AbortSignal))
     expect(mocks.getReaderPages).not.toHaveBeenCalled()
   })
 
@@ -101,13 +106,60 @@ describe('章节在线阅读选择', () => {
 
     clearChapterPagesCache()
     const controller = new AbortController()
+    let internalSignal: AbortSignal | undefined
     mocks.getOnlineReaderPages.mockImplementation(async (_comicId, _chapterId, signal?: AbortSignal) => {
-      expect(signal).toBe(controller.signal)
+      internalSignal = signal
       controller.abort()
+      expect(signal?.aborted).toBe(true)
       return { pages: [], pageCount: 0, source: 'online' as const }
     })
     await fetchChapterPages(comic, 99, controller.signal)
-    expect(mocks.getOnlineReaderPages).toHaveBeenLastCalledWith(321, 99, controller.signal)
-    expect(controller.signal.aborted).toBe(true)
+    expect(mocks.getOnlineReaderPages).toHaveBeenLastCalledWith(321, 99, expect.any(AbortSignal))
+    expect(internalSignal?.aborted).toBe(true)
+  })
+
+  it('章节清单请求超时会中止底层请求并返回明确错误，下次仍可重试', async () => {
+    vi.useFakeTimers()
+    try {
+      const comic = comicWith([{ chapterId: 12, chapterTitle: '第2话', order: 2, isPdfExported: false, isCbzExported: false }])
+      let internalSignal: AbortSignal | undefined
+      mocks.getOnlineReaderPages.mockImplementationOnce(
+        (_comicId: number, _chapterId: number, signal?: AbortSignal) => {
+          internalSignal = signal
+          return new Promise(() => {})
+        },
+      )
+      const pending = fetchChapterPages(comic, 12)
+      const assertion = expect(pending).rejects.toThrow('加载在线章节超时')
+      await vi.advanceTimersByTimeAsync(CHAPTER_PAGES_FETCH_TIMEOUT_MS)
+      await assertion
+      expect(internalSignal?.aborted).toBe(true)
+
+      const retryList = {
+        pages: [{ page: 1, url: '/api/v1/online/comics/321/chapters/12/pages/1' }],
+        pageCount: 1,
+        source: 'online' as const,
+      }
+      mocks.getOnlineReaderPages.mockResolvedValueOnce(retryList)
+      await expect(fetchChapterPages(comic, 12)).resolves.toEqual(retryList)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('本地章节超时给出本地提示', async () => {
+    vi.useFakeTimers()
+    try {
+      const comic = comicWith([
+        { chapterId: 11, chapterTitle: '第1话', order: 1, chapterDownloadDir: '/data/c1', isPdfExported: false, isCbzExported: false },
+      ])
+      mocks.getReaderPages.mockReturnValue(new Promise(() => {}))
+      const pending = fetchChapterPages(comic, 11)
+      const assertion = expect(pending).rejects.toThrow('加载本地章节超时')
+      await vi.advanceTimersByTimeAsync(CHAPTER_PAGES_FETCH_TIMEOUT_MS)
+      await assertion
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })

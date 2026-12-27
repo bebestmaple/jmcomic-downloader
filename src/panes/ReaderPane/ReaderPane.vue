@@ -141,6 +141,7 @@ let nextChapterPrefetch:
   | undefined
 let nextChapterImagesReady = false
 let nextChapterPrefetchTimer: number | undefined
+let failedChapterRequest: { chapterId: number; page?: number } | undefined
 let retryCounts = new Map<number, number>()
 let resizeFrame: number | undefined
 let touchStartX = 0
@@ -678,12 +679,9 @@ async function loadChapter(chapterId: number, targetPage?: number) {
   loading.value = true
   error.value = ''
   progressOverride.value = undefined
-  pages.value = []
   const cached = prefetchedChapter?.chapterId === chapterId ? prefetchedChapter : undefined
   cancelNextChapterPrefetch(true)
   clearPreloads()
-  resetPageRetries()
-  webtoonPageHeights.value = {}
   const requestedChapter = activeSession.comic.chapterInfos.find((chapter) => chapter.chapterId === chapterId)
   const requestedLocal = isChapterLocallyReadable(requestedChapter)
   try {
@@ -704,6 +702,9 @@ async function loadChapter(chapterId: number, targetPage?: number) {
     pages.value = pageList.pages
     pageSource.value = pageList.source
     prefetchedChapter = undefined
+    failedChapterRequest = undefined
+    resetPageRetries()
+    webtoonPageHeights.value = {}
     const preferredPage =
       targetPage !== undefined && targetPage > 0 ? targetPage : progress?.page && progress.page > 0 ? progress.page : 1
     page.value = normalizePage(preferredPage)
@@ -722,6 +723,7 @@ async function loadChapter(chapterId: number, targetPage?: number) {
     if (requestId !== loadSeq || controller.signal.aborted) {
       return
     }
+    failedChapterRequest = { chapterId, page: targetPage }
     const text = errorMessage(reason, '加载章节失败')
     if (requestedLocal && /不存在|没有可阅读/.test(text)) {
       // 章节来源是文件系统，用户可能在外部删掉了章节目录或 CBZ，重试不会自愈，提示回库存刷新。
@@ -1108,15 +1110,20 @@ async function closeReader() {
   store.closeReader()
 }
 
-/** 重新加载当前章节。 */
+/** 重新加载失败页，或按失败时记录的章节与页码重试切章。 */
 function retry() {
   if (failedPage.value !== undefined) {
     retryPage(failedPage.value)
     return
   }
+  const target = failedChapterRequest
+  if (target !== undefined) {
+    void loadChapter(target.chapterId, target.page)
+    return
+  }
   const activeSession = store.readerSession
   if (activeSession !== undefined) {
-    void loadChapter(activeSession.chapterId, 1)
+    void loadChapter(activeSession.chapterId, activeSession.page > 0 ? activeSession.page : undefined)
   }
 }
 
@@ -1165,6 +1172,7 @@ onBeforeUnmount(() => {
   loadController = undefined
   cancelNextChapterPrefetch(true)
   clearPreloads()
+  failedChapterRequest = undefined
   webtoonPageElements = []
 })
 </script>
@@ -1300,7 +1308,7 @@ onBeforeUnmount(() => {
         class="absolute inset-x-4 top-[calc(3.75rem+env(safe-area-inset-top))] z-30 mx-auto flex max-w-xl items-start gap-3 rounded-2xl border border-red-400/20 bg-[#2a1518]/95 p-3 text-red-100 shadow-2xl">
         <div class="min-w-0 flex-1 text-[12px] leading-5">{{ error }}</div>
         <button type="button" class="shrink-0 text-[11px] font-600 text-red-200 underline" @click="retry">
-          {{ failedPage === undefined ? '重试' : '重试本页' }}
+          {{ failedPage === undefined ? '重试本章' : '重试本页' }}
         </button>
         <button
           type="button"

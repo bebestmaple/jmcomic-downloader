@@ -3,7 +3,7 @@
 use std::{
     collections::HashMap,
     io::Cursor,
-    sync::{Arc, OnceLock, RwLock},
+    sync::{Arc, Mutex, OnceLock, RwLock},
     time::{Duration, Instant},
 };
 
@@ -19,7 +19,7 @@ use eyre::{eyre, WrapErr};
 use image::{ImageFormat, RgbImage};
 use jmcomic_core::chapter_media::{fetch_chapter_image_specs, restore_image_rgb, ChapterImageSpec};
 use sha2::{Digest, Sha256};
-use tokio::sync::Semaphore;
+use tokio::sync::{watch, Semaphore};
 
 use crate::{
     error::{ApiResult, AppError},
@@ -38,6 +38,12 @@ const ONLINE_CHAPTER_CACHE_MAX_ENTRIES: usize = 64;
 const ONLINE_IMAGE_MAX_CONCURRENCY: usize = 4;
 /// 在线图片版本前缀；修改图片还原或响应策略时提升。
 const ONLINE_PAGE_VERSION_PREFIX: &str = "on1";
+/// 在线图片内存缓存时间；浏览器缓存被清理后短时间内再次打开可直接复用。
+const ONLINE_IMAGE_CACHE_TTL: Duration = Duration::from_secs(10 * 60);
+/// 在线图片内存缓存最多保留的条目数。
+const ONLINE_IMAGE_CACHE_MAX_ENTRIES: usize = 64;
+/// 在线图片内存缓存的总字节上限，避免低配设备被大图片撑高内存。
+const ONLINE_IMAGE_CACHE_MAX_BYTES: usize = 32 * 1024 * 1024;
 /// 未下载漫画在书架续读时使用的兜底封面地址（与前端章节页兜底封面一致）。
 const ONLINE_COVER_BASE: &str = "https://cdn-msp2.jmapiproxy2.cc/media/albums";
 
@@ -151,6 +157,218 @@ impl OnlineChapterCache {
     }
 }
 
+/// 已还原的在线图片及其响应格式。
+#[derive(Debug)]
+struct OnlineImage {
+    bytes: Bytes,
+    format: ImageFormat,
+}
+
+type OnlineImageResult = Result<Arc<OnlineImage>, String>;
+
+struct OnlineImageCacheEntry {
+    image: Arc<OnlineImage>,
+    created_at: Instant,
+    last_used: Instant,
+}
+
+/// 在线图片进程内缓存：带 TTL、条目数、总字节上限和同页请求单飞合并。
+///
+/// 多个标签页或设备同时请求同一张在线图片时只向上游拉取并还原一次；
+/// 缓存只保存在内存，不写入 `downloads/` 或磁盘缓存目录。
+pub struct OnlineImageCache {
+    ttl: Duration,
+    max_entries: usize,
+    max_bytes: usize,
+    entries: RwLock<HashMap<String, OnlineImageCacheEntry>>,
+    flights: Mutex<HashMap<String, watch::Receiver<Option<OnlineImageResult>>>>,
+}
+
+impl Default for OnlineImageCache {
+    /// 使用默认 TTL、条目数和字节上限创建缓存。
+    fn default() -> Self {
+        Self::new(
+            ONLINE_IMAGE_CACHE_TTL,
+            ONLINE_IMAGE_CACHE_MAX_ENTRIES,
+            ONLINE_IMAGE_CACHE_MAX_BYTES,
+        )
+    }
+}
+
+impl OnlineImageCache {
+    /// 创建指定容量限制的在线图片缓存。
+    pub fn new(ttl: Duration, max_entries: usize, max_bytes: usize) -> Self {
+        Self {
+            ttl,
+            max_entries: max_entries.max(1),
+            max_bytes,
+            entries: RwLock::new(HashMap::new()),
+            flights: Mutex::new(HashMap::new()),
+        }
+    }
+
+    /// 清空全部已缓存图片，不中断正在进行的单飞请求。
+    pub fn clear(&self) {
+        self.entries
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clear();
+    }
+
+    /// 读取仍在有效期内的图片，并刷新最近使用顺序。
+    fn get(&self, key: &str) -> Option<Arc<OnlineImage>> {
+        let mut entries = self
+            .entries
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let expired = entries
+            .get(key)
+            .is_some_and(|entry| entry.created_at.elapsed() >= self.ttl);
+        if expired {
+            entries.remove(key);
+            return None;
+        }
+        let entry = entries.get_mut(key)?;
+        entry.last_used = Instant::now();
+        Some(Arc::clone(&entry.image))
+    }
+
+    /// 写入图片缓存，超过条目数或字节上限时按最久未用淘汰；单张超过总上限时不缓存。
+    fn insert(&self, key: String, image: Arc<OnlineImage>) {
+        let size = image.bytes.len();
+        if size > self.max_bytes {
+            return;
+        }
+        let mut entries = self
+            .entries
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        entries.retain(|_, entry| entry.created_at.elapsed() < self.ttl);
+        if let Some(previous) = entries.remove(&key) {
+            // 同版本重新加载时先减去旧条目占用。
+            let _ = previous;
+        }
+        let mut total: usize = entries.values().map(|entry| entry.image.bytes.len()).sum();
+        while !entries.is_empty()
+            && (entries.len() >= self.max_entries || total + size > self.max_bytes)
+        {
+            let Some(oldest_key) = entries
+                .iter()
+                .min_by_key(|(_, entry)| entry.last_used)
+                .map(|(entry_key, _)| entry_key.clone())
+            else {
+                break; // coverage-exclude: 循环条件已保证 entries 非空
+            };
+            if let Some(removed) = entries.remove(&oldest_key) {
+                total = total.saturating_sub(removed.image.bytes.len());
+            }
+        }
+        let now = Instant::now();
+        entries.insert(
+            key,
+            OnlineImageCacheEntry {
+                image,
+                created_at: now,
+                last_used: now,
+            },
+        );
+    }
+
+    /// 移除指定单飞条目。
+    fn remove_flight(&self, key: &str) {
+        self.flights
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .remove(key);
+    }
+
+    /// 命中缓存直接返回；未命中时同一版本只有一个请求回源，其余请求等待并复用结果。
+    async fn get_or_load<F, Fut>(&self, key: &str, loader: F) -> eyre::Result<Arc<OnlineImage>>
+    where
+        F: FnOnce() -> Fut + Send,
+        Fut: std::future::Future<Output = eyre::Result<OnlineImage>> + Send,
+    {
+        if let Some(cached) = self.get(key) {
+            return Ok(cached);
+        }
+        enum Role {
+            Leader(watch::Sender<Option<OnlineImageResult>>),
+            Follower(watch::Receiver<Option<OnlineImageResult>>),
+        }
+        let role = {
+            let mut flights = self
+                .flights
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if let Some(receiver) = flights.get(key) {
+                Role::Follower(receiver.clone())
+            } else {
+                let (sender, receiver) = watch::channel(None);
+                flights.insert(key.to_string(), receiver);
+                Role::Leader(sender)
+            }
+        };
+        match role {
+            Role::Leader(sender) => self.lead_flight(key, sender, loader).await,
+            Role::Follower(mut receiver) => loop {
+                if let Some(result) = receiver.borrow().clone() {
+                    return result.map_err(|message| eyre!(message));
+                }
+                if receiver.changed().await.is_err() {
+                    return Err(eyre!("在线图片加载已取消"));
+                }
+            },
+        }
+    }
+
+    /// 执行单飞领队请求，完成或取消时通知等待者并清理单飞条目。
+    async fn lead_flight<F, Fut>(
+        &self,
+        key: &str,
+        sender: watch::Sender<Option<OnlineImageResult>>,
+        loader: F,
+    ) -> eyre::Result<Arc<OnlineImage>>
+    where
+        F: FnOnce() -> Fut + Send,
+        Fut: std::future::Future<Output = eyre::Result<OnlineImage>> + Send,
+    {
+        struct FlightGuard<'a> {
+            cache: &'a OnlineImageCache,
+            key: String,
+            sender: watch::Sender<Option<OnlineImageResult>>,
+            completed: bool,
+        }
+        impl Drop for FlightGuard<'_> {
+            fn drop(&mut self) {
+                if !self.completed {
+                    let _ = self
+                        .sender
+                        .send(Some(Err("在线图片加载已取消".to_string())));
+                    self.cache.remove_flight(&self.key);
+                }
+            }
+        }
+        let mut guard = FlightGuard {
+            cache: self,
+            key: key.to_string(),
+            sender,
+            completed: false,
+        };
+        let outcome: OnlineImageResult = match loader().await {
+            Ok(image) => {
+                let image = Arc::new(image);
+                self.insert(key.to_string(), Arc::clone(&image));
+                Ok(image)
+            }
+            Err(err) => Err(err.to_string()),
+        };
+        guard.completed = true;
+        let _ = guard.sender.send(Some(outcome.clone()));
+        self.remove_flight(key);
+        outcome.map_err(|message| eyre!(message))
+    }
+}
+
 /// 在线图片拉取并发限制器。
 static ONLINE_IMAGE_LIMITER: OnceLock<Semaphore> = OnceLock::new();
 
@@ -260,39 +478,50 @@ pub async fn page_image(
         return Ok(response);
     }
 
-    let _permit = online_image_limiter()
-        .acquire()
-        .await
-        .map_err(|_| AppError::internal("在线图片并发控制已关闭"))?; // coverage-exclude: 全局信号量不会关闭
-    let (data, format) = state
-        .app
-        .jm_client_ref()
-        .get_img_data_and_format(&spec.url)
-        .await
-        .map_err(|err| AppError::from_eyre("获取在线图片失败", err))?;
-    let bytes = if format == ImageFormat::Gif || spec.block_num == 0 {
-        data.to_vec()
-    } else {
-        let transcode_permit = crate::reader::transcode_limiter()
-            .acquire()
+    let client = state.app.jm_client_ref().clone();
+    let image = state
+        .online_image_cache
+        .get_or_load(&version, || async move {
+            let _permit = online_image_limiter()
+                .acquire()
+                .await
+                .map_err(|_| eyre!("在线图片并发控制已关闭"))?; // coverage-exclude: 全局信号量不会关闭
+            let (data, format) = client
+                .get_img_data_and_format(&spec.url)
+                .await
+                .map_err(|err| eyre!("{err:#}"))?;
+            if format == ImageFormat::Gif || spec.block_num == 0 {
+                return Ok(OnlineImage {
+                    bytes: Bytes::from(data.to_vec()),
+                    format,
+                });
+            }
+            let transcode_permit = crate::reader::transcode_limiter()
+                .acquire()
+                .await
+                .map_err(|_| eyre!("图片转码并发控制已关闭"))?; // coverage-exclude: 全局信号量不会关闭
+            let block_num = spec.block_num;
+            let bytes = tokio::task::spawn_blocking(move || {
+                let _permit = transcode_permit;
+                restore_and_encode_online_image(data, format, block_num)
+            })
             .await
-            .map_err(|_| AppError::internal("图片转码并发控制已关闭"))?; // coverage-exclude: 全局信号量不会关闭
-        let block_num = spec.block_num;
-        tokio::task::spawn_blocking(move || {
-            let _permit = transcode_permit;
-            restore_and_encode_online_image(data, format, block_num)
+            .map_err(|err| eyre!("还原在线图片任务失败: {err}"))?
+            .map_err(|err| eyre!("还原在线图片失败: {err}"))?;
+            Ok(OnlineImage {
+                bytes: Bytes::from(bytes),
+                format,
+            })
         })
         .await
-        .map_err(AppError::internal)?
-        .map_err(|err| AppError::from_eyre("还原在线图片失败", err))?
-    };
+        .map_err(|err| AppError::from_eyre("获取在线图片失败", err))?;
 
-    let bytes_len = bytes.len() as u64;
-    let mut response = Response::new(Body::from(bytes));
+    let bytes_len = image.bytes.len() as u64;
+    let mut response = Response::new(Body::from(image.bytes.clone()));
     let response_headers = response.headers_mut();
     response_headers.insert(
         header::CONTENT_TYPE,
-        HeaderValue::from_str(format.to_mime_type()).map_err(AppError::internal)?,
+        HeaderValue::from_str(image.format.to_mime_type()).map_err(AppError::internal)?,
     );
     response_headers.insert(header::CONTENT_LENGTH, HeaderValue::from(bytes_len));
     response_headers.insert(
@@ -554,5 +783,137 @@ mod tests {
         let webp = encode_restored_image(source.clone(), ImageFormat::WebP).expect("编码 WebP");
         assert_eq!(image::guess_format(&webp).unwrap(), ImageFormat::WebP);
         assert!(encode_restored_image(source, ImageFormat::Bmp).is_err());
+    }
+
+    /// 构造指定字节内容的在线图片测试对象。
+    fn cached_image(bytes: &'static [u8]) -> OnlineImage {
+        OnlineImage {
+            bytes: Bytes::from_static(bytes),
+            format: ImageFormat::Png,
+        }
+    }
+
+    /// 在线图片缓存命中、TTL 过期、LRU 淘汰、字节上限与清空行为。
+    #[tokio::test]
+    async fn image_cache_handles_hits_ttl_lru_and_size_limits() {
+        let cache = OnlineImageCache::new(Duration::from_secs(60), 2, 10);
+        let first = cache
+            .get_or_load("1", || async { Ok(cached_image(b"abcd")) })
+            .await
+            .expect("首次加载");
+        let cached = cache
+            .get_or_load("1", || async {
+                panic!("命中缓存时不应重新加载")
+            })
+            .await
+            .expect("命中缓存");
+        assert!(Arc::ptr_eq(&first, &cached));
+
+        cache
+            .get_or_load("2", || async { Ok(cached_image(b"efgh")) })
+            .await
+            .expect("加载第二张");
+        // 访问第一张刷新最近使用顺序，第三张写入时应淘汰第二张。
+        assert!(cache.get("1").is_some());
+        cache
+            .get_or_load("3", || async { Ok(cached_image(b"ijkl")) })
+            .await
+            .expect("加载第三张");
+        assert!(cache.get("1").is_some());
+        assert!(cache.get("2").is_none());
+
+        // 单张超过总字节上限时仍返回结果，但不写入缓存。
+        let large = cache
+            .get_or_load("large", || async { Ok(cached_image(b"12345678901")) })
+            .await
+            .expect("超限图片仍可返回");
+        assert_eq!(large.bytes.len(), 11);
+        assert!(cache.get("large").is_none());
+
+        cache.clear();
+        assert!(cache.get("1").is_none());
+
+        let zero_ttl = OnlineImageCache::new(Duration::ZERO, 4, 100);
+        zero_ttl
+            .get_or_load("zero", || async { Ok(cached_image(b"abcd")) })
+            .await
+            .expect("TTL 为零也能加载");
+        assert!(zero_ttl.get("zero").is_none());
+    }
+
+    /// 同一图片并发请求只回源一次，失败结果不缓存且取消后会清理单飞状态。
+    #[tokio::test]
+    async fn image_cache_single_flights_and_cleans_failed_flights() {
+        let cache = Arc::new(OnlineImageCache::new(Duration::from_secs(60), 4, 1024));
+        let count = Arc::new(AtomicUsize::new(0));
+        let gate = Arc::new(Notify::new());
+        let started = Arc::new(Notify::new());
+
+        let first = {
+            let cache = Arc::clone(&cache);
+            let count = Arc::clone(&count);
+            let gate = Arc::clone(&gate);
+            let started = Arc::clone(&started);
+            tokio::spawn(async move {
+                cache
+                    .get_or_load("same", || async move {
+                        count.fetch_add(1, Ordering::SeqCst);
+                        started.notify_one();
+                        gate.notified().await;
+                        Ok(cached_image(b"abcd"))
+                    })
+                    .await
+            })
+        };
+        started.notified().await;
+        let second = {
+            let cache = Arc::clone(&cache);
+            let count = Arc::clone(&count);
+            tokio::spawn(async move {
+                cache
+                    .get_or_load("same", || async move {
+                        count.fetch_add(1, Ordering::SeqCst);
+                        Err(eyre!("不应重复回源"))
+                    })
+                    .await
+            })
+        };
+        tokio::task::yield_now().await;
+        gate.notify_one();
+        let first = first.await.expect("等待首个请求").expect("首个请求成功");
+        let second = second
+            .await
+            .expect("等待第二个请求")
+            .expect("第二个请求复用结果");
+        assert!(Arc::ptr_eq(&first, &second));
+        assert_eq!(count.load(Ordering::SeqCst), 1);
+
+        let failure = cache
+            .get_or_load("bad", || async { Err(eyre!("上游失败")) })
+            .await
+            .expect_err("加载失败应透传");
+        assert!(failure.to_string().contains("上游失败"));
+        assert!(cache.get("bad").is_none());
+        let recovered = cache
+            .get_or_load("bad", || async { Ok(cached_image(b"ok")) })
+            .await
+            .expect("失败后仍可重试");
+        assert_eq!(recovered.bytes.as_ref(), b"ok");
+
+        // 领队请求被取消时应唤醒等待者并移除单飞条目，后续仍可重新发起。
+        let cancelled = tokio::time::timeout(
+            Duration::from_millis(10),
+            cache.get_or_load("slow", || async {
+                std::future::pending::<()>().await;
+                Ok(cached_image(b"slow"))
+            }),
+        )
+        .await;
+        assert!(cancelled.is_err());
+        let retried = cache
+            .get_or_load("slow", || async { Ok(cached_image(b"slow")) })
+            .await
+            .expect("取消后可重试");
+        assert_eq!(retried.bytes.as_ref(), b"slow");
     }
 }

@@ -20,7 +20,7 @@ Vue 3 + TypeScript + Pinia + Naive UI + UnoCSS。构建产物是纯静态文件�
 
 ## 约定
 
-- 不直接调用 Tauri；所有后端交互走 `bindings.ts`。章节是否走在线阅读统一用 `utils/chapter.ts` 的 `isChapterLocallyReadable` / `fetchChapterPages` 判定，不要在各页面重复写 `chapterDownloadDir`/`isCbzExported` 条件；未下载章节显示“在线读”，阅读器章节序列包含全部章节以支持本地/在线连续阅读。
+- 不直接调用 Tauri；所有后端交互走 `bindings.ts`。章节是否走在线阅读统一用 `utils/chapter.ts` 的 `isChapterLocallyReadable` / `fetchChapterPages` 判定，不要在各页面重复写 `chapterDownloadDir`/`isCbzExported` 条件；未下载章节显示“在线读”，阅读器章节序列包含全部章节以支持本地/在线连续阅读。`fetchChapterPages` 接收可选 `AbortSignal`，单次请求 20 秒超时，成功且非空的页清单在前端缓存 5 分钟（最多 12 章，键区分本地/在线来源），测试需调用 `clearChapterPagesCache()` 隔离状态。
 - 新增接口先改后端，再同步 `bindings.ts` 类型与命令映射。
 - SSE 事件通过 `components/DownloadEventsBridge.vue` 等桥接组件写入 store，不要在每个页面重复订阅。
 - 样式优先使用 Naive UI 组件与 UnoCSS 原子类；阅读器有独立手势与全屏逻辑，改动要兼顾手机/平板。
@@ -29,7 +29,7 @@ Vue 3 + TypeScript + Pinia + Naive UI + UnoCSS。构建产物是纯静态文件�
 - 工具栏在手机端必须换行或改成网格，不能产生横向滚动；`n-pagination` 的跳页输入框在 `sm` 以下隐藏（全局样式已处理）。
 - 顶部栏和阅读器使用 `env(safe-area-inset-*)` 适配刘海屏；`index.html` 的 viewport 已开启 `viewport-fit=cover`，新增全屏层时不要写死高度。
 - 阅读器点击分区逻辑在 `panes/ReaderPane/readerGestures.ts`，有独立 Vitest 用例；修改分区比例、RTL 或切章区域时要同步测试。
-- 阅读器 `PageList.source` 有三种值 `directory`/`archive`/`online`，`ReaderPane` 通过 `fetchChapterPages` 选择接口，并在底栏显示“归档”或“在线”标记；保存进度时同时传漫画名与章节标题，供书架在线续读使用。在线续读条目（`ContinueReadingItem.online=true`）在书架打开时优先复用 `store.comicCache` 中仍包含目标章节的漫画详情，未命中再调用 `commands.getComic` 并写入缓存。
+- 阅读器切换章节时保留旧页面作为加载遮罩背景，失败后“重试本章”按失败请求记录的章节和页码重试，不再跳回第一页；`PageList.source` 有三种值 `directory`/`archive`/`online`，`ReaderPane` 通过 `fetchChapterPages` 选择接口，并在底栏显示“归档”或“在线”标记；保存进度时同时传漫画名与章节标题，供书架在线续读使用。在线续读条目（`ContinueReadingItem.online=true`）在书架打开时优先复用 `store.comicCache` 中仍包含目标章节的漫画详情，未命中再调用 `commands.getComic` 并写入缓存。
 - 本地库存删除必须二次确认并提示“阅读进度同步清除，已导出 PDF/CBZ 不受影响”；删除成功后刷新库存、继续阅读与更新状态。章节删除成功后重新拉取漫画详情，避免 stale 状态残留。
 - 修改后执行 `pnpm test`（Vitest 纯逻辑 + 组件交互测试）和 `pnpm run build`（含 `vue-tsc` 类型检查）；布局改动至少检查 320px、390px、834px、1440px 四种宽度无横向溢出。
 - `vite.config.ts` 只固定拆分 `vue`/`pinia` 与 `@phosphor-icons/vue`；不要重新把 `naive-ui` 合并成单 chunk，否则会产生 >500KB 警告并拖慢首屏。

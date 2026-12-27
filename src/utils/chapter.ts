@@ -15,6 +15,8 @@ export function isChapterLocallyReadable(
 const CHAPTER_PAGES_CACHE_TTL_MS = 5 * 60 * 1000
 /** 前端最多缓存最近使用的章节清单数量，避免长会话占用内存。 */
 const CHAPTER_PAGES_CACHE_MAX_ENTRIES = 12
+/** 单次章节页清单请求的超时时间，避免上游或本地接口长时间无响应一直转圈。 */
+export const CHAPTER_PAGES_FETCH_TIMEOUT_MS = 20_000
 
 type CachedChapterPages = {
   pageList: PageList
@@ -56,6 +58,43 @@ function readCachedChapterPages(key: string): PageList | undefined {
   return cached.pageList
 }
 
+/** 带超时并联动外部取消信号的请求包装；超时会中止底层请求并给出可读错误。 */
+async function requestWithTimeout<T>(
+  request: (signal: AbortSignal) => Promise<T>,
+  externalSignal: AbortSignal | undefined,
+  timeoutMessage: string,
+): Promise<T> {
+  const controller = new AbortController()
+  const abortFromExternal = () => controller.abort()
+  if (externalSignal?.aborted) {
+    controller.abort()
+  } else {
+    externalSignal?.addEventListener('abort', abortFromExternal, { once: true })
+  }
+  let timedOut = false
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      timedOut = true
+      controller.abort()
+      reject(new Error(timeoutMessage))
+    }, CHAPTER_PAGES_FETCH_TIMEOUT_MS)
+  })
+  try {
+    return await Promise.race([request(controller.signal), timeout])
+  } catch (reason) {
+    if (timedOut) {
+      throw new Error(timeoutMessage)
+    }
+    throw reason
+  } finally {
+    if (timer !== undefined) {
+      clearTimeout(timer)
+    }
+    externalSignal?.removeEventListener('abort', abortFromExternal)
+  }
+}
+
 /**
  * 按章节本地状态选择阅读来源：已下载/已导出走本地接口，否则走在线阅读接口。
  * 成功返回的非空清单会在前端短暂缓存，来回切章时可直接复用；章节不存在时交给在线阅读接口返回明确错误。
@@ -69,13 +108,15 @@ export async function fetchChapterPages(comic: Comic, chapterId: number, signal?
   if (cached !== undefined) {
     return cached
   }
-  const pageList = local
-    ? signal === undefined
-      ? await commands.getReaderPages(comic.id, chapterId)
-      : await commands.getReaderPages(comic.id, chapterId, signal)
-    : signal === undefined
-      ? await commands.getOnlineReaderPages(comic.id, chapterId)
-      : await commands.getOnlineReaderPages(comic.id, chapterId, signal)
+  const timeoutMessage = local ? '加载本地章节超时' : '加载在线章节超时'
+  const pageList = await requestWithTimeout(
+    (requestSignal) =>
+      local
+        ? commands.getReaderPages(comic.id, chapterId, requestSignal)
+        : commands.getOnlineReaderPages(comic.id, chapterId, requestSignal),
+    signal,
+    timeoutMessage,
+  )
   if (!signal?.aborted && pageList.pages.length > 0) {
     cacheChapterPages(cacheKey, pageList)
   }

@@ -33,7 +33,7 @@
 - 存储占用概览使用 `StorageCache`（`crates/jmcomic-server/src/storage.rs`，默认 TTL 60 秒）：首次同步扫描一次，过期后立即返回旧快照并在后台单飞刷新；清理缓存或删除库存后必须调用 `state.storage_cache.invalidate()`，失效前启动的刷新结果会被 generation 丢弃。概览同时通过 `fs2` 返回下载目录所在文件系统的总容量/可用容量，可用低于 10% 或 5 GiB 时标记 `lowSpace`。
 - 本地库存列表使用 `InventoryCache`（`crates/jmcomic-server/src/inventory.rs`，TTL 取 `dir_scan_cache_ttl_sec`，0 禁用缓存）：首次同步扫描，过期或失效后立即返回旧 JSON 并通过 `x-inventory-stale: 1` 通知前端，后台单飞刷新；创建下载任务、删除库存、保存扫描配置会主动失效，事件监听在下载完成及 CBZ/PDF 导出结束时失效。前端库存页首次加载后才显示全屏转圈，后续进入先展示已有列表并静默刷新，`stale=1` 时按递增间隔重拉；新增会改变库存文件结构的操作时记得调用 `state.inventory_cache.invalidate()`。
 - 响应安全头统一由 `router.rs::apply_security_headers` 写入，包含 `Content-Security-Policy`：脚本仅同源、样式放行内联（Vue/Naive UI）、图片放行同源/data/blob 及两个封面兜底域名 `cdn-msp2.jmapiproxy2.cc`、`cdn-msp.18comic.vip`；如新增外链资源域，必须同步更新 CSP 常量并跑浏览器冒烟。HSTS 不在应用内设置，由 HTTPS 反向代理负责。
-- 未下载章节在线阅读走 `online_reader.rs`：`GET /api/v1/online/comics/:comic_id/chapters/:chapter_id/pages` 返回清单（`source=online`），`GET .../pages/:page` 由服务端代取上游图片、按打散规则还原后返回同源图片；复用 `jmcomic_core::chapter_media`，不在 `downloads/` 或 `cache/` 落盘，也不创建下载任务。章节清单缓存在 `OnlineChapterCache`（10 分钟 TTL、最多 64 章、全局单飞加载），登录/清凭据/保存配置时随上游缓存一起清空；图片响应使用版本化 URL + ETag，条件请求返回 304 且不访问上游，上游并发上限 4，还原/转码复用共享转码并发限制器。
+- 未下载章节在线阅读走 `online_reader.rs`：`GET /api/v1/online/comics/:comic_id/chapters/:chapter_id/pages` 返回清单（`source=online`），`GET .../pages/:page` 由服务端代取上游图片、按打散规则还原后返回同源图片；复用 `jmcomic_core::chapter_media`，不在 `downloads/` 或 `cache/` 落盘，也不创建下载任务。章节清单缓存在 `OnlineChapterCache`（10 分钟 TTL、最多 64 章、全局单飞加载）；图片响应使用版本化 URL + ETag，条件请求返回 304 且不访问上游，上游并发上限 4，还原/转码复用共享转码并发限制器。还原后的在线图片保存在 `OnlineImageCache`（10 分钟 TTL、最多 64 张、总量 32 MiB 上限、按最久未用淘汰、同版本请求单飞合并），登录/清凭据/保存配置调用 `clear_upstream_caches()` 时随章节清单一起清空；它仅存在进程内存中，不落盘。
 - 选 SQLite 是因为单用户、零外部服务、备份就是一个文件；不要为“以后可能多用户”提前引入 MySQL/PostgreSQL 或 ORM。
 - 元数据不迁库，是为了让下载目录保持可移植：把旧桌面版的 `downloads` 直接挂进来就能扫描识别，不依赖数据库。
 - 启动路径与密钥来自环境变量，业务配置以 SQLite 中的值为准；设置页保存即写库并热更新，不需要重启。
@@ -68,7 +68,7 @@
 - 图片转码默认关闭。开启后按浏览器 `Accept` 选择 WebP/JPEG/PNG，只有结果严格小于原图才写缓存，失败回退原图；服务端不做 AVIF 编码。
 - 转码并发按 CPU 核心数一半限制在 1–4；缓存有 TTL 和容量上限，属于可再生数据。
 - 阅读手势、预加载页数、双页/RTL、Webtoon 都要兼顾手机和平板；低配设备自动降低预取，不能一次性把整章图片塞进 DOM。
-- 阅读器图片预取统一走 `ReaderPane/imagePrefetchQueue.ts`（并发上限 2、按 `readerPrefetch.ts` 由近到远排序、窗口变化/切章/退出时取消过期请求）；下一章预取在章末前 4 页触发，清单请求带 `AbortSignal`，并预热前 2–3 张图片。前端 `utils/chapter.ts` 缓存成功且非空的章节页清单 5 分钟（最多 12 章），缓存键区分本地/在线来源；`store.openReader` 会缓存漫画详情，书架在线续读优先复用其中仍包含目标章节的缓存。新增相关行为要同步测试与文档。
+- 阅读器图片预取统一走 `ReaderPane/imagePrefetchQueue.ts`（并发上限 2、按 `readerPrefetch.ts` 由近到远排序、窗口变化/切章/退出时取消过期请求）；下一章预取在章末前 4 页触发，清单请求带 `AbortSignal`，并预热前 2–3 张图片。前端 `utils/chapter.ts` 缓存成功且非空的章节页清单 5 分钟（最多 12 章），缓存键区分本地/在线来源，单次请求超过 20 秒会中止并提示超时；`store.openReader` 会缓存漫画详情，书架在线续读优先复用其中仍包含目标章节的缓存。新增相关行为要同步测试与文档。
 
 ### 部署与发布
 
