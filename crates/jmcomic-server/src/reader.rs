@@ -101,6 +101,8 @@ static CHAPTER_CACHE: OnceLock<RwLock<HashMap<ChapterCacheKey, ChapterCacheEntry
     OnceLock::new();
 /// 图片转码并发限制器，避免低配设备同时解码过多图片。
 static TRANSCODE_LIMITER: OnceLock<Semaphore> = OnceLock::new();
+/// 图片转码单飞表，按缓存路径合并同一张图的并发转码，避免重复解码与编码。
+static TRANSCODE_FLIGHTS: OnceLock<crate::flight::SingleFlight<u64>> = OnceLock::new();
 
 /// 返回共享的图片转码并发限制器；在线阅读的图片还原也复用它。
 pub(crate) fn transcode_limiter() -> &'static Semaphore {
@@ -888,7 +890,7 @@ fn resolve_chapter_source_sync(
 }
 
 /// 解析章节对应的 CBZ 归档路径。
-fn resolve_chapter_archive_path(
+pub(crate) fn resolve_chapter_archive_path(
     app: &AppHandle,
     comic: &Comic,
     chapter: &jmcomic_core::types::ChapterInfo,
@@ -1230,13 +1232,13 @@ fn load_comic_sync(app: &AppHandle, comic_id: i64) -> Result<Comic, AppError> {
 }
 
 /// 返回下载根目录。
-fn download_root(app: &AppHandle) -> PathBuf {
+pub(crate) fn download_root(app: &AppHandle) -> PathBuf {
     let dir = app.config_ref().read().download_dir.clone();
     dir.canonicalize().unwrap_or(dir)
 }
 
 /// 返回导出根目录。
-fn export_root(app: &AppHandle) -> PathBuf {
+pub(crate) fn export_root(app: &AppHandle) -> PathBuf {
     let dir = app.config_ref().read().export_dir.clone();
     dir.canonicalize().unwrap_or(dir)
 }
@@ -1421,6 +1423,61 @@ fn collect_archive_pages(archive_path: &Path) -> eyre::Result<Vec<PageFile>> {
         ));
     }
     Ok(pages)
+}
+
+/// 检查归档章节是否可读，返回通过基础校验的页面文件名列表。
+///
+/// 先按阅读器的统一规则解析 ZIP 中央目录并确认存在受支持的图片页，再读取每页开头字节
+/// 校验图片格式；只读文件头，不整页解压，避免低配设备检查整本漫画时占用大量内存。
+pub(crate) fn inspect_archive_pages(archive_path: &Path) -> Result<Vec<String>, String> {
+    let pages =
+        collect_archive_pages(archive_path).map_err(|err| format!("归档无法读取：{err:#}"))?;
+    let file = std::fs::File::open(archive_path).map_err(|err| {
+        format!(
+            "归档无法读取：打开 `{}` 失败：{err}",
+            archive_path.display()
+        )
+    })?;
+    let mut archive = ZipArchive::new(file).map_err(|err| {
+        format!(
+            "归档无法读取：解析 `{}` 失败：{err}",
+            archive_path.display()
+        )
+    })?;
+    let mut corrupt = Vec::new();
+    for page in &pages {
+        let Some(index) = page.archive_index else {
+            // coverage-exclude: 归档页面清单中的每一项都来自 ZIP 条目下标
+            continue;
+        };
+        let Ok(mut entry) = archive.by_index(index) else {
+            corrupt.push(page.filename.clone());
+            continue;
+        };
+        let mut head = [0_u8; 32];
+        let read = entry.read(&mut head).unwrap_or(0);
+        if read == 0 || image::guess_format(&head[..read]).is_err() {
+            corrupt.push(page.filename.clone());
+        }
+    }
+    if !corrupt.is_empty() {
+        let shown = corrupt
+            .iter()
+            .take(5)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join("、");
+        let detail = if corrupt.len() > 5 {
+            format!(
+                "归档内图片损坏或无法识别：{shown} 等 {} 个文件",
+                corrupt.len()
+            )
+        } else {
+            format!("归档内图片损坏或无法识别：{shown}")
+        };
+        return Err(detail);
+    }
+    Ok(pages.into_iter().map(|page| page.filename).collect())
 }
 
 /// 根据文件元数据生成缓存版本号。
@@ -1934,7 +1991,7 @@ fn touch_cache(path: &Path) {
     }
 }
 
-/// 把转码结果写入缓存。
+/// 把转码结果写入缓存；同一缓存路径的并发请求共享一次转码。
 async fn transcode_to_cache(
     source: &Path,
     cache_path: &Path,
@@ -1942,16 +1999,28 @@ async fn transcode_to_cache(
     quality: u8,
     max_pixels_megapixels: u64,
 ) -> Option<u64> {
-    let permit = transcode_limiter().acquire().await.ok()?; // coverage-exclude: 转码信号量不会关闭，此分支不可达
+    let key = cache_path.to_string_lossy().to_string();
     let source = source.to_path_buf();
     let cache_path = cache_path.to_path_buf();
-    let result = tokio::task::spawn_blocking(move || {
-        transcode_image(&source, &cache_path, target, quality, max_pixels_megapixels)
-    })
-    .await
-    .ok()?; // coverage-exclude: 阻塞转码任务 JoinError 防御分支
-    drop(permit);
-    result
+    let flights =
+        TRANSCODE_FLIGHTS.get_or_init(|| crate::flight::SingleFlight::new("图片转码已取消"));
+    flights
+        .get_or_load(&key, || async move {
+            let permit = transcode_limiter()
+                .acquire()
+                .await
+                .map_err(|_| eyre::eyre!("图片转码并发控制已关闭"))?; // coverage-exclude: 转码信号量不会关闭，此分支不可达
+            let result = tokio::task::spawn_blocking(move || {
+                transcode_image(&source, &cache_path, target, quality, max_pixels_megapixels)
+            })
+            .await
+            .map_err(|err| eyre::eyre!("转码任务执行失败: {err}"))?; // coverage-exclude: 阻塞转码任务 JoinError 防御分支
+            drop(permit);
+            result.ok_or_else(|| eyre::eyre!("图片转码失败"))
+        })
+        .await
+        .ok()
+        .map(|value| *value)
 }
 
 /// 按目标格式转码图片。
@@ -4929,6 +4998,54 @@ mod deep_coverage_tests {
         let err = collect_archive_pages(&path).unwrap_err().to_string();
         assert!(err.contains("条目过多"), "{err}");
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// 同一张图的并发转码只执行一次，所有等待者都返回成功并复用缓存。
+    #[tokio::test]
+    async fn 同图并发转码共享结果() {
+        let dir =
+            std::env::temp_dir().join(format!("jmcomic-transcode-flight-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let source = dir.join("source.png");
+        let cache_path = dir.join("out.jpg");
+        // 构造较大图片让首个转码在阻塞线程中停留，确保第二个请求能在进行中合并。
+        let image = image::RgbImage::from_fn(1600, 1600, |x, y| {
+            image::Rgb([(x % 256) as u8, (y % 256) as u8, ((x + y) % 256) as u8])
+        });
+        image.save(&source).unwrap();
+        let first = {
+            let source = source.clone();
+            let cache_path = cache_path.clone();
+            tokio::spawn(async move {
+                transcode_to_cache(&source, &cache_path, ImageTarget::Jpeg, 75, 64).await
+            })
+        };
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        let second = {
+            let source = source.clone();
+            let cache_path = cache_path.clone();
+            tokio::spawn(async move {
+                transcode_to_cache(&source, &cache_path, ImageTarget::Jpeg, 75, 64).await
+            })
+        };
+        let (first, second) = tokio::join!(first, second);
+        assert!(first.unwrap().is_some());
+        assert!(second.unwrap().is_some());
+        assert!(std::fs::metadata(&cache_path).unwrap().len() > 0);
+        // 已完成的转码不会留在单飞表里：再次调用会重新执行并覆盖缓存。
+        assert!(
+            transcode_to_cache(&source, &cache_path, ImageTarget::Jpeg, 75, 64)
+                .await
+                .is_some()
+        );
+        // 像素上限导致失配失败时返回空，不会留下半成品。
+        let failed_path = dir.join("failed.jpg");
+        assert!(
+            transcode_to_cache(&source, &failed_path, ImageTarget::Jpeg, 75, 0)
+                .await
+                .is_none()
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// 转码失败时删除半成品缓存并回退原图。

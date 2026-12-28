@@ -114,6 +114,7 @@ impl TestServer {
             started_at: Instant::now(),
             background: Arc::new(BackgroundJobs::default()),
             export_lock: Arc::new(tokio::sync::Mutex::new(())),
+            auto_backup_lock: Arc::new(tokio::sync::Mutex::new(())),
             upstream_cache: Arc::new(ResponseCache::new(std::time::Duration::from_secs(60))),
             storage_cache: Arc::new(crate::storage::StorageCache::from_default_ttl()),
             inventory_cache: crate::inventory::InventoryCache::new(),

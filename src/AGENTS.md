@@ -7,7 +7,7 @@ Vue 3 + TypeScript + Pinia + Naive UI + UnoCSS。构建产物是纯静态文件�
 - `main.ts`：创建 Vue、Pinia，挂载 `App.vue`。
 - `App.vue`：启动时调用 `commands.authMe()` 判断登录态，未登录显示 `LoginView`，已登录显示 `AppContent`。
 - `AppContent.vue`：主框架、导航、页面切换、全局弹窗与 SSE 桥接；启动时初始化路由并由路由驱动当前标签/详情/阅读器。
-- `router.ts`：自建 History API 路由（不引入 vue-router），负责解析/构造标签页、详情页与阅读器 URL、筛选分页 query、读写历史状态、保存/恢复滚动位置；`router.test.ts` 覆盖解析、导航与刷新恢复。
+- `router.ts`：自建 History API 路由（不引入 vue-router），负责解析/构造标签页、详情页与阅读器 URL、筛选分页 query、读写历史状态、保存/恢复滚动位置；初始根路径 `/` 会保留合法 query 后 replace 为 `/search`；`router.test.ts` 覆盖解析、导航、根路径整理与刷新恢复。
 - `bindings.ts`：手写的 Web API/SSE 适配层，把原桌面命令名映射为 `fetch` 请求；类型与后端 DTO 对应（含导出历史/删除、漫画进度批量查询、库存完整性、备份列表/下载）。
 - `store.ts`：全局状态（配置、当前用户、列表结果、下载进度、导出历史、阅读会话、完整性报告、备份列表、弹窗开关）。
 - `auth.ts`：会话失效事件与统一 401 处理。

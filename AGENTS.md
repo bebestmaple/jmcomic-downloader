@@ -33,7 +33,7 @@
 - 存储占用概览使用 `StorageCache`（`crates/jmcomic-server/src/storage.rs`，默认 TTL 60 秒）：首次同步扫描一次，过期后立即返回旧快照并在后台单飞刷新；清理缓存或删除库存后必须调用 `state.storage_cache.invalidate()`，失效前启动的刷新结果会被 generation 丢弃。概览同时通过 `fs2` 返回下载目录所在文件系统的总容量/可用容量，可用低于 10% 或 5 GiB 时标记 `lowSpace`。
 - 本地库存列表使用 `InventoryCache`（`crates/jmcomic-server/src/inventory.rs`，TTL 取 `dir_scan_cache_ttl_sec`，0 禁用缓存）：首次同步扫描，过期或失效后立即返回旧 JSON 并通过 `x-inventory-stale: 1` 通知前端，后台单飞刷新；创建下载任务、删除库存、保存扫描配置会主动失效，事件监听在下载完成及 CBZ/PDF 导出结束时失效。前端库存页首次加载后才显示全屏转圈，后续进入先展示已有列表并静默刷新，`stale=1` 时按递增间隔重拉；新增会改变库存文件结构的操作时记得调用 `state.inventory_cache.invalidate()`。
 - 响应安全头统一由 `router.rs::apply_security_headers` 写入，包含 `Content-Security-Policy`：脚本仅同源、样式放行内联（Vue/Naive UI）、图片放行同源/data/blob 及两个封面兜底域名 `cdn-msp2.jmapiproxy2.cc`、`cdn-msp.18comic.vip`；如新增外链资源域，必须同步更新 CSP 常量并跑浏览器冒烟。HSTS 不在应用内设置，由 HTTPS 反向代理负责。
-- 未下载章节在线阅读走 `online_reader.rs`：`GET /api/v1/online/comics/:comic_id/chapters/:chapter_id/pages` 返回清单（`source=online`），`GET .../pages/:page` 由服务端代取上游图片、按打散规则还原后返回同源图片；复用 `jmcomic_core::chapter_media`，不创建下载任务。边看边把已读页面保存到 `<downloads>/<漫画名>/.在线阅读中-<章节名>-<清单指纹>/`；暂存目录没有元数据，未读完整章不会出现在库存。整章页面齐全后原子替换为正式章节目录并写入 `元数据.json`、`章节元数据.json`，清空相关缓存并广播 `OnlineChapterFinalizedEvent::Finalized`，前端 `DownloadEventsBridge` 收到后自动同步漫画详情/阅读会话/列表状态，并通过 `jm:library-changed` 让库存页和书架页刷新，之后可离线阅读并出现在库存。章节清单缓存在 `OnlineChapterCache`（10 分钟 TTL、最多 64 章、全局单飞加载）；图片响应使用版本化 URL + ETag，已落盘页面直接读盘不回源，条件请求返回 304 且不访问上游，上游并发上限 4，还原/转码复用共享转码并发限制器；`OnlineImageFlights` 只合并同版本进行中的请求，不保留已完成图片。登录/清凭据/保存配置调用 `clear_upstream_caches()` 只清章节清单与上游响应缓存，不删除已落盘页面；维护任务会把超期的 `.在线阅读中-*` 当孤儿临时目录清理。
+- 未下载章节在线阅读走 `online_reader.rs`：`GET /api/v1/online/comics/:comic_id/chapters/:chapter_id/pages` 返回清单（`source=online`），`GET .../pages/:page` 由服务端代取上游图片、按打散规则还原后返回同源图片；复用 `jmcomic_core::chapter_media`，不创建下载任务。边看边把已读页面保存到 `<downloads>/<漫画名>/.在线阅读中-<章节名>-<清单指纹>/`；暂存目录没有元数据，未读完整章不会出现在库存。整章页面齐全后原子替换为正式章节目录并写入 `元数据.json`、`章节元数据.json`，清空相关缓存并广播 `OnlineChapterFinalizedEvent::Finalized`，前端 `DownloadEventsBridge` 收到后自动同步漫画详情/阅读会话/列表状态，并通过 `jm:library-changed` 让库存页和书架页刷新，之后可离线阅读并出现在库存。章节清单缓存在 `OnlineChapterCache`（10 分钟 TTL、最多 64 章、全局单飞加载）；图片响应使用版本化 URL + ETag，已落盘页面直接读盘不回源，条件请求返回 304 且不访问上游，上游并发上限 4，还原/转码复用共享转码并发限制器；`OnlineImageFlights`（基于通用单飞组件 `flight.rs::SingleFlight`）只合并同版本进行中的请求，不保留已完成图片；阅读图片转码 `reader.rs::transcode_to_cache` 复用同一通用单飞组件，按缓存路径合并同图并发转码。登录/清凭据/保存配置调用 `clear_upstream_caches()` 只清章节清单与上游响应缓存，不删除已落盘页面；维护任务会把超期的 `.在线阅读中-*` 当孤儿临时目录清理。
 - 选 SQLite 是因为单用户、零外部服务、备份就是一个文件；不要为“以后可能多用户”提前引入 MySQL/PostgreSQL 或 ORM。
 - 元数据不迁库，是为了让下载目录保持可移植：把旧桌面版的 `downloads` 直接挂进来就能扫描识别，不依赖数据库。
 - 启动路径与密钥来自环境变量，业务配置以 SQLite 中的值为准；设置页保存即写库并热更新，不需要重启。
@@ -45,7 +45,7 @@
 - API 统一在 `/api/v1` 下，错误返回 `{"error":{"code","message"}}`；前端依赖这个结构做提示和 401 跳转。
 - 实时进度用 SSE，不用 WebSocket：只有服务端单向推送，HTTP 反向代理更容易透传；客户端落后时发 `resync`，断线后重拉任务快照，不做事件回放。
 - 前端页面按标签懒挂载，下载/导出进度统一走 SSE 桥接组件，不在每个页面重复订阅。
-- 前端使用自建 History API 路由（`src/router.ts`，不引入 vue-router）：`/search`、`/recommend`、`/bookshelf`、`/favorite`、`/weekly`、`/downloaded`、`/progress`、`/comics/:id`、`/reader/:comicId/:chapterId`；各标签页筛选/分页写入 query 并从 URL 初始化，漫画详情带 `from` 来源，阅读器页码写 `page`，阅读器返回优先依赖 `history.state.readerBack`；刷新、前进后退与直接打开均按路由恢复。无路由环境（组件单测）回退 `useStore()`；根路径 `/` 解析为搜索页，未知路径 replace 为 `/search`。
+- 前端使用自建 History API 路由（`src/router.ts`，不引入 vue-router）：`/search`、`/recommend`、`/bookshelf`、`/favorite`、`/weekly`、`/downloaded`、`/progress`、`/comics/:id`、`/reader/:comicId/:chapterId`；各标签页筛选/分页写入 query 并从 URL 初始化，漫画详情带 `from` 来源，阅读器页码写 `page`，阅读器返回优先依赖 `history.state.readerBack`；刷新、前进后退与直接打开均按路由恢复。无路由环境（组件单测）回退 `useStore()`；根路径 `/` 会被 replace 整理为 `/search`（保留合法查询参数），未知路径也 replace 为 `/search`。
 - 阅读进度保存走 `ReaderPane/progressSaveQueue.ts`（`ReadingProgressSaveQueue`）：防抖快照按页面串行提交、合并为最新快照并保留 keepalive 标记；`onBeforeUnmount` 用最近快照补交防抖中的进度，保证 popstate 清空会话后仍能保存。
 - Vite 只固定拆分 `vue`/`pinia` 与图标库分块，不把 `naive-ui` 整包打成单 chunk，让组件按页面懒加载拆包并避免 500KB 警告。
 
@@ -59,9 +59,9 @@
 - 库存扫描支持 `dir_fmt` 允许的任意层级分类目录。现有递归扫描是为这个需求设计的，不要为了“更快”直接换成只扫一层；优化前先读 `utils.rs` 的扫描说明。
 - SQLite 使用 WAL；不要把数据库放在 NFS/SMB 等网络文件系统上。备份至少包含 `db/jmcomic.db` 与 `secrets/jm.key`。
 - 完整备份归档格式为 `formatVersion=2`：`manifest.json` 记录每个条目的 `path`/`sizeBytes`/`sha256`，构建时边写 ZIP 边流式计算摘要；实现集中在 `crates/jmcomic-server/src/backup.rs`。恢复命令 `jmcomic-server restore-backup <zip>` 需要服务停止（会获取实例锁），校验路径白名单、大小、SHA-256 与 SQLite 文件头后在 `<DATA_DIR>/backups/` 生成 `pre-restore-<时间>.zip` 快照（同一毫秒冲突追加 `-N` 序号，最多保留 5 份；快照失败只告警不阻断），再暂存并原子替换，失败回滚且不改现有数据，兼容旧版 `formatVersion=1` 无校验归档。
-- 自动备份默认关闭（`auto_backup_enabled=false`），间隔 `auto_backup_interval_hours` 默认 24（归一化 1–720），保留 `auto_backup_retention_count` 默认 7（归一化 1–60）；`backup.rs` 每 600 秒检查是否到期，写入 `<DATA_DIR>/backups/auto-backup-*.zip` 并按份数清理旧自动备份，写 `auto_backup`/`auto_backup_failed` 审计（失败审计 6 小时节流）。设置页通过 `GET /api/v1/admin/backups` 列出备份、`GET /api/v1/admin/backups/:name` 下载（文件名白名单校验、流式返回、审计）；`bootstrap.rs` 启动时执行到期检查并在恢复命令后打印快照路径。
+- 自动备份默认关闭（`auto_backup_enabled=false`），间隔 `auto_backup_interval_hours` 默认 24（归一化 1–720），保留 `auto_backup_retention_count` 默认 7（归一化 1–60）；`backup.rs` 启动后立即检查一次，之后每 600 秒检查是否到期，`auto_backup_lock` 单飞锁避免与配置触发的检查并发重复备份；保存配置首次启用自动备份或调整间隔/保留份数时 `trigger_auto_backup` 立即申请锁并强制生成一次。备份写入 `<DATA_DIR>/backups/auto-backup-*.zip` 并按份数清理旧自动备份，写 `auto_backup`/`auto_backup_failed` 审计（失败审计 6 小时节流）。设置页通过 `GET /api/v1/admin/backups` 列出备份、`GET /api/v1/admin/backups/:name` 下载（文件名白名单校验、流式返回、审计）；恢复命令后打印快照路径。
 - 导出任务记录持久化到 SQLite（含产物路径与状态），`GET /api/v1/exports` 返回最近 50 条历史，`DELETE /api/v1/exports/:id` 拒绝排队/运行中任务（409 `export_in_progress`），删除记录时同步删除导出目录内关联产物（越界 403）并写审计；导出中心把实时进度与持久化历史按漫画+格式去重，优先展示实时 `Processing`，SSE 首帧 `resync` 后刷新历史与库状态。导出产物路径支持 CBZ/PDF 单章、合并 PDF 与跳过已导出等策略。
-- 库存完整性检查 `GET /api/v1/library/comics/:id/integrity`（`library.rs`）扫描章节目录，识别空目录/仅剩元数据、损坏或 0 字节图片、页码缺口，返回检查章节数与摘要（最多 5 个坏文件、10 个缺页）；前端章节面板可展示异常并触发重新下载。当前只检查目录章节，不检查 CBZ/PDF 内部。
+- 库存完整性检查 `GET /api/v1/library/comics/:id/integrity`（`library.rs`）合并扫描章节目录与元数据章节：目录有可读图片时检查空目录/损坏或 0 字节图片/页码缺口；目录为空或缺失时回退检查同章节 CBZ/ZIP 归档是否可解析、归档内图片头是否可识别及页码缺口，归档可读不误报，既无目录页也无归档时才报告空目录；返回检查章节数（目录或归档章节）与摘要（最多 5 个坏文件、10 个缺页）；前端章节面板可展示异常并触发重新下载。PDF 仅用于导出，不在阅读/完整性检查范围内。
 - 本地库存删除接口：`DELETE /api/v1/library/comics/:comic_id` 删除整本下载目录，`DELETE /api/v1/library/comics/:comic_id/chapters/:chapter_id` 只删除该章节目录。必须校验目标目录 canonicalize 后位于下载根目录/漫画目录内；存在 Pending/Downloading/Paused 任务时返回 409 `download_in_progress`。删除成功后同步清空阅读进度、内存阅读缓存、整本删除时清理封面缩略图缓存、写审计事件（`delete_downloaded_comic` / `delete_downloaded_chapter`）并失效存储概览缓存；已导出的 PDF/CBZ 不删除。
 
 ### 阅读器决策
@@ -72,7 +72,7 @@
 - 继续阅读记录可来自本地或在线阅读：`reading_progress` 保存可选的 `comic_name`/`chapter_title`（schema v4，旧库自动补列并先备份），本地校验不可读时按名称回退为 `online=true` 的在线续读条目；书架点击在线条目会拉取上游漫画详情后打开阅读器。
 - 归档只读 ZIP 中央目录，单页按需解压，不整包展开；跳过 `ComicInfo.xml`、目录项和加密项；按归档内路径自然排序。
 - 图片转码默认关闭。开启后按浏览器 `Accept` 选择 WebP/JPEG/PNG，只有结果严格小于原图才写缓存，失败回退原图；服务端不做 AVIF 编码。
-- 转码并发按 CPU 核心数一半限制在 1–4；缓存有 TTL 和容量上限，属于可再生数据。
+- 转码并发按 CPU 核心数一半限制在 1–4；同一缓存路径的并发转码通过 `flight.rs::SingleFlight` 单飞合并，完成后不保留结果；缓存有 TTL 和容量上限，属于可再生数据。
 - 阅读手势、预加载页数、双页/RTL、Webtoon 都要兼顾手机和平板；低配设备自动降低预取，不能一次性把整章图片塞进 DOM。
 - 阅读器图片预取统一走 `ReaderPane/imagePrefetchQueue.ts`（并发上限 2、按 `readerPrefetch.ts` 由近到远排序、窗口变化/切章/退出时取消过期请求）；下一章预取在章末前 4 页触发，清单请求带 `AbortSignal`，并预热前 2–3 张图片。前端 `utils/chapter.ts` 缓存成功且非空的章节页清单 5 分钟（最多 12 章），缓存键区分本地/在线来源，单次请求超过 20 秒会中止并提示超时；`store.openReader` 会缓存漫画详情，书架在线续读优先复用其中仍包含目标章节的缓存。新增相关行为要同步测试与文档。
 
@@ -108,7 +108,7 @@
 - 删除库存只动下载目录，不动 `exports/`；不要为了“省事”把已导出归档一起删掉。阅读缓存和进度清理是删除流程的一部分，新增相关缓存时记得接入失效逻辑。
 - 章节目录是否“已下载”以可读性为准：至少包含一张非空的受支持图片（当前层普通文件）才算可读并写入 `chapterDownloadDir`/`isDownloaded`；空目录或仅有元数据时清空这两个字段但保留 `isCbzExported`/`isPdfExported` 标记，前端据此允许重新勾选下载，同时已导出的归档仍可阅读。库存扫描与阅读器共用 `jmcomic_core::utils::directory_has_readable_images` / `is_supported_image_path`，不要复制一套判定。
 - 存储概览、清理、删除库存与清配置缓存后要检查 `storage_cache` 失效；新增目录统计不要绕过 `StorageCache` 在请求线程同步遍历大目录。
-- `scripts/e2e_smoke.py` 在 CI 的 `e2e` job 运行，含分数 DPR（桌面 1.25、手机 2.625）、Webtoon 纯白页间接缝像素检查、URL 刷新恢复（库存筛选/详情/阅读器页码）、完整性与重新下载入口、导出历史持久化/导出中心刷新、自动备份设置/列表/下载，以及用 Playwright 路由模拟上游的桌面/手机在线阅读、在线续读和横向溢出检查；修改 Webtoon 布局、阅读器主题、在线阅读入口、路由或 CSP 后必须本地跑一次。
+- `scripts/e2e_smoke.py` 在 CI 的 `e2e` job 运行，含分数 DPR（桌面 1.25、手机 2.625）、Webtoon 纯白页间接缝像素检查、URL 刷新恢复（库存筛选/详情/阅读器页码）、完整性与重新下载入口、导出历史持久化/导出中心刷新、自动备份开启即时生成真实备份、列表/下载，以及用 Playwright 路由模拟上游的桌面/手机在线阅读、在线续读和横向溢出检查；修改 Webtoon 布局、阅读器主题、在线阅读入口、路由或 CSP 后必须本地跑一次。
 - 测试结束要删除自己创建的图片、目录、日志和临时文件；不要写入真实 `downloads/`。
 
 ## 目录导航

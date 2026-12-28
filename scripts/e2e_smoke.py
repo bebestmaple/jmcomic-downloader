@@ -586,16 +586,44 @@ def smoke_desktop(
         assert re.fullmatch(r"[0-9a-f]{64}", entry["sha256"]), entry
 
     if data_dir is not None:
-        backups_dir = data_dir / "backups"
-        backups_dir.mkdir(parents=True, exist_ok=True)
-        auto_name = "auto-backup-20260101-000000-000.zip"
-        shutil.copy(backup_path, backups_dir / auto_name)
+        # 打开自动备份开关应即时生成真实备份，而不是只靠手工放置文件验证列表。
+        page.get_by_role("switch").click()
+        auto_name = None
+        auto_zip_bytes = None
+        deadline = time.time() + 30
+        while time.time() < deadline:
+            listing = page.request.get(f"{base_url}/api/v1/admin/backups")
+            if listing.ok:
+                entries = listing.json()
+                auto_entries = [
+                    item
+                    for item in entries
+                    if item.get("kind") == "auto" and str(item.get("name", "")).startswith("auto-backup-")
+                ]
+                if auto_entries:
+                    candidate = auto_entries[0]["name"]
+                    stored = page.request.get(f"{base_url}/api/v1/admin/backups/{candidate}")
+                    if stored.ok and stored.body().startswith(b"PK"):
+                        try:
+                            with ZipFile(io.BytesIO(stored.body())) as archive:
+                                names = set(archive.namelist())
+                                manifest = json.loads(archive.read("manifest.json").decode("utf-8"))
+                            if {"manifest.json", "db/jmcomic.db", "secrets/jm.key"}.issubset(names) and manifest.get("formatVersion") == 2:
+                                auto_name = candidate
+                                auto_zip_bytes = stored.body()
+                                break
+                        except Exception:  # noqa: BLE001
+                            pass
+            time.sleep(0.25)
+        assert auto_name is not None, "开启自动备份后未即时生成有效备份"
+        assert (data_dir / "backups" / auto_name).is_file(), "自动备份文件未写入数据目录 backups"
         page.get_by_role("button", name="刷新列表").click()
         page.get_by_text(auto_name).wait_for(timeout=15000)
         assert "已保存到 backups 目录的备份（1）" in page.locator("body").inner_text()
         stored = page.request.get(f"{base_url}/api/v1/admin/backups/{auto_name}")
         assert stored.ok, f"备份下载接口失败: {stored.status}"
         assert stored.body().startswith(b"PK"), "备份下载应返回 ZIP 文件"
+        assert auto_zip_bytes is not None
     assert not page_errors, f"页面脚本错误: {page_errors}"
     context.close()
 

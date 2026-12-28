@@ -113,6 +113,15 @@ describe('前端 URL 路由', () => {
     expect(buildReaderPath(12, 34, 0, 'search')).toBe('/reader/12/34')
   })
 
+  it('初始根路径会整理为 /search 并保留合法查询参数', async () => {
+    const { store } = setup('/?keyword=海贼&page=2&unknown=1')
+    expect(await initializeRouter(store)).toBeNull()
+    expect(store.currentTabName).toBe('search')
+    expect(window.location.pathname).toBe('/search')
+    expect(window.location.search).toBe('?keyword=%E6%B5%B7%E8%B4%BC&page=2')
+    expect((window.history.state as { jm?: boolean }).jm).toBe(true)
+  })
+
   it('刷新章节详情与阅读器地址可以恢复来源和页码', async () => {
     const { store } = setup('/comics/42?from=downloaded')
     mocks.getLibraryComic.mockResolvedValue(makeComic())

@@ -263,7 +263,7 @@ docker compose logs -f --tail 50
 1. 登录后在「设置 → 服务端设置」点「下载完整备份」，后端用 `VACUUM INTO` 生成一致性快照（包含尚未落盘的 WAL 数据），再连同 `secrets/jm.key` 打包成 `jmcomic-backup-*.zip`。若密钥来自 `JM_SECRET_KEY` 环境变量，归档里同样会写入 `secrets/jm.key`，方便换机恢复。
 2. 停机复制整个 `data`：`docker compose stop && tar czf backup.tgz data && docker compose start`。
 
-同一设置页还支持自动备份（默认关闭）：启用后可设置间隔小时（默认 24，范围 1–720）和保留份数（默认 7，范围 1–60）。服务后台每 10 分钟检查一次是否到期，到期后在 `data/backups/auto-backup-<时间>.zip` 生成备份并按份数清理旧自动备份；设置页「服务端」下方会列出 `data/backups/` 中已有的自动备份（`auto-backup-*.zip`）和恢复前快照（`pre-restore-*.zip`），可直接点击下载。注意 `data/backups/` 位于数据目录内，纳入整目录复制或异地备份时请按需保留。
+同一设置页还支持自动备份（默认关闭）：启用后可设置间隔小时（默认 24，范围 1–720）和保留份数（默认 7，范围 1–60）。服务启动后会立即检查一次，之后每 10 分钟检查是否到期；首次启用或调整间隔/保留份数后会即时触发一次备份，单飞锁会避免与定时检查并发重复生成。到期后在 `data/backups/auto-backup-<时间>.zip` 生成备份并按份数清理旧自动备份；设置页「服务端」下方会列出 `data/backups/` 中已有的自动备份（`auto-backup-*.zip`）和恢复前快照（`pre-restore-*.zip`），可直接点击下载。注意 `data/backups/` 位于数据目录内，纳入整目录复制或异地备份时请按需保留。
 
 备份 ZIP 的目录结构与 `data` 一致：`manifest.json`（`formatVersion=2`，含生成时间及每个文件的 `path`/`sizeBytes`/`sha256`）、`db/jmcomic.db`、`secrets/jm.key`。归档包含凭据加密密钥，请与数据库同等谨慎保管。
 

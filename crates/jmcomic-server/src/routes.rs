@@ -282,6 +282,10 @@ pub async fn save_config(
         || old_config.dir_scan_cache_ttl_sec != new_config.dir_scan_cache_ttl_sec;
     let file_logger_changed = old_config.enable_file_logger != new_config.enable_file_logger;
     let log_level_changed = old_config.log_level != new_config.log_level;
+    let auto_backup_changed = new_config.auto_backup_enabled
+        && (!old_config.auto_backup_enabled
+            || old_config.auto_backup_interval_hours != new_config.auto_backup_interval_hours
+            || old_config.auto_backup_retention_count != new_config.auto_backup_retention_count);
 
     state.app.replace_config(new_config.clone());
     // 代理、登录凭据等配置变化后旧响应可能不再适用，直接清空上游缓存。
@@ -309,6 +313,10 @@ pub async fn save_config(
     if log_level_changed {
         logger::set_log_level(new_config.log_level)
             .map_err(|err| AppError::from_eyre("设置日志级别失败", err))?; // coverage-exclude: 日志级别切换失败的防御分支
+    }
+    if auto_backup_changed {
+        // 首次启用或调整备份策略后立即检查一次，不需要等下一个 10 分钟轮询周期。
+        crate::backup::trigger_auto_backup(state.clone());
     }
     let _ = state
         .db

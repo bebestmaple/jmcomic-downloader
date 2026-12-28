@@ -361,8 +361,22 @@ fn snapshot_before_restore(paths: &AppPaths) -> eyre::Result<Option<PathBuf>> {
 }
 
 /// 检查是否到了自动备份时间；到期时生成备份、清理旧归档并记录审计。
+///
+/// 同一时间只允许一个检查执行：定时轮询与保存配置触发的检查并发时，后到者直接跳过，
+/// 避免在第一次备份尚未写完时重复生成多份归档。
 pub async fn auto_backup_if_due(
     state: &crate::state::ServerState,
+) -> eyre::Result<Option<PathBuf>> {
+    let Ok(_guard) = state.auto_backup_lock.try_lock() else {
+        return Ok(None);
+    };
+    auto_backup_if_due_locked(state, false).await
+}
+
+/// 在已持有自动备份单飞锁的前提下检查是否到期并生成备份。
+async fn auto_backup_if_due_locked(
+    state: &crate::state::ServerState,
+    force: bool,
 ) -> eyre::Result<Option<PathBuf>> {
     let (enabled, interval_hours, keep_count) = {
         let config = state.app.config_ref().read();
@@ -382,9 +396,11 @@ pub async fn auto_backup_if_due(
         .ok()
         .flatten()
         .and_then(|value| value.parse::<i64>().ok());
-    if let Some(last) = last {
-        if now.saturating_sub(last) < (interval_hours as i64) * 3600 {
-            return Ok(None);
+    if !force {
+        if let Some(last) = last {
+            if now.saturating_sub(last) < (interval_hours as i64) * 3600 {
+                return Ok(None);
+            }
         }
     }
 
@@ -454,15 +470,27 @@ pub async fn auto_backup_if_due(
     }
 }
 
-/// 启动自动备份定时器，每 10 分钟检查一次是否到期。
+/// 保存配置启用自动备份或调整策略后立即在后台检查一次是否到期。
+pub fn trigger_auto_backup(state: crate::state::ServerState) {
+    tokio::spawn(async move {
+        // 等待正在进行的自动备份结束后再检查，避免配置刚变更时因抢锁失败被跳过。
+        let _guard = state.auto_backup_lock.lock().await;
+        if let Err(err) = auto_backup_if_due_locked(&state, true).await {
+            // coverage-exclude: 配置触发自动备份失败的防御分支（失败已写审计）
+            warn!(error = ?err, "自动备份失败");
+        }
+    });
+}
+
+/// 启动自动备份定时器：启动后立即检查一次，之后每 10 分钟检查是否到期。
 pub fn spawn_auto_backup(state: crate::state::ServerState) {
     tokio::spawn(async move {
         loop {
-            tokio::time::sleep(std::time::Duration::from_secs(600)).await;
             if let Err(err) = auto_backup_if_due(&state).await {
                 // coverage-exclude: 后台定时自动备份失败的防御分支
                 warn!(error = ?err, "自动备份失败");
             }
+            tokio::time::sleep(std::time::Duration::from_secs(600)).await;
         }
     });
 }
@@ -1402,6 +1430,100 @@ mod auto_backup_tests {
         }
         assert_eq!(auto_entries(&backups_dir(&server.paths)), 2);
         assert_eq!(server.db.count_audit_events("auto_backup").unwrap(), 3);
+    }
+
+    /// 自动备份单飞锁避免定时轮询与配置触发的检查并发重复备份。
+    #[tokio::test]
+    async fn 自动备份单飞锁避免并发重复执行() {
+        let server = TestServer::with_config(|config| {
+            config.auto_backup_enabled = true;
+            config.auto_backup_interval_hours = 1;
+        });
+        let guard = server
+            .state
+            .auto_backup_lock
+            .try_lock()
+            .expect("初始应可加锁");
+        assert!(auto_backup_if_due(&server.state).await.unwrap().is_none());
+        drop(guard);
+        let created = auto_backup_if_due(&server.state).await.unwrap();
+        assert!(created.is_some());
+        let auto_count = std::fs::read_dir(backups_dir(&server.paths))
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|entry| {
+                entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with(AUTO_BACKUP_PREFIX)
+            })
+            .count();
+        assert_eq!(auto_count, 1);
+    }
+
+    /// 保存配置启用或调整自动备份策略后会立即触发检查，无需等待定时轮询。
+    #[tokio::test]
+    async fn 保存配置启用自动备份会立即触发备份() {
+        use crate::{auth::CurrentUser, routes::save_config};
+        use axum::{
+            extract::{Extension, State},
+            Json,
+        };
+
+        let server = TestServer::new();
+        let admin = || {
+            Extension(CurrentUser {
+                id: 1,
+                username: "admin".to_string(),
+            })
+        };
+        let auto_names = |dir: &Path| -> Vec<String> {
+            std::fs::read_dir(dir)
+                .map(|entries| {
+                    entries
+                        .filter_map(Result::ok)
+                        .map(|entry| entry.file_name().to_string_lossy().to_string())
+                        .filter(|name| name.starts_with(AUTO_BACKUP_PREFIX))
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        let wait_for_auto = |dir: PathBuf, expected: usize| async move {
+            for _ in 0..200 {
+                if auto_names(&dir).len() >= expected {
+                    return true;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+            false
+        };
+
+        // 默认关闭时保存配置不会触发自动备份。
+        let mut config = server.state.app.config_ref().read().clone();
+        let _ = save_config(State(server.state.clone()), admin(), Json(config.clone()))
+            .await
+            .unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+        let dir = backups_dir(&server.paths);
+        assert!(auto_names(&dir).is_empty());
+
+        // 首次启用后应立即生成一份自动备份。
+        config.auto_backup_enabled = true;
+        let _ = save_config(State(server.state.clone()), admin(), Json(config.clone()))
+            .await
+            .unwrap();
+        assert!(wait_for_auto(dir.clone(), 1).await);
+        assert_eq!(auto_names(&dir).len(), 1);
+
+        // 调整间隔后重置上次成功时间，应再次立即触发。
+        server.db.app_state_set(AUTO_BACKUP_STATE_KEY, "0").unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        config.auto_backup_interval_hours = 2;
+        let _ = save_config(State(server.state.clone()), admin(), Json(config))
+            .await
+            .unwrap();
+        assert!(wait_for_auto(dir.clone(), 2).await);
+        assert_eq!(auto_names(&dir).len(), 2);
     }
 
     /// 自动备份失败时记录一次失败审计，并在 6 小时内节流不重复记录。

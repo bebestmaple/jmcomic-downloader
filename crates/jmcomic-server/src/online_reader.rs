@@ -4,7 +4,7 @@ use std::{
     collections::HashMap,
     io::Cursor,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, OnceLock, RwLock},
+    sync::{Arc, OnceLock, RwLock},
     time::{Duration, Instant},
 };
 
@@ -25,7 +25,7 @@ use jmcomic_core::{
     types::{ChapterInfo, Comic},
 };
 use sha2::{Digest, Sha256};
-use tokio::sync::{watch, Semaphore};
+use tokio::sync::Semaphore;
 use tokio_util::io::ReaderStream;
 
 use crate::{
@@ -186,14 +186,12 @@ struct OnlineImage {
     format: ImageFormat,
 }
 
-type OnlineImageResult = Result<Arc<OnlineImage>, String>;
-
 /// 同一张在线图片的并发请求单飞表。
 ///
 /// 只保存正在进行的请求，不缓存已完成的图片；完成的页面会写入下载目录，
 /// 后续相同页面的请求直接从磁盘读取。
 pub struct OnlineImageFlights {
-    flights: Mutex<HashMap<String, watch::Receiver<Option<OnlineImageResult>>>>,
+    inner: crate::flight::SingleFlight<OnlineImage>,
 }
 
 impl Default for OnlineImageFlights {
@@ -207,16 +205,8 @@ impl OnlineImageFlights {
     /// 创建空的单飞表。
     pub fn new() -> Self {
         Self {
-            flights: Mutex::new(HashMap::new()),
+            inner: crate::flight::SingleFlight::new("在线图片加载已取消"),
         }
-    }
-
-    /// 移除指定单飞条目。
-    fn remove_flight(&self, key: &str) {
-        self.flights
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .remove(key);
     }
 
     /// 同一版本的图片请求只有一个回源，其余请求等待并复用本次加载结果。
@@ -225,77 +215,7 @@ impl OnlineImageFlights {
         F: FnOnce() -> Fut + Send,
         Fut: std::future::Future<Output = eyre::Result<OnlineImage>> + Send,
     {
-        enum Role {
-            Leader(watch::Sender<Option<OnlineImageResult>>),
-            Follower(watch::Receiver<Option<OnlineImageResult>>),
-        }
-        let role = {
-            let mut flights = self
-                .flights
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            if let Some(receiver) = flights.get(key) {
-                Role::Follower(receiver.clone())
-            } else {
-                let (sender, receiver) = watch::channel(None);
-                flights.insert(key.to_string(), receiver);
-                Role::Leader(sender)
-            }
-        };
-        match role {
-            Role::Leader(sender) => self.lead_flight(key, sender, loader).await,
-            Role::Follower(mut receiver) => loop {
-                if let Some(result) = receiver.borrow().clone() {
-                    return result.map_err(|message| eyre!(message));
-                }
-                if receiver.changed().await.is_err() {
-                    return Err(eyre!("在线图片加载已取消"));
-                }
-            },
-        }
-    }
-
-    /// 执行单飞领队请求，完成或取消时通知等待者并清理单飞条目。
-    async fn lead_flight<F, Fut>(
-        &self,
-        key: &str,
-        sender: watch::Sender<Option<OnlineImageResult>>,
-        loader: F,
-    ) -> eyre::Result<Arc<OnlineImage>>
-    where
-        F: FnOnce() -> Fut + Send,
-        Fut: std::future::Future<Output = eyre::Result<OnlineImage>> + Send,
-    {
-        struct FlightGuard<'a> {
-            flights: &'a OnlineImageFlights,
-            key: String,
-            sender: watch::Sender<Option<OnlineImageResult>>,
-            completed: bool,
-        }
-        impl Drop for FlightGuard<'_> {
-            fn drop(&mut self) {
-                if !self.completed {
-                    let _ = self
-                        .sender
-                        .send(Some(Err("在线图片加载已取消".to_string())));
-                    self.flights.remove_flight(&self.key);
-                }
-            }
-        }
-        let mut guard = FlightGuard {
-            flights: self,
-            key: key.to_string(),
-            sender,
-            completed: false,
-        };
-        let outcome: OnlineImageResult = match loader().await {
-            Ok(image) => Ok(Arc::new(image)),
-            Err(err) => Err(err.to_string()),
-        };
-        guard.completed = true;
-        let _ = guard.sender.send(Some(outcome.clone()));
-        self.remove_flight(key);
-        outcome.map_err(|message| eyre!(message))
+        self.inner.get_or_load(key, loader).await
     }
 }
 

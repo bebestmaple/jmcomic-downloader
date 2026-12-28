@@ -39,6 +39,8 @@ pub struct ServerState {
     pub background: Arc<BackgroundJobs>,
     /// PDF/CBZ 导出会各自创建 rayon 线程池并占用大量内存，同一时间只允许一个导出。
     pub export_lock: Arc<tokio::sync::Mutex<()>>,
+    /// 自动备份单飞锁：定时检查和配置保存触发的检查不能并发生成多份备份。
+    pub auto_backup_lock: Arc<tokio::sync::Mutex<()>>,
     /// 上游只读浏览接口的短 TTL 响应缓存。
     pub upstream_cache: Arc<ResponseCache>,
     /// 存储占用概览的 TTL 缓存，过期后后台单飞刷新。

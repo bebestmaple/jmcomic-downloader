@@ -4,7 +4,7 @@
 //! 章节任务，避免和下载线程同时写同一目录。删除完成后同步清理内存阅读缓存、封面缓存、
 //! 阅读进度与存储概览缓存；已经导出的 PDF/CBZ 文件不会被动到。
 
-use std::path::Path;
+use std::{collections::BTreeSet, path::Path};
 
 use axum::{
     extract::{Extension, Path as AxumPath, State},
@@ -30,7 +30,7 @@ use crate::{
 pub struct ChapterIntegrityIssue {
     /// 章节 ID。
     pub chapter_id: i64,
-    /// 问题类型：`empty`、`corruptImage` 或 `missingPages`。
+    /// 问题类型：`empty`、`corruptImage`、`missingPages` 或 `corruptArchive`。
     pub kind: String,
     /// 面向用户的详细说明。
     pub detail: String,
@@ -42,7 +42,7 @@ pub struct ChapterIntegrityIssue {
 pub struct ComicIntegrityReport {
     /// 漫画 ID。
     pub comic_id: i64,
-    /// 实际检查的本地章节目录数量。
+    /// 实际检查的本地章节目录或归档章节数量。
     pub checked_chapters: usize,
     /// 发现的异常章节列表。
     pub issues: Vec<ChapterIntegrityIssue>,
@@ -132,6 +132,36 @@ fn format_missing_pages(missing: &[u32]) -> String {
     }
 }
 
+/// 从文件名中提取页码数字；只有以数字开头且大于 0 的名称才参与缺页判断。
+fn page_number_from_name(name: &str) -> Option<u32> {
+    let file_name = name.rsplit('/').next().unwrap_or(name);
+    let stem = file_name
+        .rsplit_once('.')
+        .map(|(stem, _)| stem)
+        .unwrap_or(file_name);
+    let digits: String = stem.chars().take_while(char::is_ascii_digit).collect();
+    digits.parse::<u32>().ok().filter(|number| *number > 0)
+}
+
+/// 根据已收集的页码判断是否存在缺口，并返回最多列出前 10 页的说明。
+fn missing_pages_detail(numbers: &[u32], all_numbered: bool) -> Option<String> {
+    if !all_numbered {
+        return None;
+    }
+    let max = numbers.iter().copied().max().unwrap_or(0);
+    if max > 100_000 {
+        return None;
+    }
+    let existing: std::collections::HashSet<u32> = numbers.iter().copied().collect();
+    let missing: Vec<u32> = (1..=max)
+        .filter(|number| !existing.contains(number))
+        .collect();
+    if missing.is_empty() {
+        return None;
+    }
+    Some(format!("缺少页码：{}", format_missing_pages(&missing)))
+}
+
 /// 检查单个章节目录是否存在空目录、损坏图片或页码缺口。
 fn inspect_chapter_integrity(chapter_id: i64, dir: &Path) -> Option<ChapterIntegrityIssue> {
     let entries = std::fs::read_dir(dir).ok()?;
@@ -160,17 +190,9 @@ fn inspect_chapter_integrity(chapter_id: i64, dir: &Path) -> Option<ChapterInteg
             .file_name()
             .map(|value| value.to_string_lossy().to_string())
             .unwrap_or_default();
-        let identifier = path
-            .file_stem()
-            .and_then(|value| value.to_str())
-            .unwrap_or("");
-        let digits: String = identifier
-            .chars()
-            .take_while(char::is_ascii_digit)
-            .collect();
-        match digits.parse::<u32>() {
-            Ok(number) if number > 0 => numbers.push(number),
-            _ => all_numbered = false,
+        match page_number_from_name(&name) {
+            Some(number) => numbers.push(number),
+            None => all_numbered = false,
         }
         let readable = std::fs::metadata(path).is_ok_and(|metadata| metadata.len() > 0)
             && image::ImageReader::open(path)
@@ -202,17 +224,8 @@ fn inspect_chapter_integrity(chapter_id: i64, dir: &Path) -> Option<ChapterInteg
             details.push(format!("图片损坏或为空：{shown}"));
         }
     }
-    if all_numbered && numbers.len() == image_files.len() {
-        let max = numbers.iter().copied().max().unwrap_or(0);
-        if max <= 100_000 {
-            let existing: std::collections::HashSet<u32> = numbers.into_iter().collect();
-            let missing: Vec<u32> = (1..=max)
-                .filter(|number| !existing.contains(number))
-                .collect();
-            if !missing.is_empty() {
-                details.push(format!("缺少页码：{}", format_missing_pages(&missing)));
-            }
-        }
+    if let Some(missing) = missing_pages_detail(&numbers, all_numbered) {
+        details.push(missing);
     }
     if details.is_empty() {
         None
@@ -223,6 +236,36 @@ fn inspect_chapter_integrity(chapter_id: i64, dir: &Path) -> Option<ChapterInteg
             detail: details.join("；"),
         })
     }
+}
+
+/// 检查单个归档章节是否存在无法解析、图片损坏或页码缺口。
+fn inspect_archive_integrity(
+    chapter_id: i64,
+    archive_path: &Path,
+) -> Option<ChapterIntegrityIssue> {
+    let names = match crate::reader::inspect_archive_pages(archive_path) {
+        Ok(names) => names,
+        Err(detail) => {
+            return Some(ChapterIntegrityIssue {
+                chapter_id,
+                kind: "corruptArchive".to_string(),
+                detail,
+            });
+        }
+    };
+    let mut numbers = Vec::with_capacity(names.len());
+    let mut all_numbered = true;
+    for name in &names {
+        match page_number_from_name(name) {
+            Some(number) => numbers.push(number),
+            None => all_numbered = false,
+        }
+    }
+    missing_pages_detail(&numbers, all_numbered).map(|detail| ChapterIntegrityIssue {
+        chapter_id,
+        kind: "missingPages".to_string(),
+        detail: format!("归档{detail}"),
+    })
 }
 
 /// 同步检查一本漫画的库存完整性。
@@ -238,27 +281,63 @@ fn check_comic_integrity_sync(
     // 检查完整性时仍要报告出来，方便用户直接重新下载修复。
     let scanned = utils::get_scanned_comic_chapters(&comic_dir, 0)
         .map_err(|err| AppError::from_eyre("扫描章节文件失败", err))?;
-    let mut chapter_ids: Vec<(i64, std::path::PathBuf)> = scanned
-        .iter()
-        .map(|(chapter_id, info)| (*chapter_id, info.chapter_download_dir.clone()))
-        .collect();
+    let download_root = crate::reader::download_root(app);
+    let export_root = crate::reader::export_root(app);
+    let mut chapter_ids: BTreeSet<i64> = scanned.keys().copied().collect();
     for chapter in &comic.chapter_infos {
-        if let Some(dir) = &chapter.chapter_download_dir {
-            if !scanned.contains_key(&chapter.chapter_id) {
-                chapter_ids.push((chapter.chapter_id, dir.clone()));
-            }
-        }
+        chapter_ids.insert(chapter.chapter_id);
     }
-    chapter_ids.sort_by_key(|(chapter_id, _)| *chapter_id);
+
+    let mut checked_chapters = 0;
     let mut issues = Vec::new();
-    for (chapter_id, dir) in &chapter_ids {
-        if let Some(issue) = inspect_chapter_integrity(*chapter_id, dir) {
-            issues.push(issue);
+    for chapter_id in chapter_ids {
+        let metadata_chapter = comic
+            .chapter_infos
+            .iter()
+            .find(|chapter| chapter.chapter_id == chapter_id);
+        let dir = scanned
+            .get(&chapter_id)
+            .map(|info| info.chapter_download_dir.clone())
+            .or_else(|| metadata_chapter.and_then(|chapter| chapter.chapter_download_dir.clone()));
+        if dir
+            .as_deref()
+            .is_some_and(utils::directory_has_readable_images)
+        {
+            checked_chapters += 1;
+            if let Some(dir) = dir {
+                if let Some(issue) = inspect_chapter_integrity(chapter_id, &dir) {
+                    issues.push(issue);
+                }
+            }
+            continue;
+        }
+        // 目录为空或缺失时阅读器会回退到同章节的 CBZ/ZIP；归档可读就不算异常。
+        let archive = metadata_chapter.and_then(|chapter| {
+            crate::reader::resolve_chapter_archive_path(
+                app,
+                &comic,
+                chapter,
+                &download_root,
+                &export_root,
+            )
+        });
+        if let Some(archive) = archive {
+            checked_chapters += 1;
+            if let Some(issue) = inspect_archive_integrity(chapter_id, &archive) {
+                issues.push(issue);
+            }
+            continue;
+        }
+        if let Some(dir) = dir {
+            checked_chapters += 1;
+            if let Some(issue) = inspect_chapter_integrity(chapter_id, &dir) {
+                issues.push(issue);
+            }
         }
     }
     Ok(ComicIntegrityReport {
         comic_id,
-        checked_chapters: chapter_ids.len(),
+        checked_chapters,
         issues,
     })
 }
@@ -540,6 +619,126 @@ mod integrity_tests {
             .issues
             .iter()
             .any(|issue| issue.chapter_id == 1 && issue.kind == "corruptImage"));
+    }
+
+    /// 写入一个测试用 CBZ：按给定文件名和内容写入 ZIP 归档。
+    fn write_cbz(path: &std::path::Path, entries: &[(&str, &[u8])]) {
+        use std::io::Write;
+        use zip::{write::SimpleFileOptions, ZipWriter};
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).unwrap();
+        }
+        let mut writer = ZipWriter::new(std::fs::File::create(path).unwrap());
+        for (name, bytes) in entries {
+            writer
+                .start_file(*name, SimpleFileOptions::default())
+                .unwrap();
+            writer.write_all(bytes).unwrap();
+        }
+        writer.finish().unwrap();
+    }
+
+    /// 漫画完整性检查覆盖仅导出归档的章节、损坏归档、归档缺页与可回退归档的空目录。
+    #[tokio::test]
+    async fn 漫画完整性检查覆盖归档章节() {
+        use jmcomic_core::types::ChapterInfo;
+
+        let server = TestServer::new();
+        let mut comic = seed_comic_for_routes(&server, 905);
+        let comic_dir = comic.comic_download_dir.clone().unwrap();
+        let export_comic_dir = comic.get_comic_export_dir(&server.app).unwrap();
+        let cbz_dir = export_comic_dir.join("cbz");
+
+        // 第2话：有效归档（目录不存在）。
+        write_cbz(
+            &cbz_dir.join("第2话.cbz"),
+            &[("1.jpg", &jpeg_bytes()), ("2.jpg", &jpeg_bytes())],
+        );
+        // 第3话：归档缺页（1、3 存在，缺第 2 页）。
+        write_cbz(
+            &cbz_dir.join("第3话.cbz"),
+            &[("1.jpg", &jpeg_bytes()), ("3.jpg", &jpeg_bytes())],
+        );
+        // 第4话：根本不是 ZIP。
+        std::fs::create_dir_all(&cbz_dir).unwrap();
+        std::fs::write(cbz_dir.join("第4话.cbz"), b"not a zip").unwrap();
+        // 第5话：归档内单张图片损坏。
+        write_cbz(&cbz_dir.join("第5话.cbz"), &[("1.jpg", b"broken")]);
+        // 第6话：超过 5 个损坏文件时使用总数摘要。
+        let broken_names = ["1.jpg", "2.jpg", "3.jpg", "4.jpg", "5.jpg", "6.jpg"];
+        let broken_entries: Vec<(&str, &[u8])> = broken_names
+            .iter()
+            .map(|name| (*name, b"broken".as_slice()))
+            .collect();
+        write_cbz(&cbz_dir.join("第6话.cbz"), &broken_entries);
+        // 第7话：目录为空但同名归档有效，阅读器可回退读归档，不应误报。
+        let empty_dir = comic_dir.join("第7话");
+        std::fs::create_dir_all(&empty_dir).unwrap();
+        std::fs::write(
+            empty_dir.join("章节元数据.json"),
+            r#"{"chapterId":7,"isPdfExported":false,"isCbzExported":true}"#,
+        )
+        .unwrap();
+        write_cbz(&cbz_dir.join("第7话.cbz"), &[("1.jpg", &jpeg_bytes())]);
+
+        for (chapter_id, title) in [
+            (2, "第2话"),
+            (3, "第3话"),
+            (4, "第4话"),
+            (5, "第5话"),
+            (6, "第6话"),
+            (7, "第7话"),
+        ] {
+            comic.chapter_infos.push(ChapterInfo {
+                chapter_id,
+                chapter_title: title.to_string(),
+                order: chapter_id,
+                is_cbz_exported: true,
+                ..Default::default()
+            });
+        }
+        std::fs::write(
+            comic_dir.join("元数据.json"),
+            serde_json::to_string(&comic).unwrap(),
+        )
+        .unwrap();
+
+        let report = check_comic_integrity_sync(&server.app, 905).unwrap();
+        assert_eq!(report.checked_chapters, 7, "{report:?}");
+        let issues: std::collections::HashMap<i64, &ChapterIntegrityIssue> = report
+            .issues
+            .iter()
+            .map(|issue| (issue.chapter_id, issue))
+            .collect();
+        assert_eq!(issues.len(), 4, "{report:?}");
+        assert_eq!(issues[&3].kind, "missingPages");
+        assert!(
+            issues[&3].detail.contains("归档缺少页码：2"),
+            "{}",
+            issues[&3].detail
+        );
+        assert_eq!(issues[&4].kind, "corruptArchive");
+        assert!(
+            issues[&4].detail.contains("归档无法读取"),
+            "{}",
+            issues[&4].detail
+        );
+        assert_eq!(issues[&5].kind, "corruptArchive");
+        assert!(
+            issues[&5]
+                .detail
+                .contains("归档内图片损坏或无法识别：1.jpg"),
+            "{}",
+            issues[&5].detail
+        );
+        assert_eq!(issues[&6].kind, "corruptArchive");
+        assert!(
+            issues[&6].detail.contains("等 6 个文件"),
+            "{}",
+            issues[&6].detail
+        );
+        assert!(!issues.contains_key(&2));
+        assert!(!issues.contains_key(&7));
     }
 
     /// 漫画不存在时返回 404，元数据损坏时返回读取失败。

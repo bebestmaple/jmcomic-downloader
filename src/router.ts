@@ -347,6 +347,12 @@ async function applyLocation(store: Store, initial: boolean): Promise<string | n
       return null
     }
     if (parsed.kind === 'tab') {
+      // 根路径统一整理为 /search（保留合法查询参数），刷新后地址与当前标签一致。
+      const rawPath = window.location.pathname.replace(/\/+$/, '') || '/'
+      if (rawPath === '/') {
+        const params = Object.fromEntries(parsed.query.entries())
+        window.history.replaceState({ jm: true }, '', buildTabPath(parsed.tab, params))
+      }
       store.readerSession = undefined
       store.currentTabName = parsed.tab
       if (parsed.tab === 'progress') {
