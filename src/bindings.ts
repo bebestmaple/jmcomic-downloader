@@ -235,9 +235,13 @@ async getOnlineReaderPages(comicId: number, chapterId: number, signal?: AbortSig
 async getReadingProgress(comicId: number, chapterId: number) : Promise<ReadingProgress | null> {
     return await TAURI_INVOKE("get_reading_progress", { comicId, chapterId });
 },
-/** 保存指定章节的阅读进度，可附带续读所需的漫画与章节名称。 */
-async saveReadingProgress(comicId: number, chapterId: number, page: number, pageCount: number, completed?: boolean, comicName?: string, chapterTitle?: string) : Promise<ReadingProgress> {
-    return await TAURI_INVOKE("save_reading_progress", { comicId, chapterId, page, pageCount, completed, comicName, chapterTitle });
+/** 保存指定章节的阅读进度，可附带续读所需的漫画与章节名称；`keepalive` 用于页面关闭时尽力提交。 */
+async saveReadingProgress(comicId: number, chapterId: number, page: number, pageCount: number, completed?: boolean, comicName?: string, chapterTitle?: string, keepalive = false) : Promise<ReadingProgress> {
+    return await TAURI_INVOKE("save_reading_progress", { comicId, chapterId, page, pageCount, completed, comicName, chapterTitle, keepalive });
+},
+/** 按漫画批量读取所有章节的阅读进度。 */
+async getComicProgress(comicId: number) : Promise<ReadingProgress[]> {
+    return await TAURI_INVOKE("get_comic_progress", { comicId });
 },
 /** 获取最近阅读列表，使用游标分页。 */
 async getContinueReading(limit = 12, cursor?: string) : Promise<ContinueReadingPage> {
@@ -278,6 +282,22 @@ async exportPdfChapters(comic: Comic, chapterIds: number[]) : Promise<Result<nul
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
 }
+},
+/** 获取最近的导出任务历史，支持刷新与 SSE 重连后恢复导出中心。 */
+async listExports() : Promise<ExportTaskRecord[]> {
+    return await TAURI_INVOKE("list_exports");
+},
+/** 删除一条已结束的导出记录，并清理其位于导出目录内的产物。 */
+async deleteExport(exportId: string) : Promise<void> {
+    return await TAURI_INVOKE("delete_export", { exportId });
+},
+/** 检查指定本地漫画的章节完整性（空目录、缺页或损坏图片）。 */
+async checkComicIntegrity(comicId: number) : Promise<ComicIntegrityReport> {
+    return await TAURI_INVOKE("check_comic_integrity", { comicId });
+},
+/** 列出备份目录中的自动备份与恢复前快照。 */
+async listStoredBackups() : Promise<BackupArchiveInfo[]> {
+    return await TAURI_INVOKE("list_stored_backups");
 },
 /** 获取各数据目录的存储占用概览。 */
 async getStorageOverview() : Promise<StorageOverview> {
@@ -438,9 +458,14 @@ export type CheckDownloadedUpdatesEvent = { event: "Start"; data: { total: numbe
 /** 命令失败时的错误结构。 */
 export type CommandError = { err_title: string; message: string }
 /** 阅读图片转码目标格式。 */
+export type ExportTaskRecord = { id: string; comicId: number; comicTitle: string; format: string; state: "Running" | "Pending" | "Completed" | "Failed" | "Interrupted" | string; outputPath: string | null; createdAt: number; updatedAt: number }
+export type ExportProgressState = "Processing" | "Error" | "End"
+export type ChapterIntegrityIssue = { chapterId: number; kind: string; detail: string }
+export type ComicIntegrityReport = { comicId: number; checkedChapters: number; issues: ChapterIntegrityIssue[] }
+export type BackupArchiveInfo = { name: string; kind: string; sizeBytes: number; modifiedAt: number }
 export type ReaderImageTranscodeFormat = "Auto" | "Jpeg" | "Webp" | "Png"
 /** 前端使用的运行配置。 */
-export type Config = { username: string; password: string; downloadDir: string; exportDir: string; downloadFormat: DownloadFormat; dirFmt: string; proxyMode: ProxyMode; proxyHost: string; proxyPort: number; enableFileLogger: boolean; logLevel: LogLevel; chapterConcurrency: number; chapterDownloadIntervalSec: number; imgConcurrency: number; imgDownloadIntervalSec: number; downloadAllFavoritesIntervalSec: number; updateDownloadedComicsIntervalSec: number; dirScanCacheTtlSec: number; apiDomainMode: ApiDomainMode; customApiDomain: string; shouldDownloadCover: boolean; dirNameNormalization: DirNameNormalization; createPdfConcurrency: number; enableMergePdf: boolean; exportRetentionDays: number; maintenanceIntervalHours: number; orphanTempRetentionHours: number; logRetentionDays: number; downloadTempZipTtlMinutes: number;
+export type Config = { username: string; password: string; downloadDir: string; exportDir: string; downloadFormat: DownloadFormat; dirFmt: string; proxyMode: ProxyMode; proxyHost: string; proxyPort: number; enableFileLogger: boolean; logLevel: LogLevel; chapterConcurrency: number; chapterDownloadIntervalSec: number; imgConcurrency: number; imgDownloadIntervalSec: number; downloadAllFavoritesIntervalSec: number; updateDownloadedComicsIntervalSec: number; dirScanCacheTtlSec: number; apiDomainMode: ApiDomainMode; customApiDomain: string; shouldDownloadCover: boolean; dirNameNormalization: DirNameNormalization; createPdfConcurrency: number; enableMergePdf: boolean; exportRetentionDays: number; autoBackupEnabled: boolean; autoBackupIntervalHours: number; autoBackupRetentionCount: number; maintenanceIntervalHours: number; orphanTempRetentionHours: number; logRetentionDays: number; downloadTempZipTtlMinutes: number;
 /**
  * 导出跳过模式
  */
@@ -604,12 +629,17 @@ function commandSpec(command: string, args: any): RequestSpec {
     case "get_reader_pages": return { method: "GET", path: `/api/v1/library/comics/${a.comicId}/chapters/${a.chapterId}/pages` }
     case "get_online_reader_pages": return { method: "GET", path: `/api/v1/online/comics/${a.comicId}/chapters/${a.chapterId}/pages` }
     case "get_reading_progress": return { method: "GET", path: "/api/v1/reading/progress", query: { comicId: a.comicId, chapterId: a.chapterId } }
+    case "get_comic_progress": return { method: "GET", path: "/api/v1/reading/progress/comic", query: { comicId: a.comicId } }
     case "save_reading_progress": return { method: "PUT", path: "/api/v1/reading/progress", body: { comicId: a.comicId, chapterId: a.chapterId, page: a.page, pageCount: a.pageCount, completed: a.completed, comicName: a.comicName, chapterTitle: a.chapterTitle } }
     case "get_continue_reading": return { method: "GET", path: "/api/v1/reading/continue", query: { limit: a.limit, cursor: a.cursor } }
     case "export_cbz": return { method: "POST", path: "/api/v1/exports/cbz", body: { comic: a.comic } }
     case "export_pdf": return { method: "POST", path: "/api/v1/exports/pdf", body: { comic: a.comic } }
     case "export_cbz_chapters": return { method: "POST", path: "/api/v1/exports/cbz/chapters", body: { comic: a.comic, chapterIds: a.chapterIds } }
     case "export_pdf_chapters": return { method: "POST", path: "/api/v1/exports/pdf/chapters", body: { comic: a.comic, chapterIds: a.chapterIds } }
+    case "list_exports": return { method: "GET", path: "/api/v1/exports" }
+    case "delete_export": return { method: "DELETE", path: `/api/v1/exports/${encodeURIComponent(a.exportId)}`, transform: () => undefined }
+    case "check_comic_integrity": return { method: "GET", path: `/api/v1/library/comics/${a.comicId}/integrity` }
+    case "list_stored_backups": return { method: "GET", path: "/api/v1/admin/backups" }
     case "get_storage_overview": return { method: "GET", path: "/api/v1/admin/storage" }
     case "cleanup_storage": return { method: "POST", path: "/api/v1/admin/storage/cleanup" }
     case "get_logs_dir_size": return { method: "GET", path: "/api/v1/logs/size" }
@@ -646,6 +676,7 @@ async function TAURI_INVOKE<T = any>(command: string, args?: any, signal?: Abort
     headers: spec.body === undefined ? undefined : { "Content-Type": "application/json" },
     body: spec.body === undefined ? undefined : JSON.stringify(spec.body),
     signal,
+    keepalive: command === "save_reading_progress" && args?.keepalive === true,
   })
   await ensureResponseOk(response)
   if (response.status === 204) return null as T

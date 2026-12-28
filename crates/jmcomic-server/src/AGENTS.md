@@ -9,10 +9,10 @@
 | `main.rs` | 进程启动、实例锁、管理员引导、信号处理；保持薄 |
 | `lib.rs` | 模块导出、`build_router`、监听地址解析 |
 | `router.rs` | 路由表、安全响应头、SPA 回退、健康检查 |
-| `routes.rs` | 配置、JM 代理、下载任务、库存、导出、日志、同步、存储接口 |
-| `backup.rs` | 完整备份清单 v2 与 SHA-256 校验、ZIP 构建、备份归档校验与原子恢复 |
-| `library.rs` | 本地库存删除：整本/章节目录校验与删除、活动任务拦截、进度/缓存清理、审计 |
+| `routes.rs` | 配置、JM 代理、下载任务、库存、导出（含导出历史/删除/产物路径）、日志、同步、存储、备份列表/下载接口 |
+| `backup.rs` | 完整备份清单 v2 与 SHA-256 校验、ZIP 构建、备份归档校验与原子恢复、自动定时备份（到期检查、保留清理、失败审计节流）、恢复前 `pre-restore-*.zip` 快照 |
 | `reader.rs` | 本地/归档阅读页面清单、图片流、封面缩略图、转码缓存、阅读进度、继续阅读游标分页 |
+| `library.rs` | 本地库存完整性检查（空目录/损坏图片/缺页摘要）与库存删除（整本/章节目录校验、活动任务拦截、进度/缓存清理、审计） |
 | `online_reader.rs` | 未下载章节在线阅读：章节清单缓存、同源图片代理、打散还原与条件缓存、边读边保存到下载目录；整章齐全后调用 `jmcomic_core::chapter_storage::finalize_chapter_directory` 转正式下载（保留旧正式目录已有页）、尝试 `ensure_comic_cover` 补齐离线封面、清库存与存储缓存并广播 `OnlineChapterFinalizedEvent::Finalized`；在线续读封面 |
 | `cache.rs` | 上游只读浏览接口的短 TTL 内存缓存（`UPSTREAM_CACHE_TTL_SEC`，默认 60 秒，0 禁用） |
 | `storage.rs` | 各数据目录存储占用统计、60 秒单飞缓存与文件系统磁盘余量/低空间判定；下载目录中 `.在线阅读中-*` 暂存文件单列 `onlineStaging`，不计入 `downloads` 但计入总计 |
@@ -36,10 +36,13 @@
 - 阅读器解析章节目录时复用 `jmcomic_core::utils::directory_has_readable_images`，页面清单跳过 0 字节图片；空目录不会被当作可读章节，导出标记保留后 CBZ/ZIP 仍可经导出目录回退阅读。
 - 继续阅读用 `(updated_at, comic_id)` 游标分页；接口返回 `items`/`hasMore`/`nextCursor`，不要改回 offset。`reading_progress.comic_name`/`chapter_title` 为 schema v4 新增列（旧库升级自动补列），本地不可读时据此生成 `online=true` 的在线续读条目。
 - 上游只读接口结果可进 `state.upstream_cache`；登录、清凭据、同步收藏夹、保存配置后要清空缓存，失败响应不缓存。
-- 完整备份接口 `/api/v1/admin/backup` 输出 ZIP（`manifest.json` + `db/jmcomic.db` + `secrets/jm.key`），不是裸 SQLite 文件；`manifest.json` 为 `formatVersion=2`，每个条目含 `sizeBytes` 与 `sha256`。恢复走 `bootstrap.rs::restore_backup_command` / `backup.rs::restore_backup_archive`，需要先停服获取实例锁，兼容 v1 旧归档。
+- 完整备份接口 `/api/v1/admin/backup` 输出 ZIP（`manifest.json` + `db/jmcomic.db` + `secrets/jm.key`），不是裸 SQLite 文件；`manifest.json` 为 `formatVersion=2`，每个条目含 `sizeBytes` 与 `sha256`。恢复走 `bootstrap.rs::restore_backup_command` / `backup.rs::restore_backup_archive`，需要先停服获取实例锁，兼容 v1 旧归档；替换前在 `<DATA_DIR>/backups/` 生成 `pre-restore-<时间>.zip` 快照（同毫秒冲突追加 `-N`，最多保留 5 份；快照失败仅告警不阻断）。自动备份由 `spawn_auto_backup` 每 600 秒检查 `auto_backup_if_due`，默认关闭，配置为 `auto_backup_enabled` / `auto_backup_interval_hours`（1–720）/ `auto_backup_retention_count`（1–60），写入 `backups/auto-backup-*.zip` 并清理旧自动备份，写 `auto_backup`/`auto_backup_failed` 审计（失败 6 小时节流）。`GET /api/v1/admin/backups` 列出备份，`GET /api/v1/admin/backups/:name` 校验文件名后流式下载并写审计。
 - 存储接口：`GET /api/v1/admin/storage` 返回各分区占用、下载目录所在磁盘容量与 `lowSpace` 标记；详情来自 `state.storage_cache`（60 秒 TTL，过期后台单飞刷新），清理缓存或删除漫画后要 `invalidate()`。`POST /api/v1/admin/storage/cleanup` 按当前保留策略手动清理并写审计。
 - 库存接口：`GET /api/v1/downloaded` 走 `state.inventory_cache`（TTL 取配置 `dir_scan_cache_ttl_sec`，0 表示禁用缓存直接扫描）；首次同步扫描，TTL 过期或已失效时立即返回旧快照并带 `x-inventory-stale: 1`，后台单飞刷新；响应带 `Cache-Control: no-store`。创建下载任务、删除漫画/章节、保存扫描相关配置会主动 `invalidate()`，`bootstrap.rs` 还会启动事件监听在下载完成、CBZ/PDF 导出结束时自动失效。目录扫描逻辑保持在 `get_downloaded_comics_inner`，不要绕过缓存直接扫描。
+- 库存完整性接口 `GET /api/v1/library/comics/:comic_id/integrity` 由 `library.rs::check_comic_integrity` 实现：扫描章节目录（含空目录/仅元数据残留、0 字节或解码失败图片、页码缺口），返回 `checkedChapters` 与 `issues`（损坏文件最多 5 条、缺页最多 10 条）；当前不检查 CBZ/PDF 内部。
 - 库存删除接口：`DELETE /api/v1/library/comics/:comic_id` 删除整本，`DELETE /api/v1/library/comics/:comic_id/chapters/:chapter_id` 删除单章，由 `library.rs` 实现；存在活动下载任务返回 409 `download_in_progress`，目标必须 canonicalize 后位于允许根目录，成功后清理阅读进度、内存阅读缓存、封面缓存（整本）与存储缓存，已导出文件不动。
+- 导出历史接口：`GET /api/v1/exports` 返回最近 50 条持久化导出记录（含产物路径/状态），`DELETE /api/v1/exports/:export_id` 拒绝排队/运行中任务（409 `export_in_progress`），删除记录时同步删除导出目录内的关联产物（越界 403）并写审计；`POST /api/v1/exports/{cbz,pdf}[/chapters]` 创建任务时写记录，导出完成后更新实际产物路径与状态。SSE `/api/v1/events` 每条连接首帧发送 `event: resync`（data `connected`），供前端断线/刷新后重新拉取任务、导出历史和库状态。
+- 阅读进度批量接口：`GET /api/v1/reading/progress/comic?comicId=:id` 返回当前用户该漫画各章节的阅读进度（按章节映射），供详情页章节列表标记与继续阅读。
 - 安全响应头由 `router.rs::apply_security_headers` 统一添加：除 nosniff/X-Frame-Options/Referrer-Policy/Permissions-Policy 外还包含 CSP，允许同源脚本与内联样式、同源/data/blob 图片以及两个封面 CDN 域名；新增外链域必须同步更新 `CONTENT_SECURITY_POLICY`。
 
 ## 修改提示

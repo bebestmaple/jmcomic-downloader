@@ -955,6 +955,18 @@ async fn events_stream_reports_lagged_clients() {
     let response = super::events(axum::extract::State(mock.server.state())).await;
     let mut stream = response.into_body().into_data_stream();
 
+    // 每条新连接先发一帧 resync，前端据此刷新任务快照补上断线期间的状态。
+    let frame = tokio::time::timeout(Duration::from_secs(3), stream.next())
+        .await
+        .expect("读取首帧超时")
+        .expect("事件流已结束")
+        .expect("读取首帧失败");
+    let text = String::from_utf8_lossy(&frame);
+    assert!(
+        text.contains("event: resync") && text.contains("connected"),
+        "{text}"
+    );
+
     // 正常事件：按事件名和数据序列化后推送。
     mock.server
         .app

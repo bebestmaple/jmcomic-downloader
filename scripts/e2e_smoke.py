@@ -455,8 +455,15 @@ def smoke_online_reading(
     context.close()
 
 
-def smoke_desktop(browser, base_url: str, username: str, password: str, downloads_dir: Path) -> None:
-    """桌面视口（1.25 倍分数 DPR）：登录、库存、阅读器、Webtoon 接缝、设置页存储概览与完整备份下载。"""
+def smoke_desktop(
+    browser,
+    base_url: str,
+    username: str,
+    password: str,
+    downloads_dir: Path,
+    data_dir: Path | None = None,
+) -> None:
+    """桌面视口（1.25 倍分数 DPR）：登录、路由刷新、库存、阅读器、导出历史、Webtoon 接缝与备份下载。"""
     context = browser.new_context(viewport={"width": 1440, "height": 900}, device_scale_factor=1.25)
     page = context.new_page()
     page_errors: list[str] = []
@@ -465,21 +472,100 @@ def smoke_desktop(browser, base_url: str, username: str, password: str, download
     page.get_by_role("button", name="本地库存").first.click()
     page.get_by_text("浏览器测试漫画").first.wait_for(timeout=15000)
     assert_no_horizontal_overflow(page, "桌面本地库存页")
+    assert page.url.endswith("/downloaded"), f"本地库存页应写入路由地址: {page.url}"
 
+    # 本地库存搜索筛选写入 URL，刷新后仍恢复关键词与列表。
+    inventory_search = page.get_by_placeholder("搜索标题、作者或标签")
+    inventory_search.fill("浏览器")
+    page.wait_for_function("() => new URLSearchParams(location.search).get('q') === '浏览器'")
+    page.reload(wait_until="domcontentloaded")
+    page.get_by_text("浏览器测试漫画").first.wait_for(timeout=15000)
+    restored_search = page.get_by_placeholder("搜索标题、作者或标签")
+    assert restored_search.input_value() == "浏览器", "刷新后应恢复本地库存搜索关键词"
+    restored_search.fill("")
+    page.wait_for_function("() => !new URLSearchParams(location.search).has('q')")
+
+    # 打开详情、检查完整性，并验证刷新详情地址不回到首页。
+    page.locator('button[title="浏览器测试漫画"]').first.click()
+    page.get_by_text("共 1 章 · 本地 1 章").wait_for(timeout=15000)
+    assert "/comics/990001" in page.url and "from=downloaded" in page.url, f"详情路由异常: {page.url}"
+    page.get_by_role("button", name=re.compile("检查完整性")).click()
+    page.get_by_text("已检查 1 章，未发现异常").first.wait_for(timeout=15000)
+    page.reload(wait_until="domcontentloaded")
+    page.get_by_text("共 1 章 · 本地 1 章").wait_for(timeout=15000)
+    assert "/comics/990001" in page.url, f"刷新详情后路由丢失: {page.url}"
+
+    # 阅读器翻页写入 URL，刷新后恢复同一章同一页，退出仍回详情页。
+    page.get_by_role("button", name=re.compile("^(继续|开始)阅读$")).click()
+    page.get_by_role("button", name="退出阅读").wait_for(timeout=15000)
+    page.wait_for_function(
+        """() => {
+          const image = document.querySelector('.reader-stage img, .webtoon-page img')
+          return image !== null && image.complete && image.naturalWidth > 0
+        }""",
+        timeout=15000,
+    )
+    page.keyboard.press("ArrowRight")
+    page.wait_for_function(
+        "() => location.pathname === '/reader/990001/101' && new URLSearchParams(location.search).get('page') === '2'",
+        timeout=15000,
+    )
+    page.reload(wait_until="domcontentloaded")
+    page.get_by_role("button", name="退出阅读").wait_for(timeout=15000)
+    page.wait_for_function(
+        "() => location.pathname === '/reader/990001/101' && new URLSearchParams(location.search).get('page') === '2'",
+        timeout=15000,
+    )
+    page.wait_for_function(
+        """() => {
+          const chip = document.querySelector('.reader-chip')
+          return chip !== null && chip.textContent.replace(/\\s+/g, ' ').trim().startsWith('2 / 3')
+        }""",
+        timeout=15000,
+    )
+    page.get_by_role("button", name="退出阅读").click()
+    page.get_by_role("button", name="退出阅读").wait_for(state="detached", timeout=10000)
+    page.get_by_text("共 1 章 · 本地 1 章").wait_for(timeout=15000)
+    assert "/comics/990001" in page.url, f"关闭阅读器应返回详情页: {page.url}"
+
+    # 回到库存页，先走原有阅读与 Webtoon 接缝检查。
+    page.get_by_role("button", name="本地库存").first.click()
+    page.get_by_text("浏览器测试漫画").first.wait_for(timeout=15000)
     page.get_by_role("button", name=re.compile(r"^(继续)?阅读$")).first.click()
     page.get_by_role("button", name="退出阅读").wait_for(timeout=15000)
     page.wait_for_timeout(500)
     page.screenshot(path=str(downloads_dir / "desktop-reader.png"))
     page.keyboard.press("Escape")
     page.get_by_role("button", name="退出阅读").wait_for(state="detached", timeout=10000)
-
     assert_webtoon_seam(page, downloads_dir)
+
+    # 触发 CBZ 导出，导出历史持久化到服务端，刷新导出中心后仍可下载。
+    page.get_by_role("button", name="本地库存").first.click()
+    page.get_by_text("浏览器测试漫画").first.wait_for(timeout=15000)
+    page.get_by_title("导出 CBZ").first.click()
+    page.wait_for_function(
+        """async () => {
+          const response = await fetch('/api/v1/exports')
+          if (!response.ok) return false
+          const records = await response.json()
+          return records.some((item) => item.comicTitle === '浏览器测试漫画'
+            && item.format === 'cbz' && item.state === 'Completed')
+        }""",
+        timeout=60000,
+    )
+    page.goto(f"{base_url}/progress?pane=export", wait_until="domcontentloaded")
+    page.get_by_text("CBZ 导出完成").first.wait_for(timeout=15000)
+    assert page.get_by_title("下载导出文件").first.is_visible(), "导出历史应提供下载入口"
+    page.reload(wait_until="domcontentloaded")
+    page.get_by_text("CBZ 导出完成").first.wait_for(timeout=15000)
+    assert page.url.endswith("/progress?pane=export"), f"导出中心刷新后丢失路由: {page.url}"
 
     page.get_by_role("button", name="设置").first.click()
     page.get_by_text("服务端", exact=True).last.click()
     page.get_by_text("存储占用").wait_for(timeout=10000)
     page.get_by_text("下载漫画").first.wait_for(timeout=10000)
     page.get_by_text("在线阅读暂存").first.wait_for(timeout=10000)
+    page.get_by_text("启用自动备份").wait_for(timeout=10000)
     page.get_by_role("button", name="清理过期缓存").click()
     page.get_by_text("清理完成").first.wait_for(timeout=15000)
 
@@ -498,6 +584,18 @@ def smoke_desktop(browser, base_url: str, username: str, password: str, download
     for entry in manifest_files.values():
         assert entry["sizeBytes"] > 0, entry
         assert re.fullmatch(r"[0-9a-f]{64}", entry["sha256"]), entry
+
+    if data_dir is not None:
+        backups_dir = data_dir / "backups"
+        backups_dir.mkdir(parents=True, exist_ok=True)
+        auto_name = "auto-backup-20260101-000000-000.zip"
+        shutil.copy(backup_path, backups_dir / auto_name)
+        page.get_by_role("button", name="刷新列表").click()
+        page.get_by_text(auto_name).wait_for(timeout=15000)
+        assert "已保存到 backups 目录的备份（1）" in page.locator("body").inner_text()
+        stored = page.request.get(f"{base_url}/api/v1/admin/backups/{auto_name}")
+        assert stored.ok, f"备份下载接口失败: {stored.status}"
+        assert stored.body().startswith(b"PK"), "备份下载应返回 ZIP 文件"
     assert not page_errors, f"页面脚本错误: {page_errors}"
     context.close()
 
@@ -577,7 +675,14 @@ def main() -> int:
                 launch_kwargs["executable_path"] = browser_path
             browser = playwright.chromium.launch(**launch_kwargs)
             try:
-                smoke_desktop(browser, base_url, args.username, args.password, artifacts_dir)
+                smoke_desktop(
+                    browser,
+                    base_url,
+                    args.username,
+                    args.password,
+                    artifacts_dir,
+                    None if args.base_url else temp_dir / "data",
+                )
                 smoke_mobile(browser, base_url, args.username, args.password)
                 smoke_online_reading(browser, base_url, args.username, args.password, "桌面端")
                 smoke_online_reading(

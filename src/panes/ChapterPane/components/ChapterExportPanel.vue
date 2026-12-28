@@ -3,6 +3,7 @@ import { PartialSelectionOptions, SelectionArea, SelectionEvent } from '@viselec
 import { computed, defineComponent, nextTick, PropType, ref, watch, watchEffect, useTemplateRef } from 'vue'
 import { ChapterInfo, commands, DownloadTaskState } from '../../../bindings.ts'
 import { useStore } from '../../../store.ts'
+import { navigateToTab } from '../../../router.ts'
 import { NButton } from 'naive-ui/es/button/index'
 import { NCheckbox } from 'naive-ui/es/checkbox/index'
 import { NDropdown } from 'naive-ui/es/dropdown/index'
@@ -175,7 +176,7 @@ async function exportPdf() {
   }
 
   store.progressesPaneTabName = 'export'
-  store.currentTabName = 'progress'
+  navigateToTab('progress', { pane: 'export' })
   await nextTick()
   chapterIds.forEach((id) => exportingChapterIds.value.add(id))
 
@@ -204,7 +205,7 @@ async function exportCbz() {
   }
 
   store.progressesPaneTabName = 'export'
-  store.currentTabName = 'progress'
+  navigateToTab('progress', { pane: 'export' })
   await nextTick()
   chapterIds.forEach((id) => exportingChapterIds.value.add(id))
 

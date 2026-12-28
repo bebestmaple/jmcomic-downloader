@@ -15,9 +15,11 @@
 
 - `ReaderPane.vue`：阅读器主体、页面布局、预取、进度、菜单与手势绑定。
 - `readerGestures.ts`：点击分区到动作的映射，纯函数，便于单测。
+- `progressSaveQueue.ts`：`ReadingProgressSaveQueue` 串行保存队列，合并防抖快照、保留 keepalive 标记、卸载/后退时补交最近快照；配套 `.test.ts`。
 
 ## 修改提示
 
 - 手势改动必须同时验证手机、平板、桌面和 RTL/双页模式。
 - 预取要限制并发与数量；不要把整章图片一次性加入 DOM。图片预取统一走 `ImagePrefetchQueue`，章节清单请求传入 `AbortSignal` 并带 20 秒超时，切章和卸载时同时取消请求与图片队列。切章加载中保留旧页面避免空白；失败后需按失败请求的章节与页码重试。
 - 图片 URL 带 `v`（源版本）与 `m`（转码指纹），修改缓存策略时同步后端。
+- 阅读器 URL 为 `/reader/<comicId>/<chapterId>?page=N`，翻页/切章通过 `syncReaderUrl` 更新（保留 `history.state.readerBack`），刷新与直接打开按 URL 恢复页码；关闭阅读器优先回退原列表/详情。进度保存不要在组件内另写防抖链，统一用 `progressSaveQueue`；`onBeforeUnmount` 必须 `flushLatest(true)`，防止 popstate 先清会话后丢进度。

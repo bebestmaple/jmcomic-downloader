@@ -1,14 +1,14 @@
 <script setup lang="ts">
-import { computed, nextTick, ref } from 'vue'
+import { computed, ref } from 'vue'
 import { Comic, ComicUpdateStatus, ContinueReadingItem, commands } from '../../../bindings.ts'
 import { isChapterLocallyReadable } from '../../../utils/chapter.ts'
-import { useStore } from '../../../store.ts'
 import { PhFilePdf, PhFileZip, PhTrash } from '@phosphor-icons/vue'
 import { NButton } from 'naive-ui/es/button/index'
 import { NCheckbox } from 'naive-ui/es/checkbox/index'
 import { NIcon } from 'naive-ui/es/icon/index'
 import { NPopconfirm } from 'naive-ui/es/popconfirm/index'
 import { useMessage } from 'naive-ui/es/message/index'
+import { enterReaderFromTab, navigateToTab, openChapter } from '../../../router.ts'
 import {
   failedBadgeTitle,
   isCheckFailed,
@@ -18,7 +18,6 @@ import {
   updateBadgeTitle,
 } from '../updateStatus.ts'
 
-const store = useStore()
 const message = useMessage()
 
 const props = defineProps<{
@@ -79,9 +78,7 @@ const readingLabel = computed(() => (readingContinue.value !== undefined ? '继�
 
 /** 打开漫画详情。 */
 function pickComic() {
-  store.chapterReturnTab = 'downloaded'
-  store.pickedComic = props.comic
-  store.currentTabName = 'chapter'
+  openChapter(props.comic, 'downloaded')
 }
 
 /** 打开当前漫画的阅读器。 */
@@ -90,7 +87,7 @@ function startReading() {
     message.warning('这本漫画还没有可阅读的章节')
     return
   }
-  if (!store.openReader(props.comic, readingChapter.value.chapterId, readingChapter.value.page)) {
+  if (!enterReaderFromTab(props.comic, readingChapter.value.chapterId, readingChapter.value.page, 'downloaded')) {
     message.warning('这一话尚未下载或导出')
   }
 }
@@ -99,9 +96,7 @@ function startReading() {
 async function exportComic(kind: 'cbz' | 'pdf') {
   if (exporting.value) return
   exporting.value = true
-  store.progressesPaneTabName = 'export'
-  store.currentTabName = 'progress'
-  await nextTick()
+  navigateToTab('progress', { pane: 'export' })
   try {
     const result = kind === 'cbz' ? await commands.exportCbz(props.comic) : await commands.exportPdf(props.comic)
     if (result.status === 'error') {

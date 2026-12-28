@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { commands, SearchScope, SearchSort, SearchTime } from '../bindings.ts'
 import { NButton } from 'naive-ui/es/button/index'
 import { NIcon } from 'naive-ui/es/icon/index'
@@ -12,6 +12,7 @@ import type { SelectProps } from 'naive-ui/es/select/index'
 import ComicCard from '../components/ComicCard.vue'
 import { PhCompass, PhMagnifyingGlass } from '@phosphor-icons/vue'
 import { useStore } from '../store.ts'
+import { getRouteQuery, navigateToTab, openChapter, queryEnum, queryNumber, replaceTabQuery } from '../router.ts'
 
 const store = useStore()
 const message = useMessage()
@@ -39,12 +40,18 @@ const timeOptions: SelectProps['options'] = [
 ]
 
 const PAGE_SIZE = 80
-const searchInput = ref('')
+const routeQuery = getRouteQuery()
+const initialKeyword = (routeQuery.get('keyword') ?? '').trim()
+const initialSort = queryEnum<SearchSort>(routeQuery, 'sort', ['Latest', 'View', 'Picture', 'Like'], 'Latest')
+const initialScope = queryEnum<SearchScope>(routeQuery, 'scope', ['Site', 'Work', 'Author', 'Tag', 'Actor'], 'Site')
+const initialTime = queryEnum<SearchTime>(routeQuery, 'time', ['All', 'Day', 'Week', 'Month'], 'All')
+const initialPage = Math.max(1, Math.trunc(queryNumber(routeQuery, 'page', 1)))
+const searchInput = ref(initialKeyword)
 const searching = ref(false)
-const sortSelected = ref<SearchSort>('Latest')
-const scopeSelected = ref<SearchScope>('Site')
-const timeSelected = ref<SearchTime>('All')
-const searchPage = ref(1)
+const sortSelected = ref<SearchSort>(initialSort)
+const scopeSelected = ref<SearchScope>(initialScope)
+const timeSelected = ref<SearchTime>(initialTime)
+const searchPage = ref(initialPage)
 const hasSearched = ref(false)
 const searchedKeyword = ref('')
 
@@ -71,7 +78,7 @@ async function search(keyword: string, page: number, sort: SearchSort, scope: Se
   const trimmedKeyword = keyword.trim()
   if (trimmedKeyword === '') {
     // 推荐已拆成独立页面，空关键词直接跳转过去，仍然能看到推荐列表。
-    store.currentTabName = 'recommend'
+    navigateToTab('recommend')
     return
   }
   if (searching.value) {
@@ -95,10 +102,15 @@ async function search(keyword: string, page: number, sort: SearchSort, scope: Se
       hasSearched.value = true
       searchedKeyword.value = trimmedKeyword
       store.searchResult = respData.content.length > 0 ? respData : undefined
+      replaceTabQuery('search', {
+        keyword: trimmedKeyword,
+        page: page > 1 ? page : undefined,
+        sort: sort === 'Latest' ? undefined : sort,
+        scope: scope === 'Site' ? undefined : scope,
+        time: time === 'All' ? undefined : time,
+      })
     } else if ('Comic' in searchResultVariant) {
-      store.chapterReturnTab = 'search'
-      store.pickedComic = searchResultVariant.Comic
-      store.currentTabName = 'chapter'
+      openChapter(searchResultVariant.Comic, 'search')
     }
   } finally {
     searching.value = false
@@ -145,7 +157,7 @@ function handleTimeChange(value: SearchTime) {
 
 /** 返回推荐页。 */
 function goRecommend() {
-  store.currentTabName = 'recommend'
+  navigateToTab('recommend')
 }
 
 /** 清空关键词和搜索结果。 */
@@ -155,7 +167,14 @@ function clearSearch() {
   hasSearched.value = false
   searchedKeyword.value = ''
   searchPage.value = 1
+  replaceTabQuery('search', {})
 }
+
+onMounted(() => {
+  if (initialKeyword !== '') {
+    void search(initialKeyword, initialPage, initialSort, initialScope, initialTime)
+  }
+})
 </script>
 
 <template>

@@ -1,12 +1,22 @@
 // @vitest-environment happy-dom
 import { h } from 'vue'
 import { createPinia, setActivePinia } from 'pinia'
-import { mount } from '@vue/test-utils'
+import { flushPromises, mount } from '@vue/test-utils'
 import { NMessageProvider } from 'naive-ui/es/message/index'
-import { describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import ChapterPane from './ChapterPane.vue'
 import { useStore } from '../../store.ts'
-import type { Comic } from '../../bindings.ts'
+import type { Comic, ReadingProgress } from '../../bindings.ts'
+
+const mocks = vi.hoisted(() => ({
+  getComicProgress: vi.fn(),
+}))
+
+vi.mock('../../bindings.ts', () => ({
+  commands: {
+    getComicProgress: mocks.getComicProgress,
+  },
+}))
 
 /** 构造指定本地状态的测试漫画。 */
 function makeComic(localChapterId?: number): Comic {
@@ -33,6 +43,17 @@ function makeComic(localChapterId?: number): Comic {
       },
     ],
   } as unknown as Comic
+}
+
+function makeProgress(chapterId: number, page: number, completed: boolean, updatedAt = 100): ReadingProgress {
+  return {
+    comicId: 501,
+    chapterId,
+    page,
+    pageCount: 10,
+    completed,
+    updatedAt,
+  } as ReadingProgress
 }
 
 /** 挂载章节面板并注入一本测试漫画。 */
@@ -62,6 +83,11 @@ function mountPane(comic: Comic) {
 }
 
 describe('ChapterPane 开始阅读入口', () => {
+  beforeEach(() => {
+    mocks.getComicProgress.mockReset()
+    mocks.getComicProgress.mockResolvedValue([])
+  })
+
   it('本地没有可读章节时直接从第一话在线阅读', async () => {
     const { wrapper, store } = mountPane(makeComic())
     expect(wrapper.text()).toContain('共 2 章 · 本地 0 章')
@@ -77,11 +103,49 @@ describe('ChapterPane 开始阅读入口', () => {
 
   it('存在本地章节时优先打开本地已下载章节', async () => {
     const { wrapper, store } = mountPane(makeComic(302))
+    mocks.getComicProgress.mockResolvedValue([makeProgress(302, 10, true)])
+    await flushPromises()
     const startButton = wrapper.findAll('button').find((button) => button.text().includes('开始阅读'))
 
     await startButton?.trigger('click')
 
     expect(store.readerSession?.chapterId).toBe(302)
+    expect(store.readerSession?.page).toBe(0)
+    wrapper.unmount()
+  })
+
+  it('挂载前已有漫画详情时立即加载进度并按最近未读完章节续读', async () => {
+    mocks.getComicProgress.mockResolvedValue([
+      makeProgress(301, 4, false, 200),
+      makeProgress(302, 6, false, 300),
+    ])
+    const { wrapper, store } = mountPane(makeComic(302))
+    await vi.waitFor(() => {
+      expect(mocks.getComicProgress).toHaveBeenCalledWith(501)
+      expect(wrapper.text()).toContain('继续阅读')
+    })
+    const resumeButton = wrapper.findAll('button').find((button) => button.text().includes('继续阅读'))
+
+    await resumeButton?.trigger('click')
+
+    expect(store.readerSession?.chapterId).toBe(302)
+    expect(store.readerSession?.page).toBe(6)
+    wrapper.unmount()
+  })
+
+  it('已读完的章节不作为续读目标，切换漫画后重新加载进度', async () => {
+    mocks.getComicProgress.mockResolvedValue([makeProgress(302, 10, true, 300)])
+    const { wrapper, store } = mountPane(makeComic(302))
+    await flushPromises()
+    expect(wrapper.text()).toContain('开始阅读')
+
+    const nextComic = { ...makeComic(302), id: 502, name: '下一本漫画' } as Comic
+    mocks.getComicProgress.mockResolvedValue([makeProgress(302, 2, false, 500)])
+    store.pickedComic = nextComic
+    await vi.waitFor(() => {
+      expect(mocks.getComicProgress).toHaveBeenLastCalledWith(502)
+      expect(wrapper.text()).toContain('继续阅读')
+    })
     wrapper.unmount()
   })
 })

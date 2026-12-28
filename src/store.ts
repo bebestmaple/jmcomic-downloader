@@ -65,6 +65,10 @@ export const useStore = defineStore('store', () => {
   const downloadedComicsLoaded = ref(false)
   const continueReading = ref<ContinueReadingItem[]>([])
   const readerSession = ref<ReaderSession>()
+  // 路由恢复状态：启动时先解析当前 URL，再挂载主界面；popstate 切换时递增 routeVersion 让页面按新查询重新初始化。
+  const routeReady = ref(false)
+  const routeLoading = ref(false)
+  const routeVersion = ref(0)
 
   /** 打开阅读会话；未下载章节会自动走在线阅读，章节不存在时返回 `false`。 */
   function openReader(comic: Comic, chapterId: number, page = 1): boolean {
@@ -121,6 +125,9 @@ export const useStore = defineStore('store', () => {
     downloadedComicsLoaded,
     continueReading,
     readerSession,
+    routeReady,
+    routeLoading,
+    routeVersion,
     openReader,
     updateReaderPage,
     closeReader,

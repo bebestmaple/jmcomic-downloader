@@ -3,6 +3,7 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { ContinueReadingItem, ContinueReadingPage, commands, type Comic } from '../bindings.ts'
 import { appendContinueItems } from './bookshelfPagination.ts'
 import { useStore } from '../store.ts'
+import { enterReaderFromTab, navigateToTab } from '../router.ts'
 import { NButton } from 'naive-ui/es/button/index'
 import { NEmpty } from 'naive-ui/es/empty/index'
 import { NSpin } from 'naive-ui/es/spin/index'
@@ -148,7 +149,7 @@ async function openItem(item: ContinueReadingItem) {
         }
       }
     }
-    if (!store.openReader(comic, item.chapterId, item.page)) {
+    if (!enterReaderFromTab(comic, item.chapterId, item.page, 'bookshelf')) {
       message.warning('这一章已不存在')
       return
     }
@@ -228,7 +229,7 @@ onBeforeUnmount(() => {
       <div v-else-if="items.length === 0" class="flex min-h-[48vh] items-center justify-center">
         <n-empty description="还没有未读完的记录">
           <template #extra>
-            <n-button size="small" type="primary" secondary @click="store.currentTabName = 'downloaded'">
+            <n-button size="small" type="primary" secondary @click="navigateToTab('downloaded')">
               去本地库存挑一本
             </n-button>
           </template>

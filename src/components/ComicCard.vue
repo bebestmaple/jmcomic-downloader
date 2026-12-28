@@ -6,6 +6,7 @@ import { NButton } from 'naive-ui/es/button/index'
 import { NIcon } from 'naive-ui/es/icon/index'
 import { NSpin } from 'naive-ui/es/spin/index'
 import { useMessage } from 'naive-ui/es/message/index'
+import { openChapter } from '../router.ts'
 import { PhDownloadSimple, PhImage } from '@phosphor-icons/vue'
 
 const store = useStore()
@@ -58,9 +59,7 @@ async function pickComic() {
       message.error(result.error.message)
       return
     }
-    store.chapterReturnTab = store.currentTabName
-    store.pickedComic = result.data
-    store.currentTabName = 'chapter'
+    openChapter(result.data, store.currentTabName === 'chapter' ? 'search' : store.currentTabName)
   } finally {
     picking.value = false
   }

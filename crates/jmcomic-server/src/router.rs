@@ -106,6 +106,10 @@ pub fn build_router(state: ServerState) -> Router {
             "/api/v1/library/comics/:comic_id/chapters/:chapter_id",
             delete(library::delete_downloaded_chapter),
         )
+        .route(
+            "/api/v1/library/comics/:comic_id/integrity",
+            get(library::check_comic_integrity),
+        )
         .route("/api/v1/library/comics/:comic_id/cover", get(reader::cover))
         .route(
             "/api/v1/library/comics/:comic_id/chapters/:chapter_id/pages",
@@ -127,7 +131,13 @@ pub fn build_router(state: ServerState) -> Router {
             "/api/v1/reading/progress",
             get(reader::get_progress).put(reader::save_progress),
         )
+        .route(
+            "/api/v1/reading/progress/comic",
+            get(reader::get_comic_progress),
+        )
         .route("/api/v1/reading/continue", get(reader::continue_reading))
+        .route("/api/v1/exports", get(routes::list_exports))
+        .route("/api/v1/exports/:export_id", delete(routes::delete_export))
         .route("/api/v1/exports/cbz", post(routes::export_cbz))
         .route("/api/v1/exports/pdf", post(routes::export_pdf))
         .route(
@@ -146,6 +156,11 @@ pub fn build_router(state: ServerState) -> Router {
         .route(
             "/api/v1/admin/backup",
             get(routes::download_database_backup),
+        )
+        .route("/api/v1/admin/backups", get(routes::list_stored_backups))
+        .route(
+            "/api/v1/admin/backups/:name",
+            get(routes::download_stored_backup),
         )
         .route("/api/v1/admin/storage", get(routes::storage_overview))
         .route(

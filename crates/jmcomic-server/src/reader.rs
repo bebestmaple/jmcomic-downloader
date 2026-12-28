@@ -250,6 +250,14 @@ pub struct ProgressQuery {
     pub chapter_id: i64,
 }
 
+/// 按漫画批量查询阅读进度的查询参数。
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ComicProgressQuery {
+    /// 漫画 ID。
+    pub comic_id: i64,
+}
+
 /// 保存阅读进度的请求体。
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -576,6 +584,22 @@ pub async fn get_progress(
         .get_reading_progress(user.id, query.comic_id, query.chapter_id)
         .map_err(AppError::internal)?;
     Ok(Json(progress.map(Into::into)))
+}
+
+/// 批量读取指定漫画所有章节的阅读进度，供章节列表标记已读与续读入口。
+pub async fn get_comic_progress(
+    State(state): State<ServerState>,
+    axum::extract::Extension(user): axum::extract::Extension<CurrentUser>,
+    Query(query): Query<ComicProgressQuery>,
+) -> ApiResult<Json<Vec<ReadingProgressResponse>>> {
+    if query.comic_id <= 0 {
+        return Err(AppError::bad_request("漫画 ID 无效"));
+    }
+    let rows = state
+        .db
+        .list_reading_progress_for_comic(user.id, query.comic_id)
+        .map_err(AppError::internal)?;
+    Ok(Json(rows.into_iter().map(Into::into).collect()))
 }
 
 /// 保存阅读进度。翻页时前端会节流调用，不要求每次滚动都写库。
@@ -5132,5 +5156,62 @@ mod final_coverage_tests {
         assert!(!cache_path.exists());
         assert_eq!(std::fs::read_dir(&cache_dir).unwrap().count(), 0);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod reader_comic_progress_tests {
+    use super::*;
+    use crate::auth::CurrentUser;
+    use crate::test_support::TestServer;
+    use axum::{extract::Query, http::StatusCode, Extension};
+
+    /// 新接口按漫画返回全部章节进度，并拒绝非法漫画 ID。
+    #[tokio::test]
+    async fn 批量阅读进度接口校验参数并返回全部章节() {
+        let server = TestServer::new();
+        let user = CurrentUser {
+            id: 1,
+            username: "admin".to_string(),
+        };
+        server
+            .db
+            .save_reading_progress_with_meta(1, 9, 20, 2, 8, false, Some("漫画9"), Some("第1话"))
+            .unwrap();
+        server
+            .db
+            .save_reading_progress_with_meta(1, 9, 21, 8, 8, true, Some("漫画9"), Some("第2话"))
+            .unwrap();
+        let Json(rows) = get_comic_progress(
+            State(server.state.clone()),
+            Extension(user.clone()),
+            Query(ComicProgressQuery { comic_id: 9 }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].chapter_id, 20);
+        assert_eq!(rows[0].page, 2);
+        assert_eq!(rows[0].page_count, 8);
+        assert_eq!(rows[1].chapter_id, 21);
+        assert!(rows[1].completed);
+
+        let empty = get_comic_progress(
+            State(server.state.clone()),
+            Extension(user.clone()),
+            Query(ComicProgressQuery { comic_id: 10 }),
+        )
+        .await
+        .unwrap();
+        assert!(empty.0.is_empty());
+
+        let err = get_comic_progress(
+            State(server.state.clone()),
+            Extension(user),
+            Query(ComicProgressQuery { comic_id: 0 }),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.status, StatusCode::BAD_REQUEST);
     }
 }

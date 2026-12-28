@@ -170,6 +170,7 @@ function failExportProgress(uuid: string, indicator: string) {
   }
   progressData.state = 'Error'
   progressData.indicator = indicator
+  window.dispatchEvent(new CustomEvent('jm:exports-changed'))
 }
 
 /** 标记导出任务完成并记录可供浏览器下载的产物路径。 */
@@ -184,6 +185,7 @@ function finishExportProgress(uuid: string, indicator: string, comicId: number, 
   progressData.chapterExportDir = chapterExportDir
   progressData.comicId = comicId
   progressData.indicator = indicator
+  window.dispatchEvent(new CustomEvent('jm:exports-changed'))
 }
 
 /** 处理 CBZ 导出进度事件；导出完成后统一刷新漫画与列表状态。 */

@@ -77,6 +77,15 @@ pub struct Config {
     /// 最终 PDF/CBZ 自动清理天数；0 表示不自动清理
     #[serde(default)]
     pub export_retention_days: u64,
+    /// 是否启用自动定时备份数据库与加密密钥
+    #[serde(default)]
+    pub auto_backup_enabled: bool,
+    /// 自动备份间隔小时数
+    #[serde(default = "default_auto_backup_interval_hours")]
+    pub auto_backup_interval_hours: u64,
+    /// 自动备份最多保留份数
+    #[serde(default = "default_auto_backup_retention_count")]
+    pub auto_backup_retention_count: usize,
     /// 维护任务间隔，默认每天一次
     #[serde(default = "default_maintenance_interval_hours")]
     pub maintenance_interval_hours: u64,
@@ -160,6 +169,9 @@ impl Config {
             enable_merge_pdf: true,
             export_skip_mode: ExportSkipMode::default(),
             export_retention_days: 0,
+            auto_backup_enabled: false,
+            auto_backup_interval_hours: default_auto_backup_interval_hours(),
+            auto_backup_retention_count: default_auto_backup_retention_count(),
             maintenance_interval_hours: default_maintenance_interval_hours(),
             orphan_temp_retention_hours: default_orphan_temp_retention_hours(),
             log_retention_days: default_log_retention_days(),
@@ -251,6 +263,8 @@ impl Config {
             self.update_downloaded_comics_interval_sec.min(3600);
         self.dir_scan_cache_ttl_sec = self.dir_scan_cache_ttl_sec.min(3600);
         self.export_retention_days = self.export_retention_days.min(3650);
+        self.auto_backup_interval_hours = self.auto_backup_interval_hours.clamp(1, 720);
+        self.auto_backup_retention_count = self.auto_backup_retention_count.clamp(1, 60);
         self.maintenance_interval_hours = self.maintenance_interval_hours.clamp(1, 168);
         self.orphan_temp_retention_hours = self.orphan_temp_retention_hours.clamp(1, 720);
         self.log_retention_days = self.log_retention_days.clamp(1, 3650);
@@ -346,6 +360,14 @@ impl Config {
 /// 默认维护任务间隔（小时）。
 fn default_maintenance_interval_hours() -> u64 {
     24
+}
+/// 默认自动备份间隔（小时）。
+fn default_auto_backup_interval_hours() -> u64 {
+    24
+}
+/// 默认自动备份保留份数。
+fn default_auto_backup_retention_count() -> usize {
+    7
 }
 /// 默认孤儿临时目录保留时长（小时）。
 fn default_orphan_temp_retention_hours() -> u64 {
@@ -484,7 +506,18 @@ mod tests {
             (ApiDomainMode::Domain4, API_DOMAIN_4),
             (ApiDomainMode::Domain5, API_DOMAIN_5),
         ] {
-            let mut config = Config::default_for_dir(Path::new("."));
+            let base = std::env::temp_dir();
+            let paths = AppPaths {
+                data_dir: base.join("cfg-data"),
+                download_dir: base.join("cfg-downloads"),
+                export_dir: base.join("cfg-exports"),
+                temp_dir: base.join("cfg-tmp"),
+                logs_dir: base.join("cfg-logs"),
+                db_path: base.join("cfg-data/jmcomic.db"),
+                secrets_dir: base.join("cfg-data/secrets"),
+                static_dir: base.join("cfg-static"),
+            };
+            let mut config = Config::default_for(&paths);
             config.api_domain_mode = mode;
             let domains = config.get_api_domains();
             assert_eq!(domains[0], selected);
@@ -510,7 +543,18 @@ mod tests {
     /// 测试辅助：custom domain does not add built in fallbacks。
     #[test]
     fn custom_domain_does_not_add_built_in_fallbacks() {
-        let mut config = Config::default_for_dir(Path::new("."));
+        let base = std::env::temp_dir();
+        let paths = AppPaths {
+            data_dir: base.join("cfg-data"),
+            download_dir: base.join("cfg-downloads"),
+            export_dir: base.join("cfg-exports"),
+            temp_dir: base.join("cfg-tmp"),
+            logs_dir: base.join("cfg-logs"),
+            db_path: base.join("cfg-data/jmcomic.db"),
+            secrets_dir: base.join("cfg-data/secrets"),
+            static_dir: base.join("cfg-static"),
+        };
+        let mut config = Config::default_for(&paths);
         config.api_domain_mode = ApiDomainMode::Custom;
         config.custom_api_domain = "api.example.test".to_string();
         assert_eq!(config.get_api_domains(), vec!["api.example.test"]);
@@ -535,7 +579,18 @@ mod tests {
     /// 低配资源预设会压低并发和缓存上限，已更保守的设置保持不变。
     #[test]
     fn low_resource_preset_clamps_aggressive_values() {
-        let mut config = Config::default_for_dir(Path::new("."));
+        let base = std::env::temp_dir();
+        let paths = AppPaths {
+            data_dir: base.join("cfg-data"),
+            download_dir: base.join("cfg-downloads"),
+            export_dir: base.join("cfg-exports"),
+            temp_dir: base.join("cfg-tmp"),
+            logs_dir: base.join("cfg-logs"),
+            db_path: base.join("cfg-data/jmcomic.db"),
+            secrets_dir: base.join("cfg-data/secrets"),
+            static_dir: base.join("cfg-static"),
+        };
+        let mut config = Config::default_for(&paths);
         config.normalize();
         config.reader_image_transcode_enabled = true;
         config.chapter_concurrency = 256;
@@ -580,7 +635,18 @@ mod tests {
     /// 测试辅助：normalize clamps invalid values。
     #[test]
     fn normalize_clamps_invalid_values() {
-        let mut config = Config::default_for_dir(Path::new("."));
+        let base = std::env::temp_dir();
+        let paths = AppPaths {
+            data_dir: base.join("cfg-data"),
+            download_dir: base.join("cfg-downloads"),
+            export_dir: base.join("cfg-exports"),
+            temp_dir: base.join("cfg-tmp"),
+            logs_dir: base.join("cfg-logs"),
+            db_path: base.join("cfg-data/jmcomic.db"),
+            secrets_dir: base.join("cfg-data/secrets"),
+            static_dir: base.join("cfg-static"),
+        };
+        let mut config = Config::default_for(&paths);
         config.chapter_concurrency = 0;
         config.img_concurrency = 0;
         config.create_pdf_concurrency = 0;
@@ -628,7 +694,18 @@ mod tests {
     /// 测试辅助：normalize keeps host only for custom domain。
     #[test]
     fn normalize_keeps_host_only_for_custom_domain() {
-        let mut config = Config::default_for_dir(Path::new("."));
+        let base = std::env::temp_dir();
+        let paths = AppPaths {
+            data_dir: base.join("cfg-data"),
+            download_dir: base.join("cfg-downloads"),
+            export_dir: base.join("cfg-exports"),
+            temp_dir: base.join("cfg-tmp"),
+            logs_dir: base.join("cfg-logs"),
+            db_path: base.join("cfg-data/jmcomic.db"),
+            secrets_dir: base.join("cfg-data/secrets"),
+            static_dir: base.join("cfg-static"),
+        };
+        let mut config = Config::default_for(&paths);
         config.api_domain_mode = ApiDomainMode::Custom;
         config.custom_api_domain = "  https://api.example.test/  ".to_string();
 
@@ -656,7 +733,18 @@ mod tests {
     /// 测试辅助：normalize falls back when custom domain is empty。
     #[test]
     fn normalize_falls_back_when_custom_domain_is_empty() {
-        let mut config = Config::default_for_dir(Path::new("."));
+        let base = std::env::temp_dir();
+        let paths = AppPaths {
+            data_dir: base.join("cfg-data"),
+            download_dir: base.join("cfg-downloads"),
+            export_dir: base.join("cfg-exports"),
+            temp_dir: base.join("cfg-tmp"),
+            logs_dir: base.join("cfg-logs"),
+            db_path: base.join("cfg-data/jmcomic.db"),
+            secrets_dir: base.join("cfg-data/secrets"),
+            static_dir: base.join("cfg-static"),
+        };
+        let mut config = Config::default_for(&paths);
         config.api_domain_mode = ApiDomainMode::Custom;
         config.custom_api_domain = "   ".to_string();
 
@@ -705,5 +793,51 @@ mod deep_coverage_tests {
         assert_eq!(ReaderImageTranscodeFormat::Jpeg.cache_key(), "jpeg");
         assert_eq!(ReaderImageTranscodeFormat::Webp.cache_key(), "webp");
         assert_eq!(ReaderImageTranscodeFormat::Png.cache_key(), "png");
+    }
+}
+
+#[cfg(test)]
+mod auto_backup_config_tests {
+    use super::*;
+
+    /// 自动备份配置有默认值，归一化时限制间隔与保留份数范围。
+    #[test]
+    fn 自动备份配置默认值与范围归一化() {
+        let base = std::env::temp_dir();
+        let paths = AppPaths {
+            data_dir: base.join("cfg-data"),
+            download_dir: base.join("cfg-downloads"),
+            export_dir: base.join("cfg-exports"),
+            temp_dir: base.join("cfg-tmp"),
+            logs_dir: base.join("cfg-logs"),
+            db_path: base.join("cfg-data/jmcomic.db"),
+            secrets_dir: base.join("cfg-data/secrets"),
+            static_dir: base.join("cfg-static"),
+        };
+        let mut config = Config::default_for(&paths);
+        assert!(!config.auto_backup_enabled);
+        assert_eq!(config.auto_backup_interval_hours, 24);
+        assert_eq!(config.auto_backup_retention_count, 7);
+        let value = serde_json::to_value(&config).unwrap();
+        assert_eq!(value["autoBackupEnabled"], false);
+        assert_eq!(value["autoBackupIntervalHours"], 24);
+        assert_eq!(value["autoBackupRetentionCount"], 7);
+
+        // 缺字段的旧配置按默认值补齐。
+        let merged = Config::from_json(r#"{"autoBackupEnabled": true}"#, &paths);
+        assert!(merged.auto_backup_enabled);
+        assert_eq!(merged.auto_backup_interval_hours, 24);
+        assert_eq!(merged.auto_backup_retention_count, 7);
+
+        config.auto_backup_interval_hours = 0;
+        config.auto_backup_retention_count = 0;
+        config.normalize();
+        assert_eq!(config.auto_backup_interval_hours, 1);
+        assert_eq!(config.auto_backup_retention_count, 1);
+        config.auto_backup_interval_hours = 9999;
+        config.auto_backup_retention_count = 999;
+        config.normalize();
+        assert_eq!(config.auto_backup_interval_hours, 720);
+        assert_eq!(config.auto_backup_retention_count, 60);
     }
 }

@@ -45,6 +45,8 @@
 - API 统一在 `/api/v1` 下，错误返回 `{"error":{"code","message"}}`；前端依赖这个结构做提示和 401 跳转。
 - 实时进度用 SSE，不用 WebSocket：只有服务端单向推送，HTTP 反向代理更容易透传；客户端落后时发 `resync`，断线后重拉任务快照，不做事件回放。
 - 前端页面按标签懒挂载，下载/导出进度统一走 SSE 桥接组件，不在每个页面重复订阅。
+- 前端使用自建 History API 路由（`src/router.ts`，不引入 vue-router）：`/search`、`/recommend`、`/bookshelf`、`/favorite`、`/weekly`、`/downloaded`、`/progress`、`/comics/:id`、`/reader/:comicId/:chapterId`；各标签页筛选/分页写入 query 并从 URL 初始化，漫画详情带 `from` 来源，阅读器页码写 `page`，阅读器返回优先依赖 `history.state.readerBack`；刷新、前进后退与直接打开均按路由恢复。无路由环境（组件单测）回退 `useStore()`；根路径 `/` 解析为搜索页，未知路径 replace 为 `/search`。
+- 阅读进度保存走 `ReaderPane/progressSaveQueue.ts`（`ReadingProgressSaveQueue`）：防抖快照按页面串行提交、合并为最新快照并保留 keepalive 标记；`onBeforeUnmount` 用最近快照补交防抖中的进度，保证 popstate 清空会话后仍能保存。
 - Vite 只固定拆分 `vue`/`pinia` 与图标库分块，不把 `naive-ui` 整包打成单 chunk，让组件按页面懒加载拆包并避免 500KB 警告。
 
 ### 数据与任务生命周期
@@ -56,13 +58,17 @@
 - 维护任务启动时先跑一次，之后默认每 24 小时一次：孤儿临时目录 24 小时、临时 ZIP、过期导出、日志、7 天前已结束的下载快照、30 天前审计/导出记录。
 - 库存扫描支持 `dir_fmt` 允许的任意层级分类目录。现有递归扫描是为这个需求设计的，不要为了“更快”直接换成只扫一层；优化前先读 `utils.rs` 的扫描说明。
 - SQLite 使用 WAL；不要把数据库放在 NFS/SMB 等网络文件系统上。备份至少包含 `db/jmcomic.db` 与 `secrets/jm.key`。
-- 完整备份归档格式为 `formatVersion=2`：`manifest.json` 记录每个条目的 `path`/`sizeBytes`/`sha256`，构建时边写 ZIP 边流式计算摘要；实现集中在 `crates/jmcomic-server/src/backup.rs`。恢复命令 `jmcomic-server restore-backup <zip>` 需要服务停止（会获取实例锁），校验路径白名单、大小、SHA-256 与 SQLite 文件头后先暂存再原子替换，失败回滚且不改现有数据，兼容旧版 `formatVersion=1` 无校验归档。
+- 完整备份归档格式为 `formatVersion=2`：`manifest.json` 记录每个条目的 `path`/`sizeBytes`/`sha256`，构建时边写 ZIP 边流式计算摘要；实现集中在 `crates/jmcomic-server/src/backup.rs`。恢复命令 `jmcomic-server restore-backup <zip>` 需要服务停止（会获取实例锁），校验路径白名单、大小、SHA-256 与 SQLite 文件头后在 `<DATA_DIR>/backups/` 生成 `pre-restore-<时间>.zip` 快照（同一毫秒冲突追加 `-N` 序号，最多保留 5 份；快照失败只告警不阻断），再暂存并原子替换，失败回滚且不改现有数据，兼容旧版 `formatVersion=1` 无校验归档。
+- 自动备份默认关闭（`auto_backup_enabled=false`），间隔 `auto_backup_interval_hours` 默认 24（归一化 1–720），保留 `auto_backup_retention_count` 默认 7（归一化 1–60）；`backup.rs` 每 600 秒检查是否到期，写入 `<DATA_DIR>/backups/auto-backup-*.zip` 并按份数清理旧自动备份，写 `auto_backup`/`auto_backup_failed` 审计（失败审计 6 小时节流）。设置页通过 `GET /api/v1/admin/backups` 列出备份、`GET /api/v1/admin/backups/:name` 下载（文件名白名单校验、流式返回、审计）；`bootstrap.rs` 启动时执行到期检查并在恢复命令后打印快照路径。
+- 导出任务记录持久化到 SQLite（含产物路径与状态），`GET /api/v1/exports` 返回最近 50 条历史，`DELETE /api/v1/exports/:id` 拒绝排队/运行中任务（409 `export_in_progress`），删除记录时同步删除导出目录内关联产物（越界 403）并写审计；导出中心把实时进度与持久化历史按漫画+格式去重，优先展示实时 `Processing`，SSE 首帧 `resync` 后刷新历史与库状态。导出产物路径支持 CBZ/PDF 单章、合并 PDF 与跳过已导出等策略。
+- 库存完整性检查 `GET /api/v1/library/comics/:id/integrity`（`library.rs`）扫描章节目录，识别空目录/仅剩元数据、损坏或 0 字节图片、页码缺口，返回检查章节数与摘要（最多 5 个坏文件、10 个缺页）；前端章节面板可展示异常并触发重新下载。当前只检查目录章节，不检查 CBZ/PDF 内部。
 - 本地库存删除接口：`DELETE /api/v1/library/comics/:comic_id` 删除整本下载目录，`DELETE /api/v1/library/comics/:comic_id/chapters/:chapter_id` 只删除该章节目录。必须校验目标目录 canonicalize 后位于下载根目录/漫画目录内；存在 Pending/Downloading/Paused 任务时返回 409 `download_in_progress`。删除成功后同步清空阅读进度、内存阅读缓存、整本删除时清理封面缩略图缓存、写审计事件（`delete_downloaded_comic` / `delete_downloaded_chapter`）并失效存储概览缓存；已导出的 PDF/CBZ 不删除。
 
 ### 阅读器决策
 
 - 章节来源分三种：已下载目录、`exports/` 中同名 CBZ/ZIP、以及未下载章节的在线阅读（`source=online`）。前端统一用 `src/utils/chapter.ts::isChapterLocallyReadable` 判定本地可读：有 `chapterDownloadDir` 或 `isCbzExported` 走本地接口，否则走 `/api/v1/online/...`；章节列表展示全部章节，支持本地/在线章节连续切换。
-- 未下载章节在章节列表中显示“在线读”，漫画详情页顶部“开始阅读”在本地无章节时从第一话在线打开；阅读器底栏对在线来源显示“在线”标记，页面可正常使用翻页、Webtoon、预取、重试和进度保存，但不会落盘、不创建下载任务。
+- 未下载章节在章节列表中显示“在线读”，漫画详情页顶部“开始阅读”在本地无章节时从第一话在线打开（有本地已下载章节时优先续读最近未读完章节，否则打开第一个本地章节）；阅读器底栏对在线来源显示“在线”标记，页面可正常使用翻页、Webtoon、预取、重试和进度保存，不创建下载任务；已读页面会边看边落到下载目录隐藏暂存目录，整章齐全后自动转正式章节。
+- 章节列表显示阅读进度（已读或“x/y 页”）并支持“只看未读完”筛选；漫画详情挂载时（`pickedComic` watch `immediate`）就拉取 `GET /api/v1/reading/progress/comic?comicId=...` 为全部章节补进度标记，已读完的章节不作为“继续阅读”目标。慢加载时不要重复请求或用旧漫画结果覆盖新漫画。
 - 继续阅读记录可来自本地或在线阅读：`reading_progress` 保存可选的 `comic_name`/`chapter_title`（schema v4，旧库自动补列并先备份），本地校验不可读时按名称回退为 `online=true` 的在线续读条目；书架点击在线条目会拉取上游漫画详情后打开阅读器。
 - 归档只读 ZIP 中央目录，单页按需解压，不整包展开；跳过 `ComicInfo.xml`、目录项和加密项；按归档内路径自然排序。
 - 图片转码默认关闭。开启后按浏览器 `Accept` 选择 WebP/JPEG/PNG，只有结果严格小于原图才写缓存，失败回退原图；服务端不做 AVIF 编码。
@@ -81,7 +87,7 @@
 ### 当前状态
 
 - 项目由 Tauri 桌面版改造而来；桌面壳、Tauri 命令和前端直连调用已移除，不要恢复。
-- `reader` 分支已具备：Web 登录、SQLite 配置与任务持久化、搜索/推荐/书架续读/收藏/每周、章节下载、CBZ/PDF 导出、库存扫描与删除（章节/整本/批量）、目录与 CBZ/ZIP 阅读、未下载章节在线阅读（边读边保存到下载目录、整章自动转正式已下载并补齐离线封面、前端自动同步状态、书架可续读）、已下载漫画更新检查（只标注不下载）、存储概览（缓存、在线阅读暂存分区 + 磁盘余量与低空间预警）、CSP 安全头、带 SHA-256 校验的备份与 `restore-backup` 命令、`LOW_RESOURCE_MODE` 低配预设、Playwright 冒烟与 Webtoon 接缝视觉回归、SSE 进度、Docker/GHCR 发布和完整目录文档。
+- `reader` 分支已具备：Web 登录、SQLite 配置与任务持久化、URL 路由与刷新/返回状态恢复（筛选分页/详情/阅读器页码）、搜索/推荐/书架续读/收藏/每周、章节下载、CBZ/PDF 导出与持久化导出历史（去重/删除/SSE resync）、库存扫描/完整性体检/异常章节重下与删除（章节/整本/批量）、章节级阅读进度标记与继续阅读、可靠的串行阅读进度保存、目录与 CBZ/ZIP 阅读、未下载章节在线阅读（边读边保存到下载目录、整章自动转正式已下载并补齐离线封面、前端自动同步状态、书架可续读）、已下载漫画更新检查（只标注不下载）、存储概览（缓存、在线阅读暂存分区 + 磁盘余量与低空间预警）、CSP 安全头、带 SHA-256 校验的备份、自动定时备份/备份列表下载/恢复前快照与 `restore-backup` 命令、`LOW_RESOURCE_MODE` 低配预设、Playwright 冒烟与 Webtoon 接缝视觉回归、SSE 进度、Docker/GHCR 发布和完整目录文档。
 - 质量目标是 99% 覆盖率；新增或修改逻辑必须补测试，不要以“历史代码没测”为理由跳过。前端用 `pnpm test`（Vitest，纯逻辑测试默认 node 环境；需要挂载组件的测试在文件首行写 `// @vitest-environment happy-dom`，用 `@vue/test-utils` 并 mock `bindings.ts`），后端用 `cargo test --workspace`。
 - 后端覆盖率门禁为 `mkdir -p target/coverage && cargo llvm-cov --workspace --lcov --output-path target/coverage/lcov.info --ignore-run-fail && python3 scripts/coverage_gate.py target/coverage/lcov.info --min 99`。统计口径排除 `test_support.rs` 测试夹具；确实不可达的防御分支（锁中毒、并发竞态、平台专属分支、日志宏多行续行、测试专用断言等）可在行尾加 `// coverage-exclude: 原因` 标注，禁止用它掩盖可测逻辑，能补测试的优先补测试。
 - 明确不做：多用户、文件浏览、桌面端、元数据入库、内置 HTTPS、AVIF 服务端编码。
@@ -102,7 +108,7 @@
 - 删除库存只动下载目录，不动 `exports/`；不要为了“省事”把已导出归档一起删掉。阅读缓存和进度清理是删除流程的一部分，新增相关缓存时记得接入失效逻辑。
 - 章节目录是否“已下载”以可读性为准：至少包含一张非空的受支持图片（当前层普通文件）才算可读并写入 `chapterDownloadDir`/`isDownloaded`；空目录或仅有元数据时清空这两个字段但保留 `isCbzExported`/`isPdfExported` 标记，前端据此允许重新勾选下载，同时已导出的归档仍可阅读。库存扫描与阅读器共用 `jmcomic_core::utils::directory_has_readable_images` / `is_supported_image_path`，不要复制一套判定。
 - 存储概览、清理、删除库存与清配置缓存后要检查 `storage_cache` 失效；新增目录统计不要绕过 `StorageCache` 在请求线程同步遍历大目录。
-- `scripts/e2e_smoke.py` 在 CI 的 `e2e` job 运行，含分数 DPR（桌面 1.25、手机 2.625）、Webtoon 纯白页间接缝像素检查，以及用 Playwright 路由模拟上游的桌面/手机在线阅读、在线续读和横向溢出检查；修改 Webtoon 布局、阅读器主题、在线阅读入口或 CSP 后必须本地跑一次。
+- `scripts/e2e_smoke.py` 在 CI 的 `e2e` job 运行，含分数 DPR（桌面 1.25、手机 2.625）、Webtoon 纯白页间接缝像素检查、URL 刷新恢复（库存筛选/详情/阅读器页码）、完整性与重新下载入口、导出历史持久化/导出中心刷新、自动备份设置/列表/下载，以及用 Playwright 路由模拟上游的桌面/手机在线阅读、在线续读和横向溢出检查；修改 Webtoon 布局、阅读器主题、在线阅读入口、路由或 CSP 后必须本地跑一次。
 - 测试结束要删除自己创建的图片、目录、日志和临时文件；不要写入真实 `downloads/`。
 
 ## 目录导航

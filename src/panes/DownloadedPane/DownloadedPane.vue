@@ -3,6 +3,7 @@ import { CheckDownloadedUpdatesEvent, Comic, ComicUpdateStatus, ContinueReadingI
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, useTemplateRef, watch, watchEffect } from 'vue'
 import DownloadedComicCard from './components/DownloadedComicCard.vue'
 import { useStore } from '../../store.ts'
+import { getRouteQuery, navigateToTab, queryEnum, queryNumber, replaceTabQuery } from '../../router.ts'
 import { NButton } from 'naive-ui/es/button/index'
 import { NDropdown } from 'naive-ui/es/dropdown/index'
 import { NEmpty } from 'naive-ui/es/empty/index'
@@ -56,22 +57,27 @@ const { dropdownX, dropdownY, dropdownShowing, dropdownOptions, showDropdown } =
 const selectionAreaRef = useTemplateRef('selectionAreaRef')
 
 const PAGE_SIZE = 20
-const query = ref('')
-const sortMode = ref<DownloadedSortMode>('recent')
+const routeQuery = getRouteQuery()
+const initialQuery = routeQuery.get('q') ?? ''
+const initialSort = queryEnum<DownloadedSortMode>(routeQuery, 'sort', ['recent', 'oldest', 'name-asc', 'name-desc'], 'recent')
+const initialFilter = queryEnum<'all' | 'updated' | 'failed'>(routeQuery, 'filter', ['all', 'updated', 'failed'], 'all')
+const initialPage = Math.max(1, Math.trunc(queryNumber(routeQuery, 'page', 1)))
+const query = ref(initialQuery)
 const sortOptions: SelectOption[] = [
   { label: '最近下载优先', value: 'recent' },
   { label: '最早下载优先', value: 'oldest' },
   { label: '标题自然排序', value: 'name-asc' },
   { label: '标题倒序', value: 'name-desc' },
 ]
-const currentPage = ref(1)
+const currentPage = ref(initialPage)
 // 更新检查结果按漫画 ID 索引；检查按钮与卡片角标都读这里。
 const updateStatuses = ref<Map<number, ComicUpdateStatus>>(new Map())
 const checking = ref(false)
 const checkProgress = ref<{ current: number; total: number; comicTitle: string } | undefined>(undefined)
 // 状态条上的快捷筛选：全部 / 只看有更新 / 只看检查失败。
 type UpdateFilter = 'all' | 'updated' | 'failed'
-const updateFilter = ref<UpdateFilter>('all')
+const sortMode = ref<DownloadedSortMode>(initialSort)
+const updateFilter = ref<UpdateFilter>(initialFilter)
 // 记住本轮检查的开始时间，刷新页面后仍能显示“正在检查”。
 const CHECK_STORAGE_KEY = 'jm:check-updates-started-at'
 // 相对时间和冷却倒计时每分钟刷新一次，不额外请求服务端。
@@ -126,11 +132,22 @@ const currentPageComics = computed<Comic[]>(() => {
   return filteredComics.value.slice(start, start + PAGE_SIZE)
 })
 
+/** 将库存筛选、排序与分页写入 URL，刷新后可恢复。 */
+function syncDownloadedRoute() {
+  replaceTabQuery('downloaded', {
+    q: query.value.trim() === '' ? undefined : query.value.trim(),
+    sort: sortMode.value === 'recent' ? undefined : sortMode.value,
+    filter: updateFilter.value === 'all' ? undefined : updateFilter.value,
+    page: currentPage.value > 1 ? currentPage.value : undefined,
+  })
+}
+
 watch([query, sortMode, updateFilter], () => {
   currentPage.value = 1
   selectedIds.value.clear()
   checkedIds.value.clear()
   selectionAreaRef.value?.selection?.clearSelection()
+  syncDownloadedRoute()
 })
 
 watchEffect(() => {
@@ -143,6 +160,7 @@ watch(currentPage, () => {
   selectedIds.value.clear()
   checkedIds.value.clear()
   selectionAreaRef.value?.selection?.clearSelection()
+  syncDownloadedRoute()
 })
 
 /** 取消待执行的库存旧快照补拉。 */
@@ -421,7 +439,7 @@ async function exportComics(kind: 'cbz' | 'pdf') {
 
   exporting.value = true
   store.progressesPaneTabName = 'export'
-  store.currentTabName = 'progress'
+  navigateToTab('progress', { pane: 'uncompleted' })
   await nextTick()
 
   try {
@@ -755,7 +773,7 @@ function useDropdown() {
           ">
           <template #extra>
             <n-button v-if="query !== ''" size="small" type="primary" secondary @click="query = ''">清除搜索</n-button>
-            <n-button v-else size="small" type="primary" secondary @click="store.currentTabName = 'search'">
+            <n-button v-else size="small" type="primary" secondary @click="navigateToTab('search')">
               去搜索漫画
             </n-button>
           </template>

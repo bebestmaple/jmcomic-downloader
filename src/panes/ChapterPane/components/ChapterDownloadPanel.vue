@@ -1,7 +1,7 @@
 <script setup lang="tsx">
 import { PartialSelectionOptions, SelectionArea, SelectionEvent } from '@viselect/vue'
 import { computed, defineComponent, nextTick, PropType, ref, watch, watchEffect, useTemplateRef } from 'vue'
-import { ChapterInfo, commands, DownloadTaskState } from '../../../bindings.ts'
+import { ChapterInfo, ComicIntegrityReport, commands, DownloadTaskState, ReadingProgress } from '../../../bindings.ts'
 import { useStore } from '../../../store.ts'
 import { NButton } from 'naive-ui/es/button/index'
 import { NCheckbox } from 'naive-ui/es/checkbox/index'
@@ -12,7 +12,8 @@ import { NRadioButton, NRadioGroup } from 'naive-ui/es/radio/index'
 import { useMessage } from 'naive-ui/es/message/index'
 import type { DropdownOption } from 'naive-ui/es/dropdown/index'
 import { ChapterPaneMode } from '../ChapterPane.vue'
-import { PhBookOpen, PhTrash } from '@phosphor-icons/vue'
+import { PhArrowsClockwise, PhBookOpen, PhCheckCircle, PhTrash, PhWarningCircle } from '@phosphor-icons/vue'
+import { enterReaderFromChapter } from '../../../router.ts'
 import { formatBytes } from '../../../utils/formatBytes.ts'
 import { isChapterLocallyReadable } from '../../../utils/chapter.ts'
 
@@ -22,7 +23,8 @@ const store = useStore()
 const message = useMessage()
 
 const props = defineProps<{
-  reload: () => void
+  reload: () => void | Promise<void>
+  chapterProgresses?: Map<number, ReadingProgress>
 }>()
 
 const chapterPaneMode = defineModel<ChapterPaneMode>('chapterPaneMode', { required: true })
@@ -36,6 +38,21 @@ const selectionOptions: PartialSelectionOptions = {
 
 const chapterInfos = computed<ChapterInfo[]>(() => store.pickedComic?.chapterInfos ?? [])
 const checkedIds = ref<Set<number>>(new Set())
+const onlyUnread = ref(false)
+const integrityReport = ref<ComicIntegrityReport>()
+const checkingIntegrity = ref(false)
+const redownloadingIds = ref<Set<number>>(new Set())
+const chapterProgressMap = computed(() => props.chapterProgresses ?? new Map<number, ReadingProgress>())
+const issueByChapterId = computed(() => new Map((integrityReport.value?.issues ?? []).map((issue) => [issue.chapterId, issue])))
+const filteredChapters = computed(() => {
+  if (!onlyUnread.value) {
+    return chapterInfos.value
+  }
+  return chapterInfos.value.filter((chapter) => {
+    const progress = chapterProgressMap.value.get(chapter.chapterId)
+    return progress === undefined || !progress.completed
+  })
+})
 const checkedCount = computed(() => checkedIds.value.size)
 const deletingChapterIds = ref<Set<number>>(new Set())
 const selectedIds = ref<Set<number>>(new Set())
@@ -52,6 +69,9 @@ watch(
   () => store.pickedComic,
   () => {
     clearCheckedAndSelected()
+    onlyUnread.value = false
+    integrityReport.value = undefined
+    redownloadingIds.value.clear()
   },
 )
 
@@ -238,7 +258,100 @@ function openReader(chapter: ChapterInfo) {
   if (store.pickedComic === undefined) {
     return
   }
-  store.openReader(store.pickedComic, chapter.chapterId, 0)
+  if (!enterReaderFromChapter(store.pickedComic, chapter.chapterId, 0)) {
+    message.warning('章节不存在')
+  }
+}
+
+/** 返回章节卡片上的阅读进度文案。 */
+function progressLabel(chapter: ChapterInfo): string {
+  const progress = chapterProgressMap.value.get(chapter.chapterId)
+  if (progress === undefined) {
+    return ''
+  }
+  if (progress.completed) {
+    return '已读'
+  }
+  if (progress.page <= 0) {
+    return ''
+  }
+  return progress.pageCount > 0 ? `${progress.page}/${progress.pageCount} 页` : `第 ${progress.page} 页`
+}
+
+/** 返回章节进度悬浮提示。 */
+function progressTitle(chapter: ChapterInfo): string {
+  const progress = chapterProgressMap.value.get(chapter.chapterId)
+  if (progress === undefined) {
+    return ''
+  }
+  if (progress.completed) {
+    return '已读完本章'
+  }
+  return progress.pageCount > 0 ? `读到第 ${progress.page} / ${progress.pageCount} 页` : `读到第 ${progress.page} 页`
+}
+
+/** 检查当前漫画本地章节文件完整性。 */
+async function checkIntegrity() {
+  if (store.pickedComic === undefined || checkingIntegrity.value) {
+    return
+  }
+  checkingIntegrity.value = true
+  try {
+    const report = await commands.checkComicIntegrity(store.pickedComic.id)
+    integrityReport.value = report
+    if (report.issues.length === 0) {
+      message.success(`已检查 ${report.checkedChapters} 章，未发现异常`)
+    } else {
+      message.warning(`已检查 ${report.checkedChapters} 章，发现 ${report.issues.length} 个异常章节`)
+    }
+  } catch (error) {
+    message.error((error as { message?: string })?.message ?? '检查完整性失败')
+  } finally {
+    checkingIntegrity.value = false
+  }
+}
+
+/** 判断章节是否正在重新下载。 */
+function isRedownloading(chapter: ChapterInfo): boolean {
+  return redownloadingIds.value.has(chapter.chapterId)
+}
+
+/** 删除异常章节残留文件后重新创建下载任务。 */
+async function redownloadChapter(chapter: ChapterInfo) {
+  if (store.pickedComic === undefined || isRedownloading(chapter) || isDownloadingChapter(chapter)) {
+    return
+  }
+  const chapterId = chapter.chapterId
+  redownloadingIds.value = new Set([...redownloadingIds.value, chapterId])
+  try {
+    if (chapter.isDownloaded) {
+      await commands.deleteDownloadedChapter(store.pickedComic.id, chapterId)
+      await props.reload()
+    }
+    if (store.pickedComic === undefined) {
+      return
+    }
+    store.cacheComic(store.pickedComic)
+    const result = await commands.createDownloadTask(store.pickedComic, chapterId)
+    if (result.status === 'error') {
+      message.error(result.error.message || '创建重新下载任务失败')
+      return
+    }
+    message.success(`已创建「${chapter.chapterTitle}」的重新下载任务`)
+    if (integrityReport.value !== undefined) {
+      integrityReport.value = {
+        ...integrityReport.value,
+        issues: integrityReport.value.issues.filter((issue) => issue.chapterId !== chapterId),
+      }
+    }
+    await props.reload()
+  } catch (error) {
+    message.error((error as { message?: string })?.message ?? '重新下载章节失败')
+  } finally {
+    const next = new Set(redownloadingIds.value)
+    next.delete(chapterId)
+    redownloadingIds.value = next
+  }
 }
 
 const ChapterCheckbox = defineComponent({
@@ -250,11 +363,14 @@ const ChapterCheckbox = defineComponent({
     },
   },
   setup(props) {
-    return () => (
+    return () => {
+      const issue = issueByChapterId.value.get(props.chapter.chapterId)
+      const label = progressLabel(props.chapter)
+      return (
       <div
         data-key={props.chapter.chapterId}
         class={[
-          'chapter-checkbox flex items-center gap-1 rounded-lg border border-[#edf1f6] bg-[#fbfcfd] px-2 py-2 transition-colors',
+          'chapter-checkbox flex flex-wrap items-center gap-1 rounded-lg border border-[#edf1f6] bg-[#fbfcfd] px-2 py-2 transition-colors',
           {
             selectable: isChapterSelectable(props.chapter),
             selected: selectedIds.value.has(props.chapter.chapterId),
@@ -276,6 +392,20 @@ const ChapterCheckbox = defineComponent({
           label={props.chapter.chapterTitle}
           disabled={!isChapterSelectable(props.chapter)}
         />
+        {label !== '' && (
+          <span
+            class="shrink-0 rounded bg-[#eff6ff] px-1 py-0.5 text-[10px] font-500 text-[#2563eb]"
+            title={progressTitle(props.chapter)}>
+            {label}
+          </span>
+        )}
+        {issue !== undefined && (
+          <span
+            class="shrink-0 rounded bg-[#fee2e2] px-1 py-0.5 text-[10px] font-600 text-[#b91c1c]"
+            title={issue.detail}>
+            异常
+          </span>
+        )}
         {isChapterLocallyReadable(props.chapter) && (
           <NButton
             size="tiny"
@@ -339,8 +469,28 @@ const ChapterCheckbox = defineComponent({
             }}
           </NPopconfirm>
         )}
+        {issue !== undefined && (
+          <div class="mt-1 flex w-full flex-wrap items-center gap-1.5 rounded-md bg-[#fef2f2] px-2 py-1 text-[10px] leading-4 text-[#b91c1c]">
+            <span class="min-w-0 flex-1 line-clamp-2" title={issue.detail}>
+              {issue.detail}
+            </span>
+            <NButton
+              size="tiny"
+              secondary
+              type="error"
+              loading={isRedownloading(props.chapter)}
+              disabled={isDownloadingChapter(props.chapter)}
+              onClick={(event: MouseEvent) => {
+                event.stopPropagation()
+                void redownloadChapter(props.chapter)
+              }}>
+              重新下载
+            </NButton>
+          </div>
+        )}
       </div>
-    )
+      )
+    }
   },
 })
 </script>
@@ -359,13 +509,39 @@ const ChapterCheckbox = defineComponent({
         章
       </span>
       <span class="hidden text-[11px] text-[#b0b8c4] md:inline">拖拽或右键可批量勾选</span>
+      <n-checkbox v-model:checked="onlyUnread" size="small">只看未读完</n-checkbox>
 
       <div class="ml-auto flex items-center gap-2">
+        <n-button size="small" quaternary :loading="checkingIntegrity" @click="checkIntegrity">
+          <template #icon>
+            <n-icon><PhArrowsClockwise /></n-icon>
+          </template>
+          检查完整性
+        </n-button>
         <n-button size="small" quaternary @click="props.reload">刷新</n-button>
         <n-button size="small" type="primary" :disabled="checkedCount === 0" @click="downloadCheckedChapters">
           下载勾选章节
         </n-button>
       </div>
+    </div>
+
+    <div
+      v-if="integrityReport !== undefined"
+      class="mx-3 mt-3 flex shrink-0 flex-wrap items-center gap-2 rounded-xl border px-3 py-2 text-[12px]"
+      :class="
+        integrityReport.issues.length > 0
+          ? 'border-[#fecaca] bg-[#fef2f2] text-[#b91c1c]'
+          : 'border-[#bbf7d0] bg-[#f0fdf4] text-[#15803d]'
+      ">
+      <n-icon :size="16">
+        <PhWarningCircle v-if="integrityReport.issues.length > 0" />
+        <PhCheckCircle v-else />
+      </n-icon>
+      <span v-if="integrityReport.issues.length > 0">
+        已检查 {{ integrityReport.checkedChapters }} 章，发现 {{ integrityReport.issues.length }} 个异常章节，可在章节上直接重新下载
+      </span>
+      <span v-else>已检查 {{ integrityReport.checkedChapters }} 章，未发现异常</span>
+      <n-button class="ml-auto" text size="tiny" @click="integrityReport = undefined">收起</n-button>
     </div>
 
     <SelectionArea ref="selectionAreaRef" :options="selectionOptions" @move="updateSelectedIds" @start="unselectAll" />
@@ -374,7 +550,10 @@ const ChapterCheckbox = defineComponent({
       class="chapter-download-pane-selection-container min-h-0 flex-1 select-none overflow-auto p-3"
       @contextmenu="showDropdown">
       <div class="grid w-full grid-cols-2 gap-2 md:grid-cols-3 xl:grid-cols-4">
-        <ChapterCheckbox v-for="chapter in chapterInfos" :key="chapter.chapterId" :chapter="chapter" />
+        <ChapterCheckbox v-for="chapter in filteredChapters" :key="chapter.chapterId" :chapter="chapter" />
+        <div v-if="filteredChapters.length === 0" class="col-span-full py-8 text-center text-[12px] text-[#94a3b8]">
+          当前筛选下没有章节
+        </div>
       </div>
     </div>
 

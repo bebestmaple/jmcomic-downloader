@@ -2,12 +2,13 @@
 import { onMounted, ref } from 'vue'
 import { useStore } from '../../../store.ts'
 import { commands } from '../../../bindings.ts'
-import type { StorageOverview } from '../../../bindings.ts'
+import type { BackupArchiveInfo, StorageOverview } from '../../../bindings.ts'
 import { formatBytes } from '../../../utils/formatBytes.ts'
 import { logout } from '../../../auth.ts'
 import { NButton } from 'naive-ui/es/button/index'
 import { NInput } from 'naive-ui/es/input/index'
 import { NInputNumber } from 'naive-ui/es/input-number/index'
+import { NSwitch } from 'naive-ui/es/switch/index'
 import { useMessage } from 'naive-ui/es/message/index'
 import SettingField from './SettingField.vue'
 
@@ -21,6 +22,8 @@ const changingPassword = ref(false)
 const storage = ref<StorageOverview | null>(null)
 const loadingStorage = ref(false)
 const cleaningStorage = ref(false)
+const storedBackups = ref<BackupArchiveInfo[]>([])
+const loadingBackups = ref(false)
 
 /** 读取各数据目录的存储占用。 */
 async function loadStorage() {
@@ -49,7 +52,30 @@ async function cleanupStorage() {
   }
 }
 
-onMounted(loadStorage)
+/** 读取自动备份与恢复前快照列表。 */
+async function loadStoredBackups() {
+  loadingBackups.value = true
+  try {
+    storedBackups.value = await commands.listStoredBackups()
+  } catch (error) {
+    message.error((error as { message?: string })?.message ?? '读取备份列表失败')
+  } finally {
+    loadingBackups.value = false
+  }
+}
+
+/** 格式化备份修改时间。 */
+function formatBackupTime(modifiedAt: number): string {
+  if (!Number.isFinite(modifiedAt) || modifiedAt <= 0) {
+    return '-'
+  }
+  return new Date(modifiedAt * 1000).toLocaleString('zh-CN', { hour12: false })
+}
+
+onMounted(() => {
+  void loadStorage()
+  void loadStoredBackups()
+})
 
 /** 校验并提交管理员密码修改。 */
 async function changePassword() {
@@ -273,6 +299,76 @@ async function logoutSession() {
       </div>
     </div>
 
+    <div class="mt-2 border-t border-gray-200 pt-3 dark:border-gray-700">
+      <div class="mb-2 font-medium">自动备份</div>
+      <div class="flex flex-col gap-2">
+        <SettingField
+          class="w-full sm:max-w-[440px]"
+          label="启用自动备份"
+          hint="按间隔在后台把数据库和密钥打包保存到数据目录的 backups 文件夹，服务重启后会检查是否到期">
+          <n-switch v-model:value="store.config.autoBackupEnabled" size="small" />
+        </SettingField>
+        <SettingField
+          class="w-full sm:max-w-[440px]"
+          label="自动备份间隔小时"
+          :hint="`默认 24 小时，范围 1-720${store.config.autoBackupEnabled ? '' : '；启用自动备份后生效'}`">
+          <n-input-number
+            v-model:value="store.config.autoBackupIntervalHours"
+            size="small"
+            :min="1"
+            :max="720"
+            :disabled="!store.config.autoBackupEnabled"
+            :parse="(x: string) => Number(x)" />
+        </SettingField>
+        <SettingField
+          class="w-full sm:max-w-[440px]"
+          label="自动备份保留份数"
+          :hint="`默认保留最近 7 份自动备份；恢复前快照最多保留 5 份${store.config.autoBackupEnabled ? '' : '；启用自动备份后生效'}`">
+          <n-input-number
+            v-model:value="store.config.autoBackupRetentionCount"
+            size="small"
+            :min="1"
+            :max="60"
+            :disabled="!store.config.autoBackupEnabled"
+            :parse="(x: string) => Number(x)" />
+        </SettingField>
+      </div>
+
+      <div class="mt-3 flex flex-wrap items-center justify-between gap-2">
+        <span class="text-xs text-gray-600">已保存到 backups 目录的备份（{{ storedBackups.length }}）</span>
+        <n-button size="small" secondary :loading="loadingBackups" @click="loadStoredBackups">刷新列表</n-button>
+      </div>
+      <div v-if="storedBackups.length === 0" class="mt-1 text-xs text-gray-500">
+        暂无自动备份或恢复前快照；开启自动备份并到达间隔后会出现在这里。
+      </div>
+      <div v-else class="mt-1 flex max-h-[200px] flex-col gap-1.5 overflow-auto pr-1">
+        <div
+          v-for="backup in storedBackups"
+          :key="backup.name"
+          class="flex flex-wrap items-center gap-2 rounded border border-gray-200 px-2 py-1.5 dark:border-gray-700">
+          <span
+            class="shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium"
+            :class="
+              backup.kind === 'auto'
+                ? 'bg-sky-50 text-sky-700 dark:bg-sky-950/50 dark:text-sky-300'
+                : 'bg-amber-50 text-amber-700 dark:bg-amber-950/50 dark:text-amber-300'
+            ">
+            {{ backup.kind === 'auto' ? '自动备份' : '恢复前快照' }}
+          </span>
+          <span class="min-w-0 flex-1 truncate font-mono text-[11px]" :title="backup.name">{{ backup.name }}</span>
+          <span class="shrink-0 text-[11px] text-gray-500">{{ formatBytes(backup.sizeBytes) }}</span>
+          <span class="shrink-0 text-[11px] text-gray-500">{{ formatBackupTime(backup.modifiedAt) }}</span>
+          <a
+            class="shrink-0 text-[11px] font-medium text-orange-600 hover:underline"
+            :href="`/api/v1/admin/backups/${encodeURIComponent(backup.name)}`"
+            target="_blank"
+            rel="noopener">
+            下载
+          </a>
+        </div>
+      </div>
+    </div>
+
     <div class="mt-1">
       <n-button class="w-full sm:w-auto" size="small" type="primary" secondary @click="downloadDatabaseBackup">
         下载完整备份
@@ -285,7 +381,7 @@ async function logoutSession() {
       <div>
         恢复推荐：先停止 jmcomic 服务容器（例如 docker compose stop，只停容器，不需要关闭 Docker 服务），再到宿主机 compose 目录执行
         <code class="rounded bg-gray-100 px-1 py-0.5 text-[11px] dark:bg-gray-800">docker compose run --rm jmcomic restore-backup /data/备份.zip</code>；
-        一次性恢复容器会校验归档并原子替换数据。若用 NAS 界面不便执行命令，停掉 jmcomic 容器后手动把 ZIP 内的 db/、secrets/ 解压覆盖到 data 目录，再启动即可。
+        一次性恢复容器会校验归档、自动在 backups 目录生成一份恢复前快照（pre-restore-*.zip，最多保留 5 份），再原子替换数据。若用 NAS 界面不便执行命令，停掉 jmcomic 容器后手动把 ZIP 内的 db/、secrets/ 解压覆盖到 data 目录，再启动即可；建议操作前先下载或复制一份当前备份。
       </div>
     </div>
     <div class="text-xs text-gray-500">下载目录、导出目录和数据库路径由部署时的环境变量决定，Web 页面不可修改。</div>

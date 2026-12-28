@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
-import { commands } from '../../bindings.ts'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { commands, type ChapterInfo, type ReadingProgress } from '../../bindings.ts'
 import { isChapterLocallyReadable } from '../../utils/chapter.ts'
 import { useStore } from '../../store.ts'
 import ChapterDownloadPanel from './components/ChapterDownloadPanel.vue'
@@ -10,6 +10,7 @@ import { NEmpty } from 'naive-ui/es/empty/index'
 import { NIcon } from 'naive-ui/es/icon/index'
 import { useMessage } from 'naive-ui/es/message/index'
 import { PhArrowLeft } from '@phosphor-icons/vue'
+import { enterReaderFromChapter, navigateToTab } from '../../router.ts'
 
 /** 章节面板模式：下载或导出。 */
 export type ChapterPaneMode = 'download' | 'export'
@@ -19,13 +20,37 @@ const message = useMessage()
 
 const chapterPaneMode = ref<ChapterPaneMode>('download')
 const coverFailed = ref(false)
+const chapterProgresses = ref<Map<number, ReadingProgress>>(new Map())
+let progressRequestId = 0
+
+/** 批量读取当前漫画各章节阅读进度，供续读入口和章节卡片标记使用。 */
+async function loadComicProgress() {
+  const comicId = store.pickedComic?.id
+  if (comicId === undefined) {
+    chapterProgresses.value = new Map()
+    return
+  }
+  const requestId = ++progressRequestId
+  try {
+    const list = await commands.getComicProgress(comicId)
+    if (requestId !== progressRequestId || store.pickedComic?.id !== comicId) {
+      return
+    }
+    chapterProgresses.value = new Map(list.map((progress) => [progress.chapterId, progress]))
+  } catch {
+    // 阅读进度只用于增强标记，失败时继续展示章节列表
+  }
+}
 
 watch(
   () => store.pickedComic,
   () => {
     chapterPaneMode.value = 'download'
     coverFailed.value = false
+    void loadComicProgress()
   },
+  // 刷新直达详情页时 pickedComic 在组件挂载前已存在，需要立即加载章节进度。
+  { immediate: true },
 )
 
 const authorText = computed(() => store.pickedComic?.author.join(' / ') || '未知')
@@ -45,17 +70,41 @@ const coverSrc = computed(() => {
 const orderedChapters = computed(() =>
   (store.pickedComic?.chapterInfos ?? []).slice().sort((left, right) => left.order - right.order),
 )
+/** 最近阅读过且未读完的本地可读章节。 */
+const resumeTarget = computed<{ chapter: ChapterInfo; progress: ReadingProgress } | undefined>(() => {
+  let latest: { chapter: ChapterInfo; progress: ReadingProgress } | undefined
+  for (const chapter of orderedChapters.value) {
+    if (!isChapterLocallyReadable(chapter)) {
+      continue
+    }
+    const progress = chapterProgresses.value.get(chapter.chapterId)
+    if (progress === undefined || progress.completed || progress.page <= 0) {
+      continue
+    }
+    if (latest === undefined || progress.updatedAt > latest.progress.updatedAt) {
+      latest = { chapter, progress }
+    }
+  }
+  return latest
+})
 const firstReadableChapter = computed(
-  () => orderedChapters.value.find((chapter) => isChapterLocallyReadable(chapter)) ?? orderedChapters.value[0],
+  () =>
+    resumeTarget.value?.chapter ??
+    orderedChapters.value.find((chapter) => isChapterLocallyReadable(chapter)) ??
+    orderedChapters.value[0],
 )
+const startReadingLabel = computed(() => (resumeTarget.value !== undefined ? '继续阅读' : '开始阅读'))
 
-/** 打开当前漫画的阅读入口：优先本地已下载章节，否则从第一话在线阅读。 */
+/** 打开当前漫画的阅读入口：优先续读最近未读完的本地章节，否则选择已下载章节或第一话在线阅读。 */
 function startReading() {
   if (store.pickedComic === undefined || firstReadableChapter.value === undefined) {
     message.warning('这本漫画还没有章节')
     return
   }
-  store.openReader(store.pickedComic, firstReadableChapter.value.chapterId, 0)
+  const resumePage = resumeTarget.value?.progress.page ?? 0
+  if (!enterReaderFromChapter(store.pickedComic, firstReadableChapter.value.chapterId, resumePage)) {
+    message.warning('章节不存在')
+  }
 }
 
 const backLabel = computed(() => {
@@ -75,7 +124,7 @@ const backLabel = computed(() => {
 
 /** 返回进入章节详情前的页面。 */
 function goBack() {
-  store.currentTabName = store.chapterReturnTab
+  navigateToTab(store.chapterReturnTab === 'chapter' ? 'search' : store.chapterReturnTab)
 }
 
 /** 重新拉取漫画详情并刷新章节状态。 */
@@ -90,6 +139,16 @@ async function reloadPickedComic() {
   }
   store.pickedComic = result.data
 }
+
+onMounted(() => {
+  window.addEventListener('jm:reading-progress', loadComicProgress)
+  window.addEventListener('jm:library-changed', loadComicProgress)
+})
+
+onUnmounted(() => {
+  window.removeEventListener('jm:reading-progress', loadComicProgress)
+  window.removeEventListener('jm:library-changed', loadComicProgress)
+})
 </script>
 
 <template>
@@ -111,7 +170,7 @@ async function reloadPickedComic() {
         type="primary"
         secondary
         @click="startReading">
-        开始阅读
+        {{ startReadingLabel }}
       </n-button>
     </div>
 
@@ -169,7 +228,8 @@ async function reloadPickedComic() {
           <ChapterDownloadPanel
             v-if="chapterPaneMode === 'download'"
             v-model:chapter-pane-mode="chapterPaneMode"
-            :reload="reloadPickedComic" />
+            :reload="reloadPickedComic"
+            :chapter-progresses="chapterProgresses" />
           <ChapterExportPanel v-else v-model:chapter-pane-mode="chapterPaneMode" :reload="reloadPickedComic" />
         </section>
       </div>

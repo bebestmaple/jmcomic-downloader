@@ -16,6 +16,7 @@ import DownloadEventsBridge from './components/DownloadEventsBridge.vue'
 import PaneLoading from './components/PaneLoading.vue'
 import type { CurrentTabName } from './types.ts'
 import { logout } from './auth.ts'
+import { initializeRouter, navigateToTab, openChapter, syncReaderUrl, type TabRouteName } from './router.ts'
 
 // 页面和弹窗按需加载：首屏只保留外壳和全局事件桥，低配 NAS/手机不用先下载所有页面。
 // delay 设成 120ms，本地几乎无感，慢链路才出现占位，避免每次切页闪一下。
@@ -180,9 +181,18 @@ function handleUserMenu(key: string | number) {
   }
 }
 
-/** 切换主页面，并关闭手机端“更多”面板。 */
+/** 切换主页面并同步浏览器地址。 */
 function selectTab(tab: CurrentTabName) {
-  store.currentTabName = tab
+  if (tab === 'chapter') {
+    if (store.pickedComic !== undefined) {
+      const from = ['search', 'recommend', 'bookshelf', 'favorite', 'weekly', 'downloaded', 'progress'].includes(store.chapterReturnTab)
+        ? (store.chapterReturnTab as TabRouteName)
+        : 'search'
+      openChapter(store.pickedComic, from)
+    }
+  } else {
+    navigateToTab(tab)
+  }
   moreSheetShowing.value = false
 }
 
@@ -196,21 +206,43 @@ function openLoginDialog() {
   loginDialogShowing.value = true
 }
 
+/** 路由恢复失败时展示提示。 */
+function onRouteError(event: Event) {
+  const detail = (event as CustomEvent<string>).detail
+  if (typeof detail === 'string' && detail !== '') {
+    message.error(detail)
+  }
+}
+
 onMounted(async () => {
   window.addEventListener('jm:open-login', openLoginDialog)
+  window.addEventListener('jm:route-error', onRouteError)
   store.config = await commands.getConfig()
   // 服务端可能已用保存的凭据自动登录 JM，有保存用户名时再尝试恢复前端登录态。
   if (store.config.username !== '') {
     void restoreJmProfile()
   }
+  const routeError = await initializeRouter(store)
+  if (routeError !== null) {
+    message.error(routeError)
+  }
   prefetchReader()
 })
+
+// 阅读器翻页或切章时同步 URL，刷新后可回到同一章同一页。
+watch(
+  () => [store.readerSession?.comic.id, store.readerSession?.chapterId, store.readerSession?.page],
+  () => {
+    syncReaderUrl()
+  },
+)
 
 onUnmounted(() => {
   if (saveConfigTimer !== undefined) {
     window.clearTimeout(saveConfigTimer)
   }
   window.removeEventListener('jm:open-login', openLoginDialog)
+  window.removeEventListener('jm:route-error', onRouteError)
 })
 </script>
 
@@ -284,15 +316,21 @@ onUnmounted(() => {
         </n-dropdown>
       </header>
 
-      <main class="min-h-0 flex-1 overflow-hidden">
-        <RecommendPane v-if="store.currentTabName === 'recommend'" />
-        <SearchPane v-else-if="store.currentTabName === 'search'" />
-        <BookshelfPane v-else-if="store.currentTabName === 'bookshelf'" />
-        <FavoritePane v-else-if="store.currentTabName === 'favorite'" />
-        <WeeklyPane v-else-if="store.currentTabName === 'weekly'" />
-        <DownloadedPane v-else-if="store.currentTabName === 'downloaded'" />
-        <ProgressesPane v-else-if="store.currentTabName === 'progress'" />
-        <ChapterPane v-else-if="store.currentTabName === 'chapter'" />
+      <main class="relative min-h-0 flex-1 overflow-hidden">
+        <PaneLoading v-if="!store.routeReady" />
+        <template v-else>
+          <RecommendPane v-if="store.currentTabName === 'recommend'" :key="`recommend:${store.routeVersion}`" />
+          <SearchPane v-else-if="store.currentTabName === 'search'" :key="`search:${store.routeVersion}`" />
+          <BookshelfPane v-else-if="store.currentTabName === 'bookshelf'" :key="`bookshelf:${store.routeVersion}`" />
+          <FavoritePane v-else-if="store.currentTabName === 'favorite'" :key="`favorite:${store.routeVersion}`" />
+          <WeeklyPane v-else-if="store.currentTabName === 'weekly'" :key="`weekly:${store.routeVersion}`" />
+          <DownloadedPane v-else-if="store.currentTabName === 'downloaded'" :key="`downloaded:${store.routeVersion}`" />
+          <ProgressesPane v-else-if="store.currentTabName === 'progress'" :key="`progress:${store.routeVersion}`" />
+          <ChapterPane v-else-if="store.currentTabName === 'chapter'" :key="`chapter:${store.routeVersion}`" />
+        </template>
+        <div v-if="store.routeLoading" class="absolute inset-0 z-20">
+          <PaneLoading />
+        </div>
       </main>
 
       <MobileTabBar

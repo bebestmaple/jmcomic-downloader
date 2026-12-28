@@ -11,11 +11,15 @@ import type { SelectProps } from 'naive-ui/es/select/index'
 import ComicCard from '../components/ComicCard.vue'
 import { useStore } from '../store.ts'
 import { PhCalendarDots } from '@phosphor-icons/vue'
+import { getRouteQuery, replaceTabQuery } from '../router.ts'
 
 const store = useStore()
 const message = useMessage()
 
 const weeklyInfo = ref<GetWeeklyInfoRespData>()
+const routeQuery = getRouteQuery()
+let initialCategoryId: string | undefined = routeQuery.get('categoryId') ?? undefined
+let initialTypeId: string | undefined = routeQuery.get('typeId') ?? undefined
 const selectedCategoryId = ref('')
 const currentWeeklyTypeId = ref('')
 const loading = ref(false)
@@ -53,8 +57,11 @@ async function loadWeeklyInfo() {
       return
     }
 
-    selectedCategoryId.value = firstCategory.id
-    currentWeeklyTypeId.value = lastType.id
+    const targetCategory = result.data.categories.find((category) => category.id === initialCategoryId) ?? firstCategory
+    const targetType = result.data.type.find((type) => type.id === initialTypeId) ?? lastType
+    selectedCategoryId.value = targetCategory.id
+    currentWeeklyTypeId.value = targetType.id
+    replaceTabQuery('weekly', { categoryId: targetCategory.id, typeId: targetType.id })
     ready = true
     await getWeekly()
   } finally {
@@ -64,6 +71,7 @@ async function loadWeeklyInfo() {
 
 watch([selectedCategoryId, currentWeeklyTypeId], () => {
   if (ready) {
+    replaceTabQuery('weekly', { categoryId: selectedCategoryId.value, typeId: currentWeeklyTypeId.value })
     void getWeekly()
   }
 })

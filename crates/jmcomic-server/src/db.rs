@@ -46,6 +46,42 @@ pub struct ComicUpdateStatus {
     pub error: Option<String>,
 }
 
+/// 导出任务记录，供导出中心在刷新或断线重连后恢复展示。
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportTaskRecord {
+    /// 任务唯一标识。
+    pub id: String,
+    /// 漫画 ID。
+    pub comic_id: i64,
+    /// 漫画标题。
+    pub comic_title: String,
+    /// 导出格式：`cbz` 或 `pdf`。
+    pub format: String,
+    /// 任务状态：`Running`、`Completed`、`Failed`、`Interrupted`。
+    pub state: String,
+    /// 导出产物路径（文件或目录，位于导出根目录内）。
+    pub output_path: Option<String>,
+    /// 创建时间（Unix 秒）。
+    pub created_at: i64,
+    /// 最近更新时间（Unix 秒）。
+    pub updated_at: i64,
+}
+
+/// 从查询行构造导出任务记录。
+fn export_task_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ExportTaskRecord> {
+    Ok(ExportTaskRecord {
+        id: row.get(0)?,
+        comic_id: row.get(1)?,
+        comic_title: row.get(2)?,
+        format: row.get(3)?,
+        state: row.get(4)?,
+        output_path: row.get(5)?,
+        created_at: row.get(6)?,
+        updated_at: row.get(7)?,
+    })
+}
+
 /// 下载任务快照里的漫画 JSON 通常包含整本章节列表，单个任务可能有几百 KB。
 /// 一个几百章的漫画会为每个章节各存一份完整列表，压缩后可以显著减少写入量和库体积。
 const TASK_JSON_GZIP_PREFIX: &str = "gz:";
@@ -525,6 +561,24 @@ impl Database {
         .wrap_err("查询阅读进度失败")
     }
 
+    /// 查询指定用户在某本漫画下的全部章节阅读进度。
+    pub fn list_reading_progress_for_comic(
+        &self,
+        user_id: i64,
+        comic_id: i64,
+    ) -> eyre::Result<Vec<ReadingProgressRow>> {
+        let conn = self.lock()?;
+        let mut stmt = conn.prepare(
+            "SELECT comic_id, chapter_id, page, page_count, completed, updated_at,
+                    comic_name, chapter_title
+             FROM reading_progress
+             WHERE user_id = ?1 AND comic_id = ?2
+             ORDER BY chapter_id ASC",
+        )?;
+        let rows = stmt.query_map(params![user_id, comic_id], reading_progress_from_row)?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
     /// 页码从 1 开始；`page = 0` 表示未读，`completed = 1` 表示已读完。
     pub fn save_reading_progress(
         &self,
@@ -743,6 +797,39 @@ impl Database {
             ],
         )?; // coverage-exclude: 查询错误转换的续行
         Ok(())
+    }
+
+    /// 按最近更新时间倒序列出导出任务，包含已完成、失败和中断的历史记录。
+    pub fn list_export_tasks(&self, limit: u32) -> eyre::Result<Vec<ExportTaskRecord>> {
+        let conn = self.lock()?;
+        let mut stmt = conn.prepare(
+            "SELECT id, comic_id, comic_title, format, state, output_path, created_at, updated_at
+             FROM export_tasks
+             ORDER BY updated_at DESC, created_at DESC, id DESC
+             LIMIT ?1",
+        )?;
+        let rows = stmt.query_map(params![limit.max(1)], export_task_from_row)?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    /// 查询单条导出任务记录。
+    pub fn get_export_task(&self, id: &str) -> eyre::Result<Option<ExportTaskRecord>> {
+        let conn = self.lock()?;
+        conn.query_row(
+            "SELECT id, comic_id, comic_title, format, state, output_path, created_at, updated_at
+             FROM export_tasks WHERE id = ?1",
+            params![id],
+            export_task_from_row,
+        )
+        .optional()
+        .map_err(Into::into)
+    }
+
+    /// 删除单条导出任务记录，返回是否确实删除了记录。
+    pub fn delete_export_task(&self, id: &str) -> eyre::Result<bool> {
+        let conn = self.lock()?;
+        let changed = conn.execute("DELETE FROM export_tasks WHERE id = ?1", params![id])?;
+        Ok(changed > 0)
     }
 
     /// 使用 `VACUUM INTO` 生成一致性快照，WAL 中尚未落盘的数据也会包含在内。
@@ -2020,5 +2107,87 @@ mod deep_coverage_tests {
         assert_eq!(db.count_audit_events("登录成功").unwrap_or(0), 0);
         db.record_audit("测试事件", "admin", "详情").unwrap();
         assert_eq!(db.count_audit_events("测试事件").unwrap(), 1);
+    }
+}
+
+#[cfg(test)]
+mod new_feature_db_tests {
+    use super::*;
+    use crate::test_support::TestServer;
+
+    /// 导出任务的查询、删除与排序覆盖完整生命周期。
+    #[test]
+    fn 导出任务记录可查询删除并按更新时间排序() {
+        let server = TestServer::new();
+        let db = &server.db;
+        db.record_export_start("exp-a", 7, "漫画A", "cbz").unwrap();
+        db.record_export_end("exp-a", "Completed", Some(Path::new("/exports/cbz")))
+            .unwrap();
+        db.record_export_start("exp-b", 8, "漫画B", "pdf").unwrap();
+        db.record_export_end("exp-b", "Failed", None).unwrap();
+
+        let list = db.list_export_tasks(10).unwrap();
+        assert_eq!(list.len(), 2);
+        assert!(list.iter().any(|item| item.id == "exp-a"
+            && item.comic_id == 7
+            && item.comic_title == "漫画A"
+            && item.format == "cbz"
+            && item.state == "Completed"
+            && item.output_path.as_deref() == Some("/exports/cbz")));
+        assert_eq!(db.list_export_tasks(0).unwrap().len(), 1);
+        let record = db.get_export_task("exp-a").unwrap().unwrap();
+        assert_eq!(record.comic_title, "漫画A");
+        assert!(db.get_export_task("missing").unwrap().is_none());
+        assert!(db.delete_export_task("exp-a").unwrap());
+        assert!(!db.delete_export_task("exp-a").unwrap());
+        assert!(db.get_export_task("exp-a").unwrap().is_none());
+    }
+
+    /// 按漫画批量读取阅读进度只返回当前用户该漫画的章节并按章节排序。
+    #[test]
+    fn 按漫画查询阅读进度覆盖用户隔离与排序() {
+        let server = TestServer::new();
+        let db = &server.db;
+        let user_a = db.create_user("progress-a", "hash").unwrap();
+        let user_b = db.create_user("progress-b", "hash").unwrap();
+        db.save_reading_progress_with_meta(
+            user_a,
+            5,
+            30,
+            3,
+            10,
+            false,
+            Some("漫画5"),
+            Some("第3话"),
+        )
+        .unwrap();
+        db.save_reading_progress_with_meta(
+            user_a,
+            5,
+            10,
+            10,
+            10,
+            true,
+            Some("漫画5"),
+            Some("第1话"),
+        )
+        .unwrap();
+        db.save_reading_progress(user_a, 6, 20, 1, 5, false)
+            .unwrap();
+        db.save_reading_progress(user_b, 5, 10, 1, 5, false)
+            .unwrap();
+
+        let rows = db.list_reading_progress_for_comic(user_a, 5).unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].chapter_id, 10);
+        assert!(rows[0].completed);
+        assert_eq!(rows[0].chapter_title.as_deref(), Some("第1话"));
+        assert_eq!(rows[1].chapter_id, 30);
+        assert_eq!(rows[1].page, 3);
+        assert_eq!(rows[1].chapter_title.as_deref(), Some("第3话"));
+        assert!(db
+            .list_reading_progress_for_comic(99, 5)
+            .unwrap()
+            .is_empty());
     }
 }

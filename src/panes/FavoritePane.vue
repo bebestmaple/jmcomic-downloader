@@ -13,6 +13,7 @@ import ComicCard from '../components/ComicCard.vue'
 import { useStore } from '../store.ts'
 import DownloadAllFavoriteButton from '../components/DownloadAllFavoriteButton.vue'
 import { PhBookmarks, PhUser } from '@phosphor-icons/vue'
+import { getRouteQuery, queryEnum, queryNumber, replaceTabQuery } from '../router.ts'
 
 const store = useStore()
 const message = useMessage()
@@ -22,12 +23,17 @@ const sortOptions: SelectProps['options'] = [
   { label: '更新时间', value: 'UpdateTime' },
 ]
 
-const sortSelected = ref<FavoriteSort>('FavoriteTime')
-const pageSelected = ref(1)
-const folderIdSelected = ref(0)
+const routeQuery = getRouteQuery()
+const initialSort = queryEnum<FavoriteSort>(routeQuery, 'sort', ['FavoriteTime', 'UpdateTime'], 'FavoriteTime')
+const initialPage = Math.max(1, Math.trunc(queryNumber(routeQuery, 'page', 1)))
+const initialFolderId = Math.max(0, Math.trunc(queryNumber(routeQuery, 'folderId', 0)))
+const sortSelected = ref<FavoriteSort>(initialSort)
+const pageSelected = ref(initialPage)
+const folderIdSelected = ref(initialFolderId)
 const loading = ref(false)
 const syncing = ref(false)
 let requestSequence = 0
+let initializedFromProfile = false
 
 const favoritePageCount = computed(() => {
   const PAGE_SIZE = 20
@@ -50,9 +56,14 @@ watch(
   async () => {
     if (store.userProfile === undefined) {
       store.getFavoriteResult = undefined
+      initializedFromProfile = false
       return
     }
-    await getFavourite(0, 1, 'FavoriteTime')
+    if (initializedFromProfile) {
+      return
+    }
+    initializedFromProfile = true
+    await getFavourite(initialFolderId, initialPage, initialSort)
   },
   { immediate: true },
 )
@@ -63,6 +74,11 @@ async function getFavourite(folderId: number, page: number, sort: FavoriteSort) 
   folderIdSelected.value = folderId
   sortSelected.value = sort
   pageSelected.value = page
+  replaceTabQuery('favorite', {
+    folderId: folderId > 0 ? folderId : undefined,
+    sort: sort === 'FavoriteTime' ? undefined : sort,
+    page: page > 1 ? page : undefined,
+  })
   loading.value = true
   try {
     const result = await commands.getFavoriteFolder(folderId, page, sort)
@@ -91,7 +107,7 @@ async function syncFavoriteFolder() {
       message.error(result.error.message || '同步收藏夹失败')
       return
     }
-    await getFavourite(0, 1, 'FavoriteTime')
+    await getFavourite(folderIdSelected.value, 1, sortSelected.value)
     message.success('收藏夹已同步')
   } finally {
     syncing.value = false
@@ -155,7 +171,7 @@ function requestLogin() {
       <div v-else-if="store.getFavoriteResult === undefined" class="flex min-h-[44vh] items-center justify-center">
         <n-empty description="收藏夹暂时无法加载">
           <template #extra>
-            <n-button size="small" quaternary @click="getFavourite(0, 1, 'FavoriteTime')">重试</n-button>
+            <n-button size="small" quaternary @click="getFavourite(initialFolderId, initialPage, initialSort)">重试</n-button>
           </template>
         </n-empty>
       </div>

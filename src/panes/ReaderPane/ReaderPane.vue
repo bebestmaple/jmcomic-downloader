@@ -2,6 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { commands, type Comic, type PageInfo, type PageList } from '../../bindings.ts'
 import { fetchChapterPages, isChapterLocallyReadable } from '../../utils/chapter.ts'
+import { ReadingProgressSaveQueue, type ReadingProgressSnapshot } from './progressSaveQueue.ts'
 import { useStore } from '../../store.ts'
 import { darkTheme } from 'naive-ui/es/themes/dark'
 import { NConfigProvider } from 'naive-ui/es/config-provider/index'
@@ -19,6 +20,7 @@ import { PhArrowLeft, PhArrowsOut, PhCaretLeft, PhCaretRight, PhCheckCircle, PhG
 import { readerTapAction, type ReaderTapAction } from './readerGestures.ts'
 import { ImagePrefetchQueue, type PrefetchRequest } from './imagePrefetchQueue.ts'
 import { buildPrefetchPages, nextChapterImageLimit, shouldPrefetchNextChapter } from './readerPrefetch.ts'
+import { leaveReader } from '../../router.ts'
 
 type ReaderMode = 'paged' | 'webtoon'
 type ReaderDirection = 'ltr' | 'rtl'
@@ -122,6 +124,9 @@ const pageSource = ref<PageList['source']>('directory')
 let loadSeq = 0
 let loadController: AbortController | undefined
 let saveTimer: number | undefined
+// 阅读进度写入串行执行，后排队的最新快照覆盖旧快照，避免慢请求晚到覆盖新进度。
+// 队列同时记住最近快照：浏览器后退先清空会话再卸载组件时也能补交未落盘的进度。
+let progressSaveQueue: ReadingProgressSaveQueue
 let scrollFrame: number | undefined
 let programmaticScroll = false
 // 预取图片限制并发并按窗口取消，避免预读占满服务端上游名额拖慢当前页。
@@ -344,6 +349,7 @@ function saveChapterProgress(
   targetPage: number,
   targetPageCount: number,
   targetCompleted: boolean,
+  keepalive = false,
 ) {
   const chapterTitle = targetComic.chapterInfos.find((chapter) => chapter.chapterId === chapterId)?.chapterTitle
   return commands.saveReadingProgress(
@@ -354,8 +360,20 @@ function saveChapterProgress(
     targetCompleted,
     targetComic.name,
     chapterTitle,
+    keepalive,
   )
 }
+
+progressSaveQueue = new ReadingProgressSaveQueue((snapshot, keepalive) =>
+  saveChapterProgress(
+    snapshot.comic,
+    snapshot.chapterId,
+    snapshot.page,
+    snapshot.pageCount,
+    snapshot.completed,
+    keepalive,
+  ),
+)
 
 /** 返回页面当前使用的图片地址，失败重试时带缓存破坏参数。 */
 function pageImageUrl(item: PageInfo): string {
@@ -415,8 +433,28 @@ function setPage(value: number, options: { scroll?: boolean; save?: boolean } = 
   }
 }
 
+/** 采集当前会话的阅读进度快照；会话不存在时返回 undefined。 */
+function captureProgressSnapshot(completed?: boolean): ReadingProgressSnapshot | undefined {
+  const activeSession = store.readerSession
+  if (activeSession === undefined || pages.value.length === 0) {
+    return undefined
+  }
+  const override = progressOverride.value
+  return {
+    comic: activeSession.comic,
+    chapterId: activeSession.chapterId,
+    page: completed === true ? pages.value.length : (override?.page ?? page.value),
+    pageCount: pages.value.length,
+    completed: completed ?? override?.completed ?? page.value >= pages.value.length,
+  }
+}
+
 /** 防抖安排一次阅读进度保存。 */
 function scheduleSave() {
+  const snapshot = captureProgressSnapshot()
+  if (snapshot !== undefined) {
+    progressSaveQueue.remember(snapshot)
+  }
   if (saveTimer !== undefined) {
     window.clearTimeout(saveTimer)
   }
@@ -426,35 +464,22 @@ function scheduleSave() {
   }, 900)
 }
 
-/** 把当前阅读进度写入服务端。 */
-async function persistProgress(completed?: boolean) {
-  const activeSession = store.readerSession
-  if (activeSession === undefined || pages.value.length === 0) {
-    return
+/** 采集并排队保存当前阅读进度。 */
+function persistProgress(completed?: boolean, keepalive = false): Promise<void> {
+  const snapshot = captureProgressSnapshot(completed)
+  if (snapshot === undefined) {
+    return progressSaveQueue.whenIdle()
   }
-  const override = progressOverride.value
-  const targetPage = completed === true ? pages.value.length : (override?.page ?? page.value)
-  const targetCompleted = completed ?? override?.completed ?? page.value >= pages.value.length
-  try {
-    await saveChapterProgress(
-      activeSession.comic,
-      activeSession.chapterId,
-      targetPage,
-      pages.value.length,
-      targetCompleted,
-    )
-  } catch (reason) {
-    console.warn('保存阅读进度失败', reason)
-  }
+  return progressSaveQueue.persist(snapshot, keepalive)
 }
 
-/** 立即保存进度，用于关闭阅读器或页面隐藏。 */
-async function flushProgress(completed?: boolean) {
+/** 立即保存进度，用于关闭阅读器、页面隐藏或刷新。 */
+async function flushProgress(completed?: boolean, keepalive = false) {
   if (saveTimer !== undefined) {
     window.clearTimeout(saveTimer)
     saveTimer = undefined
   }
-  await persistProgress(completed)
+  await persistProgress(completed, keepalive)
 }
 
 /** 刷新 Webtoon 模式下页面元素的引用。 */
@@ -802,6 +827,7 @@ async function markRead() {
     return
   }
   try {
+    await flushProgress()
     await saveChapterProgress(
       activeSession.comic,
       activeSession.chapterId,
@@ -824,6 +850,7 @@ async function markUnread() {
     return
   }
   try {
+    await flushProgress()
     await saveChapterProgress(activeSession.comic, activeSession.chapterId, 0, pages.value.length, false)
     // 保持 page=0 的未读状态，避免关闭阅读器时把当前最后一页重新写成已读。
     progressOverride.value = { page: 0, completed: false }
@@ -1105,7 +1132,7 @@ function onKeydown(event: KeyboardEvent) {
 async function closeReader() {
   await flushProgress()
   window.dispatchEvent(new CustomEvent('jm:reading-progress'))
-  store.closeReader()
+  leaveReader()
 }
 
 /** 重新加载失败页，或按失败时记录的章节与页码重试切章。 */
@@ -1128,6 +1155,7 @@ function retry() {
 onMounted(async () => {
   window.addEventListener('keydown', onKeydown)
   window.addEventListener('pagehide', onPageHide)
+  document.addEventListener('visibilitychange', onVisibilityChange)
   window.addEventListener('resize', onWindowResize)
   document.addEventListener('fullscreenchange', onFullscreenChange)
   themeMediaQuery = window.matchMedia('(prefers-color-scheme: dark)')
@@ -1144,20 +1172,31 @@ onMounted(async () => {
   await loadChapter(activeSession.chapterId, activeSession.page > 0 ? activeSession.page : undefined)
 })
 
-/** 页面隐藏时立即保存进度。 */
+/** 页面隐藏（切后台或锁屏）时立即保存进度。 */
+function onVisibilityChange() {
+  if (document.visibilityState === 'hidden') {
+    void flushProgress()
+  }
+}
+
+/** 页面关闭或刷新时用 keepalive 尽力提交最新进度。 */
 function onPageHide() {
-  void flushProgress()
+  void flushProgress(undefined, true)
 }
 
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', onKeydown)
   window.removeEventListener('pagehide', onPageHide)
+  document.removeEventListener('visibilitychange', onVisibilityChange)
   window.removeEventListener('resize', onWindowResize)
   document.removeEventListener('fullscreenchange', onFullscreenChange)
   themeMediaQuery?.removeEventListener('change', onSystemThemeChange)
   document.body.style.overflow = previousBodyOverflow
   if (saveTimer !== undefined) {
+    // 浏览器后退会先清空 readerSession 再卸载组件，这里用最近快照补交防抖中的进度。
     window.clearTimeout(saveTimer)
+    saveTimer = undefined
+    void progressSaveQueue.flushLatest(true)
   }
   if (scrollFrame !== undefined) {
     window.cancelAnimationFrame(scrollFrame)

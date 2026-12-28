@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, watch } from 'vue'
 import { PhGearSix, PhHardDrives } from '@phosphor-icons/vue'
 import { NButton } from 'naive-ui/es/button/index'
 import { NIcon } from 'naive-ui/es/icon/index'
@@ -8,8 +8,16 @@ import { useStore } from '../../store.ts'
 import UncompletedProgresses from './components/UncompletedProgresses.vue'
 import CompletedProgresses from './components/CompletedProgresses.vue'
 import ExportProgresses from './components/ExportProgresses.vue'
+import { replaceTabQuery } from '../../router.ts'
 
 const store = useStore()
+
+watch(
+  () => store.progressesPaneTabName,
+  (pane) => {
+    replaceTabQuery('progress', { pane })
+  },
+)
 
 const activeCount = computed(() => {
   let count = 0

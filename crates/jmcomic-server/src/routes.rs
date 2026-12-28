@@ -17,10 +17,10 @@ use axum::{
     Json,
 };
 use eyre::{eyre, WrapErr};
-use futures_util::StreamExt;
+use futures_util::{stream, StreamExt};
 use indexmap::IndexMap;
 use jmcomic_core::{
-    config::Config,
+    config::{Config, ExportSkipMode},
     downloader::download_task_state::DownloadTaskState,
     events::{
         DownloadAllFavoritesEvent, DownloadEvent, Event as CoreEvent, ExportCbzEvent,
@@ -1233,6 +1233,111 @@ fn zip_directory(source: &Path, output: &Path) -> eyre::Result<()> {
     Ok(())
 }
 
+/// 计算导出成功后的产物路径，用于导出历史记录与重新下载。
+///
+/// PDF 开启合并时记录合并后的单个 PDF 文件，否则记录章节 PDF 所在目录；
+/// CBZ 记录章节 ZIP 所在目录。路径计算失败时返回 `None`，不影响导出本身。
+fn export_output_path(
+    app: &jmcomic_core::AppHandle,
+    comic: &Comic,
+    format: &str,
+    chapters_only: bool,
+) -> Option<PathBuf> {
+    let comic_export_dir = comic.get_comic_export_dir(app).ok()?;
+    match format {
+        "cbz" => Some(comic_export_dir.join("cbz")),
+        "pdf" => {
+            let merged = if chapters_only {
+                false
+            } else {
+                let config = app.config_ref().read();
+                config.enable_merge_pdf && config.export_skip_mode != ExportSkipMode::SkipExported
+            };
+            if merged {
+                comic
+                    .get_comic_download_dir_name()
+                    .ok()
+                    .map(|name| comic_export_dir.join(format!("{name}.pdf")))
+            } else {
+                Some(comic_export_dir.join("pdf"))
+            }
+        }
+        _ => None,
+    }
+}
+
+/// 查询最近的导出任务记录，支持刷新或 SSE 断线重连后恢复导出中心。
+pub async fn list_exports(
+    State(state): State<ServerState>,
+) -> ApiResult<Json<Vec<crate::db::ExportTaskRecord>>> {
+    let records = state.db.list_export_tasks(50).map_err(AppError::internal)?;
+    Ok(Json(records))
+}
+
+/// 删除一条已结束的导出记录；若产物位于导出目录内则一并删除产物文件或目录。
+pub async fn delete_export(
+    State(state): State<ServerState>,
+    Extension(user): Extension<CurrentUser>,
+    AxumPath(export_id): AxumPath<String>,
+) -> ApiResult<StatusCode> {
+    let record = state
+        .db
+        .get_export_task(&export_id)
+        .map_err(AppError::internal)?
+        .ok_or_else(|| AppError::not_found("导出记录不存在"))?;
+    if matches!(record.state.as_str(), "Running" | "Pending") {
+        return Err(AppError::new(
+            StatusCode::CONFLICT,
+            "export_in_progress",
+            "导出任务仍在进行中，请等待结束后再删除",
+        ));
+    }
+    if let Some(output_path) = record.output_path.as_deref() {
+        let root = state
+            .paths
+            .export_dir
+            .canonicalize()
+            .map_err(AppError::internal)?;
+        let target = PathBuf::from(output_path);
+        // 文件可能已被手动清理或维护任务清理，此时只删除导出记录。
+        if target.exists() {
+            let canonical = target
+                .canonicalize()
+                .map_err(|_| AppError::not_found("导出文件不存在"))?;
+            if !canonical.starts_with(&root) {
+                return Err(AppError::forbidden("只能删除导出目录中的文件"));
+            }
+            tokio::task::spawn_blocking(move || -> eyre::Result<()> {
+                if canonical.is_dir() {
+                    std::fs::remove_dir_all(&canonical).wrap_err("删除导出目录失败")?;
+                } else {
+                    std::fs::remove_file(&canonical).wrap_err("删除导出文件失败")?;
+                }
+                Ok(())
+            })
+            .await
+            .map_err(AppError::internal)??;
+        }
+    }
+    state
+        .db
+        .delete_export_task(&export_id)
+        .map_err(AppError::internal)?;
+    state
+        .db
+        .record_audit(
+            "export_deleted",
+            &user.username,
+            &format!(
+                "{}: {}",
+                record.comic_title,
+                record.output_path.as_deref().unwrap_or("无产物路径")
+            ),
+        )
+        .ok();
+    Ok(StatusCode::NO_CONTENT)
+}
+
 /// 执行导出任务并向 SSE 发送进度和结果事件。
 async fn run_export(
     state: ServerState,
@@ -1251,6 +1356,7 @@ async fn run_export(
     })?;
     let id = uuid::Uuid::new_v4().to_string();
     let format_owned = format.to_string();
+    let output_path = export_output_path(&state.app, &comic, format, chapter_ids.is_some());
     state
         .db
         .record_export_start(&id, comic.id, &comic.name, &format_owned)
@@ -1274,7 +1380,9 @@ async fn run_export(
 
     match result {
         Ok(()) => {
-            let _ = state.db.record_export_end(&export_id, "Completed", None);
+            let _ = state
+                .db
+                .record_export_end(&export_id, "Completed", output_path.as_deref());
             let _ = state.db.record_audit(
                 "export_completed",
                 &user.username,
@@ -1335,35 +1443,17 @@ pub async fn download_database_backup(
     let stamp = now.format("%Y%m%d-%H%M%S-%3f").to_string();
     let filename = format!("jmcomic-backup-{stamp}.zip");
     let archive_path = state.paths.temp_dir.join(&filename);
-    let db_temp_path = state
-        .paths
-        .temp_dir
-        .join(format!(".jmcomic-backup-{stamp}.db"));
     if let Some(parent) = archive_path.parent() {
         tokio::fs::create_dir_all(parent)
             .await
             .map_err(AppError::internal)?;
     } // coverage-exclude: 创建备份目录的块尾
     let db = state.db.clone();
-    let secrets_dir = state.paths.secrets_dir.clone();
+    let paths = state.paths.clone();
     let created_at = now.to_rfc3339();
-    let env_key = std::env::var("JM_SECRET_KEY").ok();
     let archive_target = archive_path.clone();
-    tokio::task::spawn_blocking(move || -> eyre::Result<()> {
-        db.backup_to(&db_temp_path)?;
-        let result = backup::build_backup_archive(
-            &db_temp_path,
-            &secrets_dir,
-            &archive_target,
-            &created_at,
-            env_key.as_deref(),
-        );
-        let _ = std::fs::remove_file(&db_temp_path);
-        if let Err(err) = result {
-            let _ = std::fs::remove_file(&archive_target); // coverage-exclude: 打包失败时清理半成品归档
-            return Err(err);
-        }
-        Ok(())
+    tokio::task::spawn_blocking(move || {
+        backup::create_backup_archive(&db, &paths, &archive_target, &created_at).map(|_| ())
     })
     .await
     .map_err(AppError::internal)??;
@@ -1380,6 +1470,112 @@ pub async fn download_database_backup(
     }); // coverage-exclude: 备份归档十分钟延迟清理任务体（测试不等待）
 
     stream_path(&archive_path, &filename, "application/zip").await
+}
+
+/// 备份目录中可供下载的归档信息。
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BackupArchiveInfo {
+    /// 归档文件名。
+    pub name: String,
+    /// 归档来源：`auto` 表示定时备份，`preRestore` 表示恢复前快照。
+    pub kind: String,
+    /// 文件字节数。
+    pub size_bytes: u64,
+    /// 最近修改时间（Unix 秒）。
+    pub modified_at: i64,
+}
+
+/// 列出备份目录中的自动备份与恢复前快照，按最新修改时间倒序。
+pub async fn list_stored_backups(
+    State(state): State<ServerState>,
+) -> ApiResult<Json<Vec<BackupArchiveInfo>>> {
+    let dir = backup::backups_dir(&state.paths);
+    let files = tokio::task::spawn_blocking(move || -> eyre::Result<Vec<BackupArchiveInfo>> {
+        if !dir.is_dir() {
+            return Ok(Vec::new());
+        }
+        let mut files = Vec::new();
+        for entry in std::fs::read_dir(&dir)
+            .wrap_err("读取备份目录失败")?
+            .filter_map(Result::ok)
+        {
+            let Ok(metadata) = entry.metadata() else {
+                continue; // coverage-exclude: 遍历期间备份文件被清理的 IO 竞态
+            };
+            if !metadata.is_file() {
+                continue;
+            }
+            let name = entry.file_name().to_string_lossy().to_string();
+            let kind = if name.starts_with(backup::AUTO_BACKUP_PREFIX) && name.ends_with(".zip") {
+                "auto"
+            } else if name.starts_with(backup::PRE_RESTORE_PREFIX) && name.ends_with(".zip") {
+                "preRestore"
+            } else {
+                continue;
+            };
+            files.push(BackupArchiveInfo {
+                name,
+                kind: kind.to_string(),
+                size_bytes: metadata.len(),
+                modified_at: metadata
+                    .modified()
+                    .ok()
+                    .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map(|duration| duration.as_secs() as i64)
+                    .unwrap_or(0),
+            });
+        }
+        files.sort_by(|left, right| {
+            right
+                .modified_at
+                .cmp(&left.modified_at)
+                .then_with(|| right.name.cmp(&left.name))
+        });
+        Ok(files)
+    })
+    .await
+    .map_err(AppError::internal)??;
+    Ok(Json(files))
+}
+
+/// 校验并解析备份文件名，只允许读取备份目录内的自动备份或恢复前快照。
+fn resolve_stored_backup_path(state: &ServerState, name: &str) -> ApiResult<PathBuf> {
+    let valid_prefix = name.starts_with(backup::AUTO_BACKUP_PREFIX)
+        || name.starts_with(backup::PRE_RESTORE_PREFIX);
+    if !valid_prefix
+        || !name.ends_with(".zip")
+        || name.contains('/')
+        || name.contains('\\')
+        || name.contains("..")
+    {
+        return Err(AppError::bad_request("备份文件名无效"));
+    }
+    let backups_dir = backup::backups_dir(&state.paths)
+        .canonicalize()
+        .map_err(|_| AppError::not_found("备份文件不存在"))?;
+    let target = backups_dir
+        .join(name)
+        .canonicalize()
+        .map_err(|_| AppError::not_found("备份文件不存在"))?;
+    if !target.starts_with(&backups_dir) || !target.is_file() {
+        return Err(AppError::not_found("备份文件不存在"));
+    }
+    Ok(target)
+}
+
+/// 下载备份目录中的自动备份或恢复前快照。
+pub async fn download_stored_backup(
+    State(state): State<ServerState>,
+    Extension(user): Extension<CurrentUser>,
+    AxumPath(name): AxumPath<String>,
+) -> ApiResult<Response> {
+    let target = resolve_stored_backup_path(&state, &name)?;
+    state
+        .db
+        .record_audit("stored_backup_download", &user.username, &name)
+        .ok();
+    stream_path(&target, &name, "application/zip").await
 }
 
 /// 统计日志目录占用的字节数。
@@ -1569,7 +1765,7 @@ pub async fn get_synced_comic_in_weekly(
 /// SSE 事件流。断线后客户端重新拉取 `/download-tasks` 快照即可恢复进度。
 pub async fn events(State(state): State<ServerState>) -> Response {
     let receiver = state.app.events().subscribe();
-    let stream = BroadcastStream::new(receiver).filter_map(|message| async move {
+    let events = BroadcastStream::new(receiver).filter_map(|message| async move {
         match message {
             Ok(event) => {
                 let data =
@@ -1586,6 +1782,12 @@ pub async fn events(State(state): State<ServerState>) -> Response {
             }
         }
     });
+    // 每次建立或重连 SSE 都先发送一次 resync，前端据此重新拉取任务快照与导出历史，
+    // 避免断线期间丢失的完成事件导致界面停留在旧状态。
+    let initial = stream::once(async {
+        Ok::<Event, Infallible>(Event::default().event("resync").data("connected"))
+    });
+    let stream = initial.chain(events);
     let mut response = Sse::new(stream)
         .keep_alive(KeepAlive::default())
         .into_response();
@@ -1914,5 +2116,251 @@ mod coverage_tests {
         let comics = get_downloaded_comics_inner(&server.app);
         assert_eq!(comics.len(), 1);
         assert_eq!(comics[0].id, 902);
+    }
+}
+
+#[cfg(test)]
+mod new_feature_route_tests {
+    use super::*;
+    use crate::auth::CurrentUser;
+    use crate::backup::{AUTO_BACKUP_PREFIX, PRE_RESTORE_PREFIX};
+    use crate::test_support::{seed_comic_for_routes, TestServer};
+    use axum::body::to_bytes;
+    use axum::extract::{Extension, Path as AxumPath, State};
+
+    fn admin() -> CurrentUser {
+        CurrentUser {
+            id: 1,
+            username: "admin".to_string(),
+        }
+    }
+
+    /// 导出产物路径按 CBZ、PDF 合并、纯章节和跳过模式分别计算。
+    #[test]
+    fn 导出产物路径覆盖格式与合并配置() {
+        let server = TestServer::new();
+        let comic = seed_comic_for_routes(&server, 601);
+        let export_dir = server.paths.export_dir.canonicalize().unwrap();
+        let comic_dir_name = comic.get_comic_download_dir_name().unwrap();
+        let cbz = export_output_path(&server.app, &comic, "cbz", false).unwrap();
+        assert_eq!(cbz, export_dir.join(&comic_dir_name).join("cbz"));
+        let pdf_chapters = export_output_path(&server.app, &comic, "pdf", true).unwrap();
+        assert_eq!(pdf_chapters, export_dir.join(&comic_dir_name).join("pdf"));
+        let pdf_merged = export_output_path(&server.app, &comic, "pdf", false).unwrap();
+        assert_eq!(
+            pdf_merged,
+            export_dir
+                .join(&comic_dir_name)
+                .join(format!("{comic_dir_name}.pdf"))
+        );
+        server.app.config_ref().write().export_skip_mode = ExportSkipMode::SkipExported;
+        let pdf_skip = export_output_path(&server.app, &comic, "pdf", false).unwrap();
+        assert_eq!(pdf_skip, export_dir.join(&comic_dir_name).join("pdf"));
+        assert!(export_output_path(&server.app, &comic, "zip", false).is_none());
+        let mut no_dir = comic.clone();
+        no_dir.comic_download_dir = None;
+        assert!(export_output_path(&server.app, &no_dir, "cbz", false).is_none());
+        assert!(export_output_path(&server.app, &no_dir, "pdf", false).is_none());
+    }
+
+    /// 导出历史列表与删除覆盖运行中冲突、目录/文件产物、越界路径和缺失记录。
+    #[tokio::test]
+    async fn 导出历史列表与删除覆盖主要分支() {
+        let server = TestServer::new();
+        std::fs::create_dir_all(&server.paths.export_dir).unwrap();
+        let root = server.paths.export_dir.clone();
+        let dir_target = root.join("comicA/cbz");
+        std::fs::create_dir_all(&dir_target).unwrap();
+        std::fs::write(dir_target.join("1.cbz"), b"zip").unwrap();
+        let file_target = root.join("comicB.pdf");
+        std::fs::write(&file_target, b"pdf").unwrap();
+        let outside = server.paths.data_dir.join("outside.txt");
+        std::fs::create_dir_all(&server.paths.data_dir).unwrap();
+        std::fs::write(&outside, b"outside").unwrap();
+
+        server
+            .db
+            .record_export_start("exp-run", 1, "进行中", "cbz")
+            .unwrap();
+        server
+            .db
+            .record_export_start("exp-dir", 2, "目录产物", "cbz")
+            .unwrap();
+        server
+            .db
+            .record_export_end("exp-dir", "Completed", Some(dir_target.as_path()))
+            .unwrap();
+        server
+            .db
+            .record_export_start("exp-file", 3, "文件产物", "pdf")
+            .unwrap();
+        server
+            .db
+            .record_export_end("exp-file", "Completed", Some(file_target.as_path()))
+            .unwrap();
+        server
+            .db
+            .record_export_start("exp-missing", 4, "产物已清理", "pdf")
+            .unwrap();
+        server
+            .db
+            .record_export_end(
+                "exp-missing",
+                "Failed",
+                Some(root.join("gone.pdf").as_path()),
+            )
+            .unwrap();
+        server
+            .db
+            .record_export_start("exp-outside", 5, "越界", "pdf")
+            .unwrap();
+        server
+            .db
+            .record_export_end("exp-outside", "Completed", Some(outside.as_path()))
+            .unwrap();
+
+        let Json(list) = list_exports(State(server.state.clone())).await.unwrap();
+        assert_eq!(list.len(), 5);
+        assert!(list.iter().any(|item| item.id == "exp-outside"));
+
+        let running = delete_export(
+            State(server.state.clone()),
+            Extension(admin()),
+            AxumPath("exp-run".to_string()),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(running.status, StatusCode::CONFLICT);
+        assert_eq!(running.code, "export_in_progress");
+
+        let missing = delete_export(
+            State(server.state.clone()),
+            Extension(admin()),
+            AxumPath("not-exist".to_string()),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(missing.status, StatusCode::NOT_FOUND);
+
+        let forbidden = delete_export(
+            State(server.state.clone()),
+            Extension(admin()),
+            AxumPath("exp-outside".to_string()),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(forbidden.status, StatusCode::FORBIDDEN);
+
+        assert_eq!(
+            delete_export(
+                State(server.state.clone()),
+                Extension(admin()),
+                AxumPath("exp-dir".to_string()),
+            )
+            .await
+            .unwrap(),
+            StatusCode::NO_CONTENT
+        );
+        assert!(!dir_target.exists());
+        assert_eq!(
+            delete_export(
+                State(server.state.clone()),
+                Extension(admin()),
+                AxumPath("exp-file".to_string()),
+            )
+            .await
+            .unwrap(),
+            StatusCode::NO_CONTENT
+        );
+        assert!(!file_target.exists());
+        assert_eq!(
+            delete_export(
+                State(server.state.clone()),
+                Extension(admin()),
+                AxumPath("exp-missing".to_string()),
+            )
+            .await
+            .unwrap(),
+            StatusCode::NO_CONTENT
+        );
+        assert_eq!(server.db.count_audit_events("export_deleted").unwrap(), 3);
+    }
+
+    /// 备份目录列表、文件名校验、下载与审计覆盖主要分支。
+    #[tokio::test]
+    async fn 备份目录列表与下载覆盖校验与缺失分支() {
+        let server = TestServer::new();
+        // 目录不存在时返回空列表。
+        let Json(empty) = list_stored_backups(State(server.state.clone()))
+            .await
+            .unwrap();
+        assert!(empty.is_empty());
+
+        let dir = backup::backups_dir(&server.paths);
+        std::fs::create_dir_all(dir.join("subdir")).unwrap();
+        let auto_name = format!("{AUTO_BACKUP_PREFIX}20260101-000000-000.zip");
+        let pre_name = format!("{PRE_RESTORE_PREFIX}20260102-000000-000.zip");
+        std::fs::write(dir.join(&auto_name), b"auto").unwrap();
+        std::fs::write(dir.join(&pre_name), b"pre").unwrap();
+        std::fs::write(dir.join("other.zip"), b"other").unwrap();
+        std::fs::write(dir.join("auto-backup-notzip.txt"), b"txt").unwrap();
+
+        let Json(list) = list_stored_backups(State(server.state.clone()))
+            .await
+            .unwrap();
+        assert_eq!(list.len(), 2);
+        assert!(list
+            .iter()
+            .any(|item| item.name == auto_name && item.kind == "auto"));
+        assert!(list
+            .iter()
+            .any(|item| item.name == pre_name && item.kind == "preRestore"));
+
+        for invalid in [
+            "other.zip",
+            "auto-backup-a.txt",
+            "../auto-backup-a.zip",
+            "auto-backup-a/b.zip",
+            "auto-backup-a\\b.zip",
+        ] {
+            let err = resolve_stored_backup_path(&server.state, invalid).unwrap_err();
+            assert_eq!(err.status, StatusCode::BAD_REQUEST, "{invalid}");
+        }
+        let missing =
+            resolve_stored_backup_path(&server.state, "auto-backup-missing.zip").unwrap_err();
+        assert_eq!(missing.status, StatusCode::NOT_FOUND);
+        let subdir =
+            resolve_stored_backup_path(&server.state, "auto-backup-subdir.zip").unwrap_err();
+        assert_eq!(subdir.status, StatusCode::NOT_FOUND);
+
+        let response = download_stored_backup(
+            State(server.state.clone()),
+            Extension(admin()),
+            AxumPath(auto_name.clone()),
+        )
+        .await
+        .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = to_bytes(response.into_body(), 1024).await.unwrap();
+        assert_eq!(&body[..], b"auto");
+        assert_eq!(
+            server
+                .db
+                .count_audit_events("stored_backup_download")
+                .unwrap(),
+            1
+        );
+
+        // 备份目录不存在时下载返回 404。
+        let empty_dir_server = TestServer::new();
+        let missing_dir = download_stored_backup(
+            State(empty_dir_server.state.clone()),
+            Extension(admin()),
+            AxumPath(auto_name),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(missing_dir.status, StatusCode::NOT_FOUND);
+        let _ = std::fs::remove_file(dir.join("subdir"));
     }
 }

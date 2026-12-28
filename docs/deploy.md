@@ -263,6 +263,8 @@ docker compose logs -f --tail 50
 1. 登录后在「设置 → 服务端设置」点「下载完整备份」，后端用 `VACUUM INTO` 生成一致性快照（包含尚未落盘的 WAL 数据），再连同 `secrets/jm.key` 打包成 `jmcomic-backup-*.zip`。若密钥来自 `JM_SECRET_KEY` 环境变量，归档里同样会写入 `secrets/jm.key`，方便换机恢复。
 2. 停机复制整个 `data`：`docker compose stop && tar czf backup.tgz data && docker compose start`。
 
+同一设置页还支持自动备份（默认关闭）：启用后可设置间隔小时（默认 24，范围 1–720）和保留份数（默认 7，范围 1–60）。服务后台每 10 分钟检查一次是否到期，到期后在 `data/backups/auto-backup-<时间>.zip` 生成备份并按份数清理旧自动备份；设置页「服务端」下方会列出 `data/backups/` 中已有的自动备份（`auto-backup-*.zip`）和恢复前快照（`pre-restore-*.zip`），可直接点击下载。注意 `data/backups/` 位于数据目录内，纳入整目录复制或异地备份时请按需保留。
+
 备份 ZIP 的目录结构与 `data` 一致：`manifest.json`（`formatVersion=2`，含生成时间及每个文件的 `path`/`sizeBytes`/`sha256`）、`db/jmcomic.db`、`secrets/jm.key`。归档包含凭据加密密钥，请与数据库同等谨慎保管。
 
 如果直接热拷贝文件，WAL 模式下要同时复制 `jmcomic.db`、`jmcomic.db-wal`、`jmcomic.db-shm` 三个文件，否则可能拿到不一致的状态。
@@ -277,9 +279,9 @@ docker compose run --rm jmcomic restore-backup /data/jmcomic-backup-xxxx.zip
 docker compose start
 ```
 
-命令会校验 `manifest.json` 中每个文件的大小与 SHA-256、确认数据库文件头合法，支持兼容旧版 `formatVersion=1` 的无校验归档；校验全部通过后才替换数据库与 `secrets/jm.key`，并清理旧的 `-wal`/`-shm`/`-journal` 文件；失败不会改动现有数据。Docker 外的裸部署可直接运行 `jmcomic-server restore-backup <备份.zip>`。
+命令会校验 `manifest.json` 中每个文件的大小与 SHA-256、确认数据库文件头合法，支持兼容旧版 `formatVersion=1` 的无校验归档；校验全部通过后先在 `data/backups/` 生成一份 `pre-restore-<时间>.zip` 恢复前快照（最多保留最近 5 份；快照创建失败只记录警告，不阻断恢复），再原子替换数据库与 `secrets/jm.key`，并清理旧的 `-wal`/`-shm`/`-journal` 文件；失败不会改动现有数据。Docker 外的裸部署可直接运行 `jmcomic-server restore-backup <备份.zip>`。
 
-> 这里的“停服”指停止 `jmcomic` 服务容器，不是关闭 Docker 服务：`docker compose stop` 后 Docker 仍在运行，`docker compose run --rm jmcomic restore-backup ...` 会启动一次性容器完成恢复，不需要主服务容器处于运行状态。如果 NAS 界面不方便执行容器命令，也可以在确认 `jmcomic` 容器已停止后，手动把备份 ZIP 中的 `db/`、`secrets/` 解压覆盖回 `data` 目录，再启动服务；手动覆盖不会自动做完整性校验。
+> 这里的“停服”指停止 `jmcomic` 服务容器，不是关闭 Docker 服务：`docker compose stop` 后 Docker 仍在运行，`docker compose run --rm jmcomic restore-backup ...` 会启动一次性容器完成恢复，不需要主服务容器处于运行状态。如果 NAS 界面不方便执行容器命令，也可以在确认 `jmcomic` 容器已停止后，手动把备份 ZIP 中的 `db/`、`secrets/` 解压覆盖回 `data` 目录，再启动服务；手动覆盖不会自动做完整性校验，也不会生成恢复前快照，操作前建议先在设置页下载或复制一份当前备份。
 
 也可以手动恢复：停容器 → 解压备份 ZIP 覆盖 `data`（或把备份目录放回原位）→ 启动（入口脚本会把属主修正成 `PUID:PGID`）。若运行环境设置了 `JM_SECRET_KEY`，恢复后请保持原来的值或取消该变量以使用归档中的 `secrets/jm.key`。**`jm.key` 丢了不会影响登录，但已保存的 JM 账号密码解不开**，需要在设置页重新登录一次 JM。
 
@@ -315,7 +317,7 @@ docker compose exec -e ADMIN_PASSWORD='新密码' jmcomic \
 | 容器启动即退出，日志提示 `首次启动必须提供 ADMIN_PASSWORD` | 数据库里没有管理员，又没给环境变量 | 在 `.env` 补 `ADMIN_USERNAME` / `ADMIN_PASSWORD` |
 | `Permission denied` / `Read-only file system` | 数据目录属主与 `PUID/PGID` 不一致，或挂载为只读 | 设 `DATA_CHOWN=always` 重启；仍失败则 `docker compose exec -u 0 jmcomic chown -R 1000:1000 /data` |
 | 导入的漫画读不出来 / 封面空白 | 外部文件属主不是 `PUID` | 同上，重启一次即可自动修正 |
-| 空章节目录曾显示已下载、无法阅读也无法重下 | 旧版本只凭 `章节元数据.json` 就判为已下载 | 升级镜像后重新打开库存/详情即可识别空目录并恢复勾选；有真实图片的新目录在缓存过期后（默认 1 分钟内）恢复可读，旧版空目录不会补建元数据，已导出的 CBZ 仍可阅读 |
+| 空章节目录曾显示已下载、无法阅读也无法重下 | 旧版本只凭 `章节元数据.json` 就判为已下载 | 升级镜像后重新打开库存/详情即可识别空目录并恢复勾选；有真实图片的新目录在缓存过期后（默认 1 分钟内）恢复可读，旧版空目录不会补建元数据，已导出的 CBZ 仍可阅读；也可在漫画详情点“检查完整性”定位空目录/损坏图片/缺页章节并直接重新下载 |
 | 页面 404 或白屏 | 镜像里没有前端产物 | 用官方镜像；自己构建时确认 `pnpm build` 成功 |
 | 登录成功后立刻掉线 | `COOKIE_SECURE=true` 但走的是 HTTP | 改回 `false`，或补上 HTTPS |
 | 反向代理后所有登录共用一个限流计数 | `TRUST_PROXY=false`，服务端只看到代理地址 | 确认代理会覆盖 `X-Real-IP` 后设置 `TRUST_PROXY=true` |

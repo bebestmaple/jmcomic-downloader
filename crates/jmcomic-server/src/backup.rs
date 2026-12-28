@@ -15,7 +15,7 @@ use eyre::{eyre, WrapErr};
 use jmcomic_core::paths::AppPaths;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use tracing::info;
+use tracing::{info, warn};
 
 /// 当前生成的备份清单格式版本。
 pub const BACKUP_FORMAT_VERSION: u32 = 2;
@@ -62,6 +62,24 @@ pub struct BackupManifest {
     pub restore_hint: String,
 }
 
+/// 数据目录下自动备份与恢复前快照的固定子目录名。
+pub const BACKUPS_DIR_NAME: &str = "backups";
+/// 自动备份文件名前缀。
+pub const AUTO_BACKUP_PREFIX: &str = "auto-backup-";
+/// 恢复前快照文件名前缀。
+pub const PRE_RESTORE_PREFIX: &str = "pre-restore-";
+/// 恢复前自动快照最多保留的份数。
+const RESTORE_SNAPSHOT_KEEP: usize = 5;
+/// 自动备份最近成功时间在 `app_state` 中的键名。
+const AUTO_BACKUP_STATE_KEY: &str = "auto_backup_last_success_at";
+/// 自动备份失败审计的节流时间键名。
+const AUTO_BACKUP_FAIL_AUDIT_KEY: &str = "auto_backup_last_failed_audit_at";
+
+/// 返回备份归档目录：`<data_dir>/backups`。
+pub fn backups_dir(paths: &AppPaths) -> PathBuf {
+    paths.data_dir.join(BACKUPS_DIR_NAME)
+}
+
 /// 一次恢复操作的结果摘要。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RestoreSummary {
@@ -73,6 +91,8 @@ pub struct RestoreSummary {
     pub restored_secret_key: bool,
     /// 是否为不含校验信息的旧版 v1 备份。
     pub legacy_without_checksums: bool,
+    /// 恢复前自动保存的当前数据快照路径；未生成时为 `None`。
+    pub pre_restore_snapshot: Option<PathBuf>,
 }
 
 /// 旧版 v1 清单结构：`files` 只有路径字符串，没有校验信息。
@@ -242,6 +262,209 @@ pub fn build_backup_archive(
     let mut file = writer.finish().wrap_err("关闭备份归档失败")?;
     file.flush().wrap_err("刷新备份归档失败")?;
     Ok(manifest)
+}
+
+/// 从运行中的数据库生成完整备份归档，自动处理临时快照、目录创建与失败清理。
+pub fn create_backup_archive(
+    db: &crate::db::Database,
+    paths: &AppPaths,
+    archive_path: &Path,
+    created_at: &str,
+) -> eyre::Result<BackupManifest> {
+    if let Some(parent) = archive_path.parent() {
+        std::fs::create_dir_all(parent)
+            .wrap_err_with(|| format!("创建备份目录 `{}` 失败", parent.display()))?;
+    }
+    std::fs::create_dir_all(&paths.temp_dir)
+        .wrap_err_with(|| format!("创建临时目录 `{}` 失败", paths.temp_dir.display()))?;
+    let db_temp_path = paths
+        .temp_dir
+        .join(format!(".backup-snapshot-{}.db", uuid::Uuid::new_v4()));
+    db.backup_to(&db_temp_path)?;
+    let env_key = std::env::var("JM_SECRET_KEY").ok();
+    let result = build_backup_archive(
+        &db_temp_path,
+        &paths.secrets_dir,
+        archive_path,
+        created_at,
+        env_key.as_deref(),
+    );
+    let _ = std::fs::remove_file(&db_temp_path);
+    if let Err(err) = result {
+        let _ = std::fs::remove_file(archive_path); // coverage-exclude: 打包失败时清理半成品归档
+        return Err(err);
+    }
+    result
+}
+
+/// 清理指定前缀的旧备份文件，只保留最新的 `keep` 份。
+pub fn prune_backup_files(dir: &Path, prefix: &str, keep: usize) -> eyre::Result<u64> {
+    if !dir.is_dir() {
+        return Ok(0);
+    }
+    let mut names: Vec<String> = std::fs::read_dir(dir)
+        .wrap_err_with(|| format!("读取备份目录 `{}` 失败", dir.display()))?
+        .filter_map(Result::ok)
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()))
+        .map(|entry| entry.file_name().to_string_lossy().to_string())
+        .filter(|name| name.starts_with(prefix) && name.ends_with(".zip"))
+        .collect();
+    // 文件名包含按时间递增的时间戳，倒序排列即可让最新备份留在前面。
+    names.sort_unstable_by(|left, right| right.cmp(left));
+    let keep = keep.max(1);
+    let mut removed = 0;
+    for name in names.into_iter().skip(keep) {
+        match std::fs::remove_file(dir.join(&name)) {
+            Ok(()) => removed += 1,
+            Err(err) => {
+                // coverage-exclude: 删除旧备份失败的防御分支，跳过该文件继续清理其余备份
+                warn!(backup = %name, error = ?err, "删除旧备份文件失败");
+            }
+        }
+    }
+    Ok(removed)
+}
+
+/// 恢复前把当前数据库与密钥打包保存为快照；当前数据库不存在时跳过。
+fn snapshot_before_restore(paths: &AppPaths) -> eyre::Result<Option<PathBuf>> {
+    if !paths.db_path.is_file() {
+        return Ok(None);
+    }
+    let dir = backups_dir(paths);
+    std::fs::create_dir_all(&dir)
+        .wrap_err_with(|| format!("创建备份目录 `{}` 失败", dir.display()))?;
+    let now = chrono::Local::now();
+    let stamp = now.format("%Y%m%d-%H%M%S-%3f").to_string();
+    let mut target = dir.join(format!("{PRE_RESTORE_PREFIX}{stamp}.zip"));
+    // 同一毫秒内连续触发恢复时追加序号，避免覆盖前一张快照。
+    let mut counter = 1_u32;
+    while target.exists() {
+        target = dir.join(format!("{PRE_RESTORE_PREFIX}{stamp}-{counter}.zip"));
+        counter += 1;
+    }
+    let env_key = std::env::var("JM_SECRET_KEY").ok();
+    if let Err(err) = build_backup_archive(
+        &paths.db_path,
+        &paths.secrets_dir,
+        &target,
+        &now.to_rfc3339(),
+        env_key.as_deref(),
+    ) {
+        let _ = std::fs::remove_file(&target); // coverage-exclude: 快照失败时清理半成品归档
+        return Err(err).wrap_err("创建恢复前快照失败");
+    }
+    if let Err(err) = prune_backup_files(&dir, PRE_RESTORE_PREFIX, RESTORE_SNAPSHOT_KEEP) {
+        // coverage-exclude: 清理历史恢复快照失败的防御分支
+        warn!(error = ?err, "清理旧恢复前快照失败");
+    }
+    Ok(Some(target))
+}
+
+/// 检查是否到了自动备份时间；到期时生成备份、清理旧归档并记录审计。
+pub async fn auto_backup_if_due(
+    state: &crate::state::ServerState,
+) -> eyre::Result<Option<PathBuf>> {
+    let (enabled, interval_hours, keep_count) = {
+        let config = state.app.config_ref().read();
+        (
+            config.auto_backup_enabled,
+            config.auto_backup_interval_hours.max(1),
+            config.auto_backup_retention_count.max(1),
+        )
+    };
+    if !enabled {
+        return Ok(None);
+    }
+    let now = chrono::Utc::now().timestamp();
+    let last = state
+        .db
+        .app_state_get(AUTO_BACKUP_STATE_KEY)
+        .ok()
+        .flatten()
+        .and_then(|value| value.parse::<i64>().ok());
+    if let Some(last) = last {
+        if now.saturating_sub(last) < (interval_hours as i64) * 3600 {
+            return Ok(None);
+        }
+    }
+
+    let dir = backups_dir(&state.paths);
+    let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S-%3f").to_string();
+    let target = dir.join(format!("{AUTO_BACKUP_PREFIX}{stamp}.zip"));
+    let db = state.db.clone();
+    let paths = state.paths.clone();
+    let created_at = chrono::Local::now().to_rfc3339();
+    let target_for_task = target.clone();
+    let archive_path = tokio::task::spawn_blocking(move || {
+        let manifest = create_backup_archive(&db, &paths, &target_for_task, &created_at)?;
+        let removed = prune_backup_files(
+            &paths.data_dir.join(BACKUPS_DIR_NAME),
+            AUTO_BACKUP_PREFIX,
+            keep_count,
+        )
+        .unwrap_or(0); // coverage-exclude: 清理旧自动备份失败的防御分支
+        Ok::<_, eyre::Report>((manifest, removed))
+    })
+    .await
+    .map_err(|err| eyre!("自动备份任务执行失败: {err}"))?;
+
+    match archive_path {
+        Ok((manifest, removed)) => {
+            state
+                .db
+                .app_state_set(AUTO_BACKUP_STATE_KEY, &now.to_string())?;
+            let file_name = target
+                .file_name()
+                .map(|name| name.to_string_lossy().to_string())
+                .unwrap_or_else(|| "auto-backup.zip".to_string()); // coverage-exclude: 自动备份路径固定有文件名
+            state.db.record_audit(
+                "auto_backup",
+                "system",
+                &format!(
+                    "{file_name}（{} 字节，清理旧备份 {removed} 份）",
+                    manifest
+                        .files
+                        .iter()
+                        .map(|file| file.size_bytes)
+                        .sum::<u64>()
+                ),
+            )?;
+            state.storage_cache.invalidate();
+            info!(backup = %target.display(), removed, "自动备份完成");
+            Ok(Some(target))
+        }
+        Err(err) => {
+            let should_audit = state
+                .db
+                .app_state_get(AUTO_BACKUP_FAIL_AUDIT_KEY)
+                .ok()
+                .flatten()
+                .and_then(|value| value.parse::<i64>().ok())
+                .is_none_or(|last| now.saturating_sub(last) >= 6 * 3600);
+            if should_audit {
+                let _ = state
+                    .db
+                    .record_audit("auto_backup_failed", "system", &format!("{err:#}"));
+                let _ = state
+                    .db
+                    .app_state_set(AUTO_BACKUP_FAIL_AUDIT_KEY, &now.to_string());
+            }
+            Err(err)
+        }
+    }
+}
+
+/// 启动自动备份定时器，每 10 分钟检查一次是否到期。
+pub fn spawn_auto_backup(state: crate::state::ServerState) {
+    tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(std::time::Duration::from_secs(600)).await;
+            if let Err(err) = auto_backup_if_due(&state).await {
+                // coverage-exclude: 后台定时自动备份失败的防御分支
+                warn!(error = ?err, "自动备份失败");
+            }
+        }
+    });
 }
 
 /// 校验清单条目路径只能是我们支持的固定数据库或密钥路径。
@@ -569,6 +792,15 @@ pub fn restore_backup_archive(
         }
     }
 
+    // 恢复前先给当前数据留一份快照，便于误恢复后回退；快照失败不阻断恢复。
+    let pre_restore_snapshot = match snapshot_before_restore(paths) {
+        Ok(path) => path,
+        Err(err) => {
+            warn!(error = ?err, "创建恢复前快照失败，继续执行恢复");
+            None
+        }
+    };
+
     let mut installed: Vec<(PathBuf, Option<PathBuf>)> = Vec::new();
     for (staged_path, target, is_secret_key) in installs {
         match install_staged_file(&staged_path, &target, is_secret_key) {
@@ -603,6 +835,7 @@ pub fn restore_backup_archive(
         database_bytes,
         restored_secret_key,
         legacy_without_checksums: parsed.format_version < BACKUP_FORMAT_VERSION,
+        pre_restore_snapshot,
     })
 }
 
@@ -621,7 +854,7 @@ mod tests {
     }
 
     /// 创建一个临时 `AppPaths` 并写入初始数据库与密钥。
-    fn temp_paths_with_files() -> (tempfile::TempDir, AppPaths) {
+    pub(super) fn temp_paths_with_files() -> (tempfile::TempDir, AppPaths) {
         let dir = tempfile::tempdir().expect("创建临时目录");
         let paths = test_paths(dir.path());
         paths.create_dirs().expect("创建目录");
@@ -631,7 +864,7 @@ mod tests {
     }
 
     /// 用真实构建函数生成一个 v2 备份文件。
-    fn build_archive(paths: &AppPaths, name: &str) -> PathBuf {
+    pub(super) fn build_archive(paths: &AppPaths, name: &str) -> PathBuf {
         let archive = paths.temp_dir.join(name);
         build_backup_archive(
             &paths.db_path,
@@ -1106,5 +1339,219 @@ mod tests {
             .filter(|entry| entry.file_name().to_string_lossy().contains(".restore-"))
             .collect();
         assert!(leftovers.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod auto_backup_tests {
+    use super::tests::{build_archive, temp_paths_with_files};
+    use super::*;
+    use crate::test_support::TestServer;
+
+    /// 自动备份：关闭跳过、到期生成、未到期跳过、按保留份数清理并记录成功状态。
+    #[tokio::test]
+    async fn 自动备份按配置调度并清理旧归档() {
+        let disabled = TestServer::new();
+        assert!(auto_backup_if_due(&disabled.state).await.unwrap().is_none());
+
+        let server = TestServer::with_config(|config| {
+            config.auto_backup_enabled = true;
+            config.auto_backup_interval_hours = 1;
+            config.auto_backup_retention_count = 2;
+        });
+        let first = auto_backup_if_due(&server.state)
+            .await
+            .unwrap()
+            .expect("首次到期应生成备份");
+        assert!(first.is_file());
+        assert!(first
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .starts_with(AUTO_BACKUP_PREFIX));
+        assert!(server
+            .db
+            .app_state_get(AUTO_BACKUP_STATE_KEY)
+            .unwrap()
+            .is_some());
+        let auto_entries = |dir: &Path| -> usize {
+            std::fs::read_dir(dir)
+                .map(|entries| {
+                    entries
+                        .filter_map(Result::ok)
+                        .filter(|entry| {
+                            entry
+                                .file_name()
+                                .to_string_lossy()
+                                .starts_with(AUTO_BACKUP_PREFIX)
+                        })
+                        .count()
+                })
+                .unwrap_or(0)
+        };
+        // 刚成功过，不应重复执行。
+        assert!(auto_backup_if_due(&server.state).await.unwrap().is_none());
+        assert_eq!(auto_entries(&backups_dir(&server.paths)), 1);
+
+        // 把最后成功时间改旧，连续生成两次，保留份数限制为 2。
+        for _ in 0..2 {
+            server.db.app_state_set(AUTO_BACKUP_STATE_KEY, "0").unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            let created = auto_backup_if_due(&server.state).await.unwrap();
+            assert!(created.is_some());
+        }
+        assert_eq!(auto_entries(&backups_dir(&server.paths)), 2);
+        assert_eq!(server.db.count_audit_events("auto_backup").unwrap(), 3);
+    }
+
+    /// 自动备份失败时记录一次失败审计，并在 6 小时内节流不重复记录。
+    #[tokio::test]
+    async fn 自动备份失败审计按节流窗口去重() {
+        let server = TestServer::with_config(|config| {
+            config.auto_backup_enabled = true;
+            config.auto_backup_interval_hours = 1;
+        });
+        let blocker = server.paths.data_dir.join(BACKUPS_DIR_NAME);
+        std::fs::write(&blocker, b"block").unwrap();
+        assert!(auto_backup_if_due(&server.state).await.is_err());
+        assert_eq!(
+            server.db.count_audit_events("auto_backup_failed").unwrap(),
+            1
+        );
+        let now = chrono::Utc::now().timestamp().to_string();
+        server
+            .db
+            .app_state_set(AUTO_BACKUP_FAIL_AUDIT_KEY, &now)
+            .unwrap();
+        assert!(auto_backup_if_due(&server.state).await.is_err());
+        assert_eq!(
+            server.db.count_audit_events("auto_backup_failed").unwrap(),
+            1
+        );
+    }
+
+    /// 备份归档辅助函数覆盖建目录、失败清理与旧文件清理分支。
+    #[test]
+    fn 备份归档辅助函数覆盖成功与失败路径() {
+        let server = TestServer::new();
+        let target = server.paths.data_dir.join("nested/archives/backup.zip");
+        let manifest =
+            create_backup_archive(&server.db, &server.paths, &target, "2026-01-01T00:00:00Z")
+                .unwrap();
+        assert!(target.is_file());
+        assert!(manifest.includes_secret_key);
+        // 临时数据库快照应被清理。
+        assert!(!std::fs::read_dir(&server.paths.temp_dir)
+            .unwrap()
+            .filter_map(Result::ok)
+            .any(|entry| entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with(".backup-snapshot-")));
+
+        let blocked = server.paths.temp_dir.join("blocked");
+        std::fs::write(&blocked, b"file").unwrap();
+        assert!(create_backup_archive(
+            &server.db,
+            &server.paths,
+            &blocked.join("backup.zip"),
+            "2026-01-01T00:00:00Z",
+        )
+        .is_err());
+
+        // prune_backup_files：不存在的目录返回 0；keep=0 按至少保留 1 份处理。
+        assert_eq!(
+            prune_backup_files(
+                &server.paths.temp_dir.join("missing"),
+                AUTO_BACKUP_PREFIX,
+                2
+            )
+            .unwrap(),
+            0
+        );
+        let dir = server.paths.temp_dir.join("prune");
+        std::fs::create_dir_all(dir.join("nested")).unwrap();
+        for name in [
+            "auto-backup-1.zip",
+            "auto-backup-2.zip",
+            "auto-backup-3.zip",
+            "pre-restore-1.zip",
+            "auto-backup-4.txt",
+        ] {
+            std::fs::write(dir.join(name), b"x").unwrap();
+        }
+        assert_eq!(prune_backup_files(&dir, AUTO_BACKUP_PREFIX, 0).unwrap(), 2);
+        let remaining: Vec<String> = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(Result::ok)
+            .map(|entry| entry.file_name().to_string_lossy().to_string())
+            .collect();
+        assert!(remaining.contains(&"auto-backup-3.zip".to_string()));
+        assert!(remaining.contains(&"pre-restore-1.zip".to_string()));
+        assert!(remaining.contains(&"auto-backup-4.txt".to_string()));
+        assert!(dir.join("nested").is_dir());
+    }
+
+    /// 恢复前快照：数据库不存在跳过，存在则生成并保留最近 5 份；快照失败不阻断恢复。
+    #[test]
+    fn 恢复前快照覆盖缺失与旧快照清理() {
+        let (_dir, paths) = temp_paths_with_files();
+        let first = snapshot_before_restore(&paths).unwrap().unwrap();
+        assert!(first.is_file());
+        assert!(first
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .starts_with(PRE_RESTORE_PREFIX));
+
+        let snapshots_dir = backups_dir(&paths);
+        for index in 0..7 {
+            std::fs::write(
+                snapshots_dir.join(format!(
+                    "{PRE_RESTORE_PREFIX}20000101-000000-{index:03}.zip"
+                )),
+                b"old",
+            )
+            .unwrap();
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        let second = snapshot_before_restore(&paths).unwrap().unwrap();
+        let snapshot_count = std::fs::read_dir(&snapshots_dir)
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|entry| {
+                entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with(PRE_RESTORE_PREFIX)
+            })
+            .count();
+        assert!(snapshot_count <= RESTORE_SNAPSHOT_KEEP);
+        assert!(second.is_file());
+        assert!(!snapshots_dir
+            .join(format!("{PRE_RESTORE_PREFIX}20000101-000000-000.zip"))
+            .exists());
+
+        let missing = AppPaths {
+            db_path: paths.temp_dir.join("missing.db"),
+            ..paths.clone()
+        };
+        assert!(snapshot_before_restore(&missing).unwrap().is_none());
+
+        // 恢复目标归档存在、但备份目录被占成文件时，恢复前快照失败仅告警，恢复继续。
+        let archive = build_archive(&paths, "继续恢复.zip");
+        let blocked_root = paths.temp_dir.join("blocked-data");
+        let blocked_paths = AppPaths {
+            data_dir: blocked_root.clone(),
+            db_path: blocked_root.join("jmcomic.db"),
+            secrets_dir: blocked_root.join("secrets"),
+            ..paths.clone()
+        };
+        std::fs::create_dir_all(&blocked_paths.data_dir).unwrap();
+        std::fs::copy(&paths.db_path, &blocked_paths.db_path).unwrap();
+        std::fs::create_dir_all(&blocked_paths.secrets_dir).unwrap();
+        std::fs::write(backups_dir(&blocked_paths), b"file").unwrap();
+        let summary = restore_backup_archive(&archive, &blocked_paths).unwrap();
+        assert!(summary.pre_restore_snapshot.is_none());
     }
 }

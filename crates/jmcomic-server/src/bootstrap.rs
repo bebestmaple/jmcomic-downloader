@@ -94,6 +94,7 @@ pub async fn bootstrap(paths: AppPaths, options: StartupOptions) -> eyre::Result
     if options.start_background {
         maintenance::spawn_maintenance(state.clone());
         crate::update_check::spawn_auto_check(state.clone());
+        crate::backup::spawn_auto_backup(state.clone());
         crate::inventory::spawn_inventory_event_listener(
             state.inventory_cache.clone(),
             app.clone(),
@@ -158,6 +159,9 @@ pub fn restore_backup_command(archive_path: &Path) -> eyre::Result<crate::backup
     );
     if summary.legacy_without_checksums {
         println!("提示：该备份是旧版格式，没有 SHA-256 校验信息");
+    }
+    if let Some(snapshot) = &summary.pre_restore_snapshot {
+        println!("恢复前数据已保存到 {}", snapshot.display());
     }
     Ok(summary)
 }
