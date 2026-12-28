@@ -23,7 +23,7 @@ Vue 3 + TypeScript + Pinia + Naive UI + UnoCSS。构建产物是纯静态文件�
 
 - 不直接调用 Tauri；所有后端交互走 `bindings.ts`。章节是否走在线阅读统一用 `utils/chapter.ts` 的 `isChapterLocallyReadable` / `fetchChapterPages` 判定，不要在各页面重复写 `chapterDownloadDir`/`isCbzExported` 条件；未下载章节显示“在线读”，阅读器章节序列包含全部章节以支持本地/在线连续阅读。`fetchChapterPages` 接收可选 `AbortSignal`，单次请求 20 秒超时，成功且非空的页清单在前端缓存 5 分钟（最多 12 章，键区分本地/在线来源），测试需调用 `clearChapterPagesCache()` 隔离状态。
 - 新增接口先改后端，再同步 `bindings.ts` 类型与命令映射。
-- SSE 事件通过 `components/DownloadEventsBridge.vue` 等桥接组件写入 store，不要在每个页面重复订阅。
+- SSE 事件通过 `components/DownloadEventsBridge.vue` 等桥接组件写入 store，不要在每个页面重复订阅；在线阅读整章转为正式下载事件由该桥接组件同步当前详情、阅读会话、搜索/收藏/每周列表，并派发 `window` 事件 `jm:library-changed` 通知库存页与书架页刷新。
 - 样式优先使用 Naive UI 组件与 UnoCSS 原子类；阅读器有独立手势与全屏逻辑，改动要兼顾手机/平板。
 - 响应式约定：`<640px` 为手机，卡片 2 列；`sm` 起 3 列，`md` 起 3 列，`lg` 起 4 列，`xl` 起 5 列，`2xl` 起 6 列。
 - 导航形态：`<md` 用底部标签栏 `MobileTabBar`（推荐/书架/搜索/库存 + “更多”面板），`md`–`lg` 用 76px 图标侧栏，`lg` 起用 236px 完整侧栏；新增页面只需改 `src/components/navItems.ts`。

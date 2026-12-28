@@ -24,7 +24,7 @@ use jmcomic_core::{
     downloader::download_task_state::DownloadTaskState,
     events::{
         DownloadAllFavoritesEvent, DownloadEvent, Event as CoreEvent, ExportCbzEvent,
-        ExportPdfEvent, UpdateDownloadedComicsEvent,
+        ExportPdfEvent, OnlineChapterFinalizedEvent, UpdateDownloadedComicsEvent,
     },
     export, logger,
     types::{
@@ -1609,6 +1609,7 @@ fn _assert_event_traits() {
     assert_emit::<UpdateDownloadedComicsEvent>();
     assert_emit::<ExportCbzEvent>();
     assert_emit::<ExportPdfEvent>();
+    assert_emit::<OnlineChapterFinalizedEvent>();
 }
 
 #[cfg(test)]

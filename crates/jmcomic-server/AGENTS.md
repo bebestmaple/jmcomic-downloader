@@ -14,7 +14,7 @@ Axum Web 服务。采用 `src/lib.rs` + 薄 `src/main.rs` 结构：库导出可�
 
 - 单管理员认证：Argon2id 密码哈希、随机会话 Token（库中只存哈希）、HttpOnly Cookie。
 - REST API：配置、JM 登录、搜索/推荐/排行/收藏/每周、下载任务、库存、导出、日志、备份、同步。
-- SSE：下载/导出/日志实时事件。
+- SSE：下载/导出/日志实时事件，以及在线阅读整章转为正式下载的 `online-chapter-finalized-event`。
 - 阅读器：章节目录与 CBZ/ZIP 页面、Range、ETag、按需转码缓存、阅读进度。
 - 维护：启动清理、每日清理、过期导出/备份/缓存回收。
 

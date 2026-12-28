@@ -11,7 +11,7 @@
 - `src/types/`：领域模型（`Comic`、`ChapterInfo`、搜索结果、排序枚举等）。
 - `src/responses/`：上游 JSON 的原始 DTO，只负责反序列化映射。
 - `src/config.rs`：运行配置、归一化、API 域名选择与阅读转码参数。
-- `src/events.rs`：下载、导出、日志等 SSE 事件定义。
+- `src/events.rs`：下载、导出、日志以及在线阅读整章转为正式下载（`OnlineChapterFinalizedEvent`）等 SSE 事件定义。
 - `src/logger.rs`：控制台/文件日志与前端日志事件。
 - `src/paths.rs`：数据目录布局与环境变量覆盖。
 - `src/utils.rs`：目录扫描、ID 映射缓存、自然排序、原子写文件等公共工具。

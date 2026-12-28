@@ -382,6 +382,7 @@ downloadEvent: DownloadEvent,
 exportCbzEvent: ExportCbzEvent,
 exportPdfEvent: ExportPdfEvent,
 logEvent: LogEvent,
+onlineChapterFinalizedEvent: OnlineChapterFinalizedEvent,
 updateDownloadedComicsEvent: UpdateDownloadedComicsEvent
 }>({
 checkDownloadedUpdatesEvent: "check-downloaded-updates-event",
@@ -390,6 +391,7 @@ downloadEvent: "download-event",
 exportCbzEvent: "export-cbz-event",
 exportPdfEvent: "export-pdf-event",
 logEvent: "log-event",
+onlineChapterFinalizedEvent: "online-chapter-finalized-event",
 updateDownloadedComicsEvent: "update-downloaded-comics-event"
 })
 
@@ -493,6 +495,8 @@ export type GetWeeklyResult = { total: number; list: ComicInWeekly[] }
 export type JsonValue = null | boolean | number | string | JsonValue[] | { [key in string]: JsonValue }
 /** 实时日志事件。 */
 export type LogEvent = { jsonRaw: string }
+/** 在线阅读整章转为正式下载后广播，前端据此同步漫画详情、列表状态与库存/书架。 */
+export type OnlineChapterFinalizedEvent = { event: "Finalized"; data: { comicId: number; chapterId: number } }
 /** 日志级别。 */
 export type LogLevel = "TRACE" | "DEBUG" | "INFO" | "WARN" | "ERROR"
 /** 结构化日志元数据。 */
@@ -704,6 +708,7 @@ const eventMappings: Record<string, string> = {
   exportCbzEvent: "export-cbz-event",
   exportPdfEvent: "export-pdf-event",
   logEvent: "log-event",
+  onlineChapterFinalizedEvent: "online-chapter-finalized-event",
   updateDownloadedComicsEvent: "update-downloaded-comics-event",
 }
 

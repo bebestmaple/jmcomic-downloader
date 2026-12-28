@@ -1126,10 +1126,19 @@ async fn 在线阅读边看边保存到下载目录并支持磁盘缓存() {
     assert!(!chapter_dir.exists());
     assert!(!comic_dir.join("元数据.json").exists());
 
+    // 订阅事件总线，验证整章转正式后会广播前端自动同步事件。
+    let mut event_receiver = mock.state().app.events().subscribe();
     // 第三页 GIF 不参与还原、原样保存；整章页面齐全后原子转为正式已下载章节。
     let gif_url = pages[2]["url"].as_str().unwrap().to_string();
     let gif = mock.get(&gif_url, &cookie).await;
     assert_eq!(gif.status, StatusCode::OK);
+    let finalized_event = event_receiver
+        .try_recv()
+        .expect("整章转正式下载后应广播 online-chapter-finalized-event");
+    assert_eq!(finalized_event.event, "online-chapter-finalized-event");
+    assert_eq!(finalized_event.data["event"], "Finalized");
+    assert_eq!(finalized_event.data["data"]["comicId"], 901);
+    assert_eq!(finalized_event.data["data"]["chapterId"], 1);
     assert_eq!(gif.header("content-type").as_deref(), Some("image/gif"));
     assert_eq!(
         image::guess_format(&gif.body).unwrap(),

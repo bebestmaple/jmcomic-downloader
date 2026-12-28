@@ -4,13 +4,16 @@
 
 <script setup lang="ts">
 import { onMounted, onUnmounted } from 'vue'
-import { commands, events } from '../bindings.ts'
+import { commands, events, type Comic } from '../bindings.ts'
 import { useStore } from '../store.ts'
-import type { ProgressData } from '../types.ts'
 
 const store = useStore()
 
 let unListenDownloadEvent: (() => void) | undefined
+let unListenOnlineChapterFinalizedEvent: (() => void) | undefined
+// 在线阅读连续落盘并转为正式下载时，同一本漫画合并为排队同步，避免旧响应覆盖新状态。
+const pendingFinalizedComicIds = new Set<number>()
+const syncingFinalizedComicIds = new Set<number>()
 
 // 全局任务监听器：页面切换不会丢失下载事件，顶部导航和任务页共用同一份进度状态
 async function loadTaskSnapshot() {
@@ -28,6 +31,12 @@ async function loadTaskSnapshot() {
 onMounted(async () => {
   await loadTaskSnapshot()
   window.addEventListener('jm:resync', loadTaskSnapshot)
+
+  unListenOnlineChapterFinalizedEvent = await events.onlineChapterFinalizedEvent.listen(({ payload: { event, data } }) => {
+    if (event === 'Finalized') {
+      scheduleOnlineChapterSync(data.comicId)
+    }
+  })
 
   unListenDownloadEvent = await events.downloadEvent.listen(async ({ payload: { event, data } }) => {
     if (event === 'Speed') {
@@ -75,10 +84,10 @@ onMounted(async () => {
     if (state === 'Completed') {
       progressData.chapterInfo.isDownloaded = true
       await Promise.all([
-        syncPickedComic(progressData),
-        syncComicInSearch(progressData),
-        syncComicInFavorite(progressData),
-        syncComicInWeekly(progressData),
+        syncComicDetails(progressData.comicId),
+        syncComicInSearch(progressData.comicId),
+        syncComicInFavorite(progressData.comicId),
+        syncComicInWeekly(progressData.comicId),
       ])
     }
 
@@ -105,28 +114,80 @@ onMounted(async () => {
 
 onUnmounted(() => {
   unListenDownloadEvent?.()
+  unListenOnlineChapterFinalizedEvent?.()
+  pendingFinalizedComicIds.clear()
   window.removeEventListener('jm:resync', loadTaskSnapshot)
 })
 
-/** 下载进度变化时同步当前打开的漫画详情。 */
-async function syncPickedComic(progressData: ProgressData) {
-  if (store.pickedComic === undefined || store.pickedComic.id !== progressData.comicId) {
+/** 合并同一本漫画的连续整章转正式事件，保证最后一次同步发生在全部落盘事件之后。 */
+function scheduleOnlineChapterSync(comicId: number) {
+  pendingFinalizedComicIds.add(comicId)
+  if (syncingFinalizedComicIds.has(comicId)) {
     return
   }
-  const result = await commands.getSyncedComic(store.pickedComic)
+  syncingFinalizedComicIds.add(comicId)
+  void (async () => {
+    try {
+      while (pendingFinalizedComicIds.delete(comicId)) {
+        try {
+          await syncAfterOnlineChapterFinalized(comicId)
+        } catch (error) {
+          console.error('同步在线阅读整章转正式状态失败', error)
+        }
+      }
+    } finally {
+      syncingFinalizedComicIds.delete(comicId)
+    }
+  })()
+}
+
+/** 在线阅读整章转正式后刷新库存/书架，并同步漫画详情与各列表中的下载状态。 */
+async function syncAfterOnlineChapterFinalized(comicId: number) {
+  // 服务端在广播事件前已完成正式目录落盘与缓存失效，这里先通知已挂载的库存/书架重新拉取。
+  window.dispatchEvent(new CustomEvent('jm:library-changed', { detail: { comicId } }))
+  const results = await Promise.allSettled([
+    syncComicDetails(comicId),
+    syncComicInSearch(comicId),
+    syncComicInFavorite(comicId),
+    syncComicInWeekly(comicId),
+  ])
+  for (const result of results) {
+    if (result.status === 'rejected') {
+      console.error('同步在线阅读落盘后的漫画状态失败', result.reason)
+    }
+  }
+}
+
+/** 下载完成或在线阅读整章落盘后，同步当前详情、阅读会话和漫画缓存中的同一本漫画。 */
+async function syncComicDetails(comicId: number) {
+  const targets: Comic[] = []
+  const addTarget = (comic: Comic | undefined) => {
+    if (comic?.id === comicId && !targets.includes(comic)) {
+      targets.push(comic)
+    }
+  }
+  addTarget(store.pickedComic)
+  addTarget(store.readerSession?.comic)
+  addTarget(store.comicCache.get(comicId))
+  if (targets.length === 0) {
+    return
+  }
+  const result = await commands.getSyncedComic(targets[0]!)
   if (result.status === 'error') {
     console.error(result.error)
     return
   }
-  Object.assign(store.pickedComic, result.data)
+  for (const comic of targets) {
+    Object.assign(comic, result.data)
+  }
 }
 
 /** 同步搜索结果中的漫画下载状态。 */
-async function syncComicInSearch(progressData: ProgressData) {
+async function syncComicInSearch(comicId: number) {
   if (store.searchResult === undefined) {
     return
   }
-  const comic = store.searchResult.content.find((item) => item.id === progressData.comicId)
+  const comic = store.searchResult.content.find((item) => item.id === comicId)
   if (comic === undefined) {
     return
   }
@@ -139,11 +200,11 @@ async function syncComicInSearch(progressData: ProgressData) {
 }
 
 /** 同步收藏夹中的漫画下载状态。 */
-async function syncComicInFavorite(progressData: ProgressData) {
+async function syncComicInFavorite(comicId: number) {
   if (store.getFavoriteResult === undefined) {
     return
   }
-  const comic = store.getFavoriteResult.list.find((item) => item.id === progressData.comicId)
+  const comic = store.getFavoriteResult.list.find((item) => item.id === comicId)
   if (comic === undefined) {
     return
   }
@@ -156,11 +217,11 @@ async function syncComicInFavorite(progressData: ProgressData) {
 }
 
 /** 同步每周必看中的漫画下载状态。 */
-async function syncComicInWeekly(progressData: ProgressData) {
+async function syncComicInWeekly(comicId: number) {
   if (store.getWeeklyResult === undefined) {
     return
   }
-  const comic = store.getWeeklyResult.list.find((item) => item.id === progressData.comicId)
+  const comic = store.getWeeklyResult.list.find((item) => item.id === comicId)
   if (comic === undefined) {
     return
   }

@@ -420,6 +420,25 @@ impl Event for ExportPdfEvent {
     const NAME: &'static str = "export-pdf-event";
 }
 
+/// 在线阅读整章保存为正式下载后的事件。
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(tag = "event", content = "data")]
+pub enum OnlineChapterFinalizedEvent {
+    /// 整章页面已完整落盘并转为正式下载。
+    #[serde(rename_all = "camelCase")]
+    Finalized {
+        /// 漫画 ID。
+        comic_id: i64,
+        /// 转为正式下载的章节 ID。
+        chapter_id: i64,
+    },
+}
+
+impl Event for OnlineChapterFinalizedEvent {
+    /// 在线阅读整章转正式下载事件的名称。
+    const NAME: &'static str = "online-chapter-finalized-event";
+}
+
 /// 日志事件负载，携带一行结构化日志 JSON。
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
@@ -473,6 +492,19 @@ mod tests {
         let value = serde_json::to_value(DownloadEvent::TaskDelete { chapter_id: 3 }).unwrap();
         assert_eq!(value["event"], "TaskDelete");
         assert_eq!(value["data"]["chapterId"], 3);
+    }
+
+    /// 测试用例：在线阅读整章转正式事件按标签序列化并携带漫画与章节 ID。
+    #[test]
+    fn 在线阅读整章转正式事件按标签序列化() {
+        let value = serde_json::to_value(OnlineChapterFinalizedEvent::Finalized {
+            comic_id: 901,
+            chapter_id: 12,
+        })
+        .unwrap();
+        assert_eq!(value["event"], "Finalized");
+        assert_eq!(value["data"]["comicId"], 901);
+        assert_eq!(value["data"]["chapterId"], 12);
     }
 
     /// 测试用例：事件负载不可序列化时报错。

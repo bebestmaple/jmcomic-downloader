@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { h } from 'vue'
 import { createPinia, setActivePinia } from 'pinia'
-import { mount } from '@vue/test-utils'
+import { flushPromises, mount } from '@vue/test-utils'
 import { NMessageProvider } from 'naive-ui/es/message/index'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import BookshelfPane from './BookshelfPane.vue'
@@ -86,6 +86,57 @@ describe('BookshelfPane 在线续读', () => {
     expect(mocks.getLibraryComic).not.toHaveBeenCalled()
     expect(store.readerSession?.chapterId).toBe(303)
     expect(store.readerSession?.page).toBe(2)
+    wrapper.unmount()
+  })
+
+  it('收到整章转正式事件后重新拉取书架续读列表', async () => {
+    const { wrapper } = await mountShelf()
+    expect(mocks.getContinueReading).toHaveBeenCalledTimes(1)
+    mocks.getContinueReading.mockResolvedValue({ items: [], hasMore: false })
+
+    window.dispatchEvent(new CustomEvent('jm:library-changed', { detail: { comicId: 701 } }))
+
+    await vi.waitFor(() => {
+      expect(mocks.getContinueReading).toHaveBeenCalledTimes(2)
+      expect(wrapper.find('button[title="继续阅读 在线书架漫画：第3话"]').exists()).toBe(false)
+    })
+    wrapper.unmount()
+  })
+
+  it('刷新书架首屏时丢弃旧游标返回的加载更多结果', async () => {
+    mocks.getContinueReading.mockResolvedValueOnce({
+      items: [onlineItem()],
+      hasMore: true,
+      nextCursor: 'cursor-1',
+    })
+    const { wrapper } = await mountShelf()
+    let resolveStaleLoadMore!: (page: { items: ContinueReadingItem[]; hasMore: boolean }) => void
+    const staleLoadMore = new Promise<{ items: ContinueReadingItem[]; hasMore: boolean }>((resolve) => {
+      resolveStaleLoadMore = resolve
+    })
+    mocks.getContinueReading.mockReturnValueOnce(staleLoadMore)
+
+    const loadMoreButton = wrapper.findAll('button').find((button) => button.text().includes('加载更多'))
+    expect(loadMoreButton).toBeDefined()
+    await loadMoreButton!.trigger('click')
+    await vi.waitFor(() => expect(mocks.getContinueReading).toHaveBeenCalledTimes(2))
+
+    const refreshed = {
+      ...onlineItem(),
+      chapterId: 404,
+      chapterTitle: '第4话',
+      online: false,
+    }
+    mocks.getContinueReading.mockResolvedValueOnce({ items: [refreshed], hasMore: false })
+    window.dispatchEvent(new CustomEvent('jm:library-changed', { detail: { comicId: 701 } }))
+    await vi.waitFor(() => {
+      expect(wrapper.find('button[title="继续阅读 在线书架漫画：第4话"]').exists()).toBe(true)
+    })
+
+    resolveStaleLoadMore({ items: [{ ...onlineItem(), chapterId: 303 }], hasMore: false })
+    await flushPromises()
+    expect(wrapper.find('button[title="继续阅读 在线书架漫画：第4话"]').exists()).toBe(true)
+    expect(wrapper.find('button[title="继续阅读 在线书架漫画：第3话"]').exists()).toBe(false)
     wrapper.unmount()
   })
 

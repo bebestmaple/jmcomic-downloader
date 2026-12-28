@@ -256,8 +256,15 @@ function onReadingProgressChanged() {
   void loadContinueReading()
 }
 
+/** 在线阅读整章转为正式下载后，静默刷新库存与继续阅读，无需手动重进页面。 */
+function onLibraryChanged() {
+  void loadDownloadedComics({ silent: true })
+  void loadContinueReading()
+}
+
 onMounted(async () => {
   window.addEventListener('jm:reading-progress', onReadingProgressChanged)
+  window.addEventListener('jm:library-changed', onLibraryChanged)
   clockTimer = window.setInterval(() => {
     nowSeconds.value = Math.floor(Date.now() / 1000)
   }, 60_000)
@@ -271,6 +278,7 @@ onMounted(async () => {
 
 onBeforeUnmount(() => {
   window.removeEventListener('jm:reading-progress', onReadingProgressChanged)
+  window.removeEventListener('jm:library-changed', onLibraryChanged)
   clearInventoryRetryTimer()
   inventoryRequestSeq += 1
   if (clockTimer !== undefined) {

@@ -21,6 +21,7 @@ use image::{ImageFormat, RgbImage};
 use jmcomic_core::{
     chapter_media::{fetch_chapter_image_specs, restore_image_rgb, ChapterImageSpec},
     chapter_storage::{ensure_comic_cover, finalize_chapter_directory, ChapterFinalizePolicy},
+    events::{Event as CoreEvent, OnlineChapterFinalizedEvent},
     types::{ChapterInfo, Comic},
 };
 use sha2::{Digest, Sha256};
@@ -512,6 +513,12 @@ async fn finalize_online_chapter(
     }
     state.inventory_cache.invalidate();
     state.storage_cache.invalidate();
+    // 前端收到事件后同步当前漫画详情、列表下载状态与库存/书架；无订阅者时发送失败可忽略。
+    let _ = OnlineChapterFinalizedEvent::Finalized {
+        comic_id: target.comic.id,
+        chapter_id: target.chapter_info.chapter_id,
+    }
+    .emit(&state.app);
     Ok(())
 }
 

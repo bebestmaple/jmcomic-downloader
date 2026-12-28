@@ -17,6 +17,7 @@ const PAGE_SIZE = 50
 
 const loading = ref(false)
 const loadingMore = ref(false)
+let bookshelfRequestSeq = 0
 const hasMore = ref(false)
 const nextCursor = ref<string>()
 const openingId = ref<number>()
@@ -50,34 +51,52 @@ async function fetchContinuePage(cursor?: string): Promise<ContinueReadingPage> 
 
 /** 加载书架第一页。 */
 async function loadBookshelf() {
+  const requestId = ++bookshelfRequestSeq
   loading.value = true
+  // 刷新首页时作废进行中的“加载更多”，避免旧游标响应追加到新列表。
+  loadingMore.value = false
   try {
     const page = await fetchContinuePage()
+    if (requestId !== bookshelfRequestSeq) {
+      return
+    }
     store.continueReading = page.items
     nextCursor.value = page.nextCursor
     hasMore.value = page.hasMore && page.nextCursor !== undefined
   } catch (error) {
-    message.error(error instanceof Error ? error.message : '读取书架失败')
+    if (requestId === bookshelfRequestSeq) {
+      message.error(error instanceof Error ? error.message : '读取书架失败')
+    }
   } finally {
-    loading.value = false
+    if (requestId === bookshelfRequestSeq) {
+      loading.value = false
+    }
   }
 }
 
 /** 按游标追加下一页；游标由服务端返回，避免 offset 在进度更新后漂移。 */
 async function loadMore() {
-  if (loadingMore.value || !hasMore.value || nextCursor.value === undefined) {
+  if (loading.value || loadingMore.value || !hasMore.value || nextCursor.value === undefined) {
     return
   }
+  const requestId = bookshelfRequestSeq
   loadingMore.value = true
   try {
     const page = await fetchContinuePage(nextCursor.value)
+    if (requestId !== bookshelfRequestSeq) {
+      return
+    }
     store.continueReading = appendContinueItems(store.continueReading, page.items)
     nextCursor.value = page.nextCursor
     hasMore.value = page.hasMore && page.nextCursor !== undefined
   } catch (error) {
-    message.error(error instanceof Error ? error.message : '加载更多失败')
+    if (requestId === bookshelfRequestSeq) {
+      message.error(error instanceof Error ? error.message : '加载更多失败')
+    }
   } finally {
-    loadingMore.value = false
+    if (requestId === bookshelfRequestSeq) {
+      loadingMore.value = false
+    }
   }
 }
 
@@ -145,6 +164,11 @@ function onReadingProgressChanged() {
   void loadBookshelf()
 }
 
+/** 在线阅读整章转为正式下载后刷新书架，更新在线/本地续读状态。 */
+function onLibraryChanged() {
+  void loadBookshelf()
+}
+
 /** 书架卡片只需要小图：本地封面交给服务端生成缩略图，在线封面直接使用 CDN 地址。 */
 function coverThumbnail(url: string): string {
   return url.startsWith('/api/') ? `${url}?w=320` : url
@@ -183,11 +207,14 @@ function formatUpdatedAt(updatedAt: number): string {
 
 onMounted(() => {
   window.addEventListener('jm:reading-progress', onReadingProgressChanged)
+  window.addEventListener('jm:library-changed', onLibraryChanged)
   void loadBookshelf()
 })
 
 onBeforeUnmount(() => {
   window.removeEventListener('jm:reading-progress', onReadingProgressChanged)
+  window.removeEventListener('jm:library-changed', onLibraryChanged)
+  bookshelfRequestSeq += 1
 })
 </script>
 
