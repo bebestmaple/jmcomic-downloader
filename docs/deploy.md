@@ -279,6 +279,8 @@ docker compose start
 
 命令会校验 `manifest.json` 中每个文件的大小与 SHA-256、确认数据库文件头合法，支持兼容旧版 `formatVersion=1` 的无校验归档；校验全部通过后才替换数据库与 `secrets/jm.key`，并清理旧的 `-wal`/`-shm`/`-journal` 文件；失败不会改动现有数据。Docker 外的裸部署可直接运行 `jmcomic-server restore-backup <备份.zip>`。
 
+> 这里的“停服”指停止 `jmcomic` 服务容器，不是关闭 Docker 服务：`docker compose stop` 后 Docker 仍在运行，`docker compose run --rm jmcomic restore-backup ...` 会启动一次性容器完成恢复，不需要主服务容器处于运行状态。如果 NAS 界面不方便执行容器命令，也可以在确认 `jmcomic` 容器已停止后，手动把备份 ZIP 中的 `db/`、`secrets/` 解压覆盖回 `data` 目录，再启动服务；手动覆盖不会自动做完整性校验。
+
 也可以手动恢复：停容器 → 解压备份 ZIP 覆盖 `data`（或把备份目录放回原位）→ 启动（入口脚本会把属主修正成 `PUID:PGID`）。若运行环境设置了 `JM_SECRET_KEY`，恢复后请保持原来的值或取消该变量以使用归档中的 `secrets/jm.key`。**`jm.key` 丢了不会影响登录，但已保存的 JM 账号密码解不开**，需要在设置页重新登录一次 JM。
 
 SQLite 不要放在 NFS/SMB 上，网络文件系统的锁语义会让数据库损坏；下载目录放网络盘只是慢，数据库放网络盘会出事。

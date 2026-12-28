@@ -14,7 +14,7 @@
 1. 路由或前端创建任务 -> `DownloadManager::create_download_task(s)`。
 2. 管理器按 `chapter_concurrency` 排队，任务内部按 `img_concurrency` 下载图片。
 3. 每张图片完成后更新进度并广播 `DownloadEvent`。
-4. 任务结束写入 `Completed` / `Failed`，服务重启时未完成任务自动续跑。
+4. 任务结束写入 `Completed` / `Failed`；失败时通过 `DownloadTask::fail_task` 记录错误摘要并随 `TaskUpdate.errorReason` 和任务持久化快照输出，重新排队/完成时清空；服务重启时未完成任务自动续跑。
 
 ## 约束
 

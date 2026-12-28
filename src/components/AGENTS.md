@@ -10,7 +10,7 @@
 | `MobileMoreSheet.vue` | 手机“更多”底部面板：收藏夹、每周必看、下载任务、当前漫画、设置/日志/关于/退出登录；交互测试见 `MobileMoreSheet.component.test.ts` |
 | `ComicCard.vue` | 漫画网格卡片（封面、标题、下载状态、操作） |
 | `DownloadAllFavoriteButton.vue` | 一键下载收藏夹按钮与运行状态 |
-| `DownloadEventsBridge.vue` | 订阅下载/导出/在线阅读整章转正式 SSE，同步 store 与漫画详情，并通过 `jm:library-changed` 通知库存/书架刷新；组件测试见 `DownloadEventsBridge.component.test.ts` |
+| `DownloadEventsBridge.vue` | 订阅下载/导出/在线阅读整章转正式 SSE，写入 `store.progresses` / `store.exportProgresses`，同步 store 与漫画详情，并通过 `jm:library-changed` 通知库存/书架刷新；导出完成与下载完成复用同一套同步；组件测试见 `DownloadEventsBridge.component.test.ts` |
 | `FloatLabelInput.vue` | 浮动标签输入框 |
 | `IconButton.vue` | 统一图标按钮（提示、尺寸、禁用态） |
 

@@ -1,6 +1,5 @@
 <script setup lang="tsx">
-import { commands, events } from '../../../bindings.ts'
-import { computed, defineComponent, nextTick, onMounted, onUnmounted, PropType, ref, watchEffect } from 'vue'
+import { computed, defineComponent, nextTick, PropType, ref, watchEffect } from 'vue'
 import { NEmpty } from 'naive-ui/es/empty/index'
 import { NDropdown } from 'naive-ui/es/dropdown/index'
 import { NIcon } from 'naive-ui/es/icon/index'
@@ -9,23 +8,8 @@ import type { DropdownOption } from 'naive-ui/es/dropdown/index'
 import { PhChecks, PhCircleNotch, PhDownloadSimple, PhTrash } from '@phosphor-icons/vue'
 import { PartialSelectionOptions, SelectionArea, SelectionEvent } from '@viselect/vue'
 import { useStore } from '../../../store.ts'
+import type { ExportProgressData } from '../../../types.ts'
 import IconButton from '../../../components/IconButton.vue'
-
-type ProgressState = 'Processing' | 'Error' | 'End'
-
-/** 导出任务进度数据。 */
-export interface ProgressData {
-  uuid: string
-  exportType: 'cbz' | 'pdf'
-  state: ProgressState
-  comicTitle: string
-  current: number
-  total: number
-  percentage: number
-  indicator: string
-  chapterExportDir?: string
-  comicId?: number
-}
 
 const store = useStore()
 const selectionOptions: PartialSelectionOptions = {
@@ -37,7 +21,8 @@ const selectionOptions: PartialSelectionOptions = {
 const selectedIds = ref<Set<string>>(new Set())
 const { dropdownX, dropdownY, dropdownShowing, dropdownOptions, showDropdown } = useDropdown()
 
-const progresses = ref<Map<string, ProgressData>>(new Map())
+// 进度状态由 DownloadEventsBridge 写入 Pinia，本组件只负责展示与选择操作
+const progresses = computed(() => store.exportProgresses)
 
 watchEffect(() => {
   // 保证selectedIds中的uuid在progresses中存在
@@ -47,178 +32,6 @@ watchEffect(() => {
       selectedIds.value.delete(uuid)
     }
   }
-})
-
-/** 导出结束后同步当前漫画和库存中的导出状态。 */
-async function syncPickedAndDownloadedComic(comicId: number) {
-  const pickedComic = store.pickedComic?.id === comicId ? store.pickedComic : undefined
-  const downloadedComic = store.downloadedComics.find((comic) => comic.id === comicId)
-
-  if (pickedComic === undefined && downloadedComic === undefined) {
-    return
-  }
-
-  const comic = pickedComic ?? downloadedComic
-  if (comic === undefined) {
-    return
-  }
-
-  const result = await commands.getSyncedComic(comic)
-  if (result.status !== 'ok') {
-    return
-  }
-
-  if (pickedComic !== undefined) {
-    Object.assign(pickedComic, result.data)
-  }
-  if (downloadedComic !== undefined) {
-    Object.assign(downloadedComic, result.data)
-  }
-}
-
-let unListenExportCbzEvent: undefined | (() => void)
-let unListenExportPdfEvent: undefined | (() => void)
-
-onMounted(() => {
-  events.exportCbzEvent
-    .listen(async ({ payload: exportEvent }) => {
-      if (exportEvent.event === 'Start') {
-        const { uuid, comicTitle, total } = exportEvent.data
-        progresses.value.set(uuid, {
-          uuid,
-          exportType: 'cbz',
-          state: 'Processing',
-          comicTitle,
-          current: 0,
-          total,
-          percentage: 0,
-          indicator: 'CBZ创建中',
-        })
-      } else if (exportEvent.event === 'Progress') {
-        const { uuid, current } = exportEvent.data
-        const progressData = progresses.value.get(uuid)
-        if (progressData !== undefined) {
-          progressData.state = 'Processing'
-          progressData.current = current
-          progressData.percentage = progressData.total === 0 ? 100 : (current / progressData.total) * 100
-          progressData.indicator = `CBZ创建中 ${current}/${progressData.total}`
-        }
-      } else if (exportEvent.event === 'Error') {
-        const { uuid } = exportEvent.data
-        const progressData = progresses.value.get(uuid)
-        if (progressData !== undefined) {
-          progressData.state = 'Error'
-          progressData.indicator = 'CBZ创建失败'
-        }
-      } else if (exportEvent.event === 'End') {
-        const { uuid, comicId, chapterExportDir } = exportEvent.data
-        const progressData = progresses.value.get(uuid)
-        if (progressData !== undefined) {
-          progressData.state = 'End'
-          progressData.current = progressData.total
-          progressData.percentage = 100
-          progressData.chapterExportDir = chapterExportDir
-          progressData.comicId = comicId
-          progressData.indicator = 'CBZ创建完成'
-        }
-        await syncPickedAndDownloadedComic(comicId)
-      }
-    })
-    .then((unListenFn) => {
-      unListenExportCbzEvent = unListenFn
-    })
-
-  events.exportPdfEvent
-    .listen(async ({ payload: exportEvent }) => {
-      if (exportEvent.event === 'CreateStart') {
-        const { uuid, comicTitle, total } = exportEvent.data
-        progresses.value.set(uuid, {
-          uuid,
-          exportType: 'pdf',
-          state: 'Processing',
-          comicTitle,
-          current: 0,
-          total,
-          percentage: 0,
-          indicator: 'PDF创建中',
-        })
-      } else if (exportEvent.event === 'CreateProgress') {
-        const { uuid, current } = exportEvent.data
-        const progressData = progresses.value.get(uuid)
-        if (progressData !== undefined) {
-          progressData.state = 'Processing'
-          progressData.current = current
-          progressData.percentage = progressData.total === 0 ? 100 : (current / progressData.total) * 100
-          progressData.indicator = `PDF创建中 ${current}/${progressData.total}`
-        }
-      } else if (exportEvent.event === 'CreateError') {
-        const { uuid } = exportEvent.data
-        const progressData = progresses.value.get(uuid)
-        if (progressData !== undefined) {
-          progressData.state = 'Error'
-          progressData.indicator = '创建PDF失败'
-        }
-      } else if (exportEvent.event === 'CreateEnd') {
-        const { uuid, comicId, chapterExportDir } = exportEvent.data
-        const progressData = progresses.value.get(uuid)
-        if (progressData !== undefined) {
-          progressData.state = 'End'
-          progressData.current = progressData.total
-          progressData.percentage = 100
-          progressData.chapterExportDir = chapterExportDir
-          progressData.comicId = comicId
-          progressData.indicator = 'PDF创建完成'
-        }
-        await syncPickedAndDownloadedComic(comicId)
-      } else if (exportEvent.event === 'MergeStart') {
-        const { uuid, comicTitle, total } = exportEvent.data
-        progresses.value.set(uuid, {
-          uuid,
-          exportType: 'pdf',
-          state: 'Processing',
-          comicTitle,
-          current: 0,
-          total,
-          percentage: 0,
-          indicator: 'PDF合并中',
-        })
-      } else if (exportEvent.event === 'MergeProgress') {
-        const { uuid, current } = exportEvent.data
-        const progressData = progresses.value.get(uuid)
-        if (progressData !== undefined) {
-          progressData.state = 'Processing'
-          progressData.current = current
-          progressData.percentage = progressData.total === 0 ? 100 : (current / progressData.total) * 100
-          progressData.indicator = `PDF合并中 ${current}/${progressData.total}`
-        }
-      } else if (exportEvent.event === 'MergeError') {
-        const { uuid } = exportEvent.data
-        const progressData = progresses.value.get(uuid)
-        if (progressData !== undefined) {
-          progressData.state = 'Error'
-          progressData.indicator = 'PDF合并失败'
-        }
-      } else if (exportEvent.event === 'MergeEnd') {
-        const { uuid, comicId, chapterExportDir } = exportEvent.data
-        const progressData = progresses.value.get(uuid)
-        if (progressData !== undefined) {
-          progressData.state = 'End'
-          progressData.current = progressData.total
-          progressData.percentage = 100
-          progressData.chapterExportDir = chapterExportDir
-          progressData.comicId = comicId
-          progressData.indicator = 'PDF合并完成'
-        }
-      }
-    })
-    .then((unListenFn) => {
-      unListenExportPdfEvent = unListenFn
-    })
-})
-
-onUnmounted(() => {
-  unListenExportCbzEvent?.()
-  unListenExportPdfEvent?.()
 })
 
 /** 从选区元素中提取导出任务 UUID。 */
@@ -316,7 +129,7 @@ const ExportProgress = defineComponent({
       required: true,
     },
     p: {
-      type: Object as PropType<ProgressData>,
+      type: Object as PropType<ExportProgressData>,
       required: true,
     },
   },

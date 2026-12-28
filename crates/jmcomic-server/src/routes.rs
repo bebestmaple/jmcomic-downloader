@@ -200,6 +200,8 @@ pub struct TaskSnapshot {
     pub downloaded_img_count: u32,
     /// 图片总数。
     pub total_img_count: u32,
+    /// 失败时的错误摘要。
+    pub error_reason: Option<String>,
 }
 
 /// 构造健康检查响应，返回服务状态、版本和运行时长。
@@ -635,6 +637,7 @@ pub async fn list_download_tasks(
             chapter_info: record.chapter_info,
             downloaded_img_count: record.downloaded_img_count,
             total_img_count: record.total_img_count,
+            error_reason: record.error,
         })
         .collect();
     Ok(Json(snapshots))

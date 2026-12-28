@@ -278,8 +278,15 @@ async function logoutSession() {
         下载完整备份
       </n-button>
     </div>
-    <div class="text-xs text-gray-500">
-      ZIP 包内含 db/jmcomic.db 与 secrets/jm.key（包含配置、账号、会话、任务记录和 JM 凭据密钥），不包含漫画与导出文件；恢复时解压覆盖到 data 目录并重启即可。
+    <div class="mt-1 space-y-1 text-xs text-gray-500">
+      <div>
+        ZIP 包内含 manifest.json、db/jmcomic.db 与 secrets/jm.key（包含配置、账号、会话、任务记录和 JM 凭据密钥），不包含漫画与导出文件。
+      </div>
+      <div>
+        恢复推荐：先停止 jmcomic 服务容器（例如 docker compose stop，只停容器，不需要关闭 Docker 服务），再到宿主机 compose 目录执行
+        <code class="rounded bg-gray-100 px-1 py-0.5 text-[11px] dark:bg-gray-800">docker compose run --rm jmcomic restore-backup /data/备份.zip</code>；
+        一次性恢复容器会校验归档并原子替换数据。若用 NAS 界面不便执行命令，停掉 jmcomic 容器后手动把 ZIP 内的 db/、secrets/ 解压覆盖到 data 目录，再启动即可。
+      </div>
     </div>
     <div class="text-xs text-gray-500">下载目录、导出目录和数据库路径由部署时的环境变量决定，Web 页面不可修改。</div>
 

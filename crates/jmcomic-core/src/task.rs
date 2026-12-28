@@ -49,6 +49,7 @@ pub trait TaskStore: Send + Sync {
         state: DownloadTaskState,
         downloaded_img_count: u32,
         total_img_count: u32,
+        error: Option<&str>,
     ) -> eyre::Result<()>;
     /// 删除指定章节的任务快照。
     fn delete_task(&self, chapter_id: i64) -> eyre::Result<()>;

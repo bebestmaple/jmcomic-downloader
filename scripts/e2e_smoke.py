@@ -224,54 +224,109 @@ def assert_webtoon_seam(page: Page, artifacts_dir: Path) -> None:
     page.get_by_role("button", name="退出阅读").wait_for(state="detached", timeout=10000)
 
 
-def install_online_reader_mocks(page: Page) -> None:
-    """拦截搜索/详情/在线图片请求，返回未下载漫画与在线页面；阅读进度仍走真实后端。"""
-    mock_comic = {
-        "id": 990099,
-        "name": "在线冒烟漫画",
-        "addtime": "2025-01-01",
-        "description": "在线阅读冒烟测试",
-        "total_views": "10",
-        "likes": "5",
-        "chapterInfos": [
-            {
-                "chapterId": 201,
-                "chapterTitle": "第1话",
-                "order": 1,
-                "isPdfExported": False,
-                "isCbzExported": False,
-                "isDownloaded": False,
-                "chapterDownloadDir": None,
-            },
-            {
-                "chapterId": 202,
-                "chapterTitle": "第2话",
-                "order": 2,
-                "isPdfExported": False,
-                "isCbzExported": False,
-                "isDownloaded": False,
-                "chapterDownloadDir": None,
-            },
-        ],
-        "series_id": "0",
-        "comment_total": "0",
-        "author": ["在线作者"],
-        "tags": ["在线"],
-        "works": [],
-        "actors": [],
-        "related_list": [],
-        "liked": False,
-        "is_favorite": False,
-        "is_aids": False,
-        "isDownloaded": False,
-        "comicDownloadDir": None,
-    }
+def install_online_reader_mocks(page: Page) -> dict:
+    """拦截搜索/详情/同步/库存/在线图片请求，并注入可手动触发终态的假 EventSource。
 
-    def fulfill_json(route, payload) -> None:
-        route.fulfill(status=200, content_type="application/json", body=json.dumps(payload, ensure_ascii=False))
+    真实后端在线阅读落盘需要从 JM 上游拉取加密图片，浏览器冒烟不依赖外网；
+    这里由状态化路由模拟“整章转为正式下载”后的服务端响应，仍完整走前端全局事件桥、
+    漫画详情同步、库存/书架刷新链路。阅读进度仍写入真实后端数据库。
+    """
+    state = {"finalized_chapters": 0}
 
-    page.route("**/api/v1/jm/search**", lambda route: fulfill_json(route, {"Comic": mock_comic}))
-    page.route("**/api/v1/jm/comics/990099", lambda route: fulfill_json(route, mock_comic))
+    def current_comic() -> dict:
+        finalized = state["finalized_chapters"]
+        chapters = []
+        for chapter_id, title, order in ((201, "第1话", 1), (202, "第2话", 2)):
+            downloaded = order <= finalized
+            chapters.append(
+                {
+                    "chapterId": chapter_id,
+                    "chapterTitle": title,
+                    "order": order,
+                    "isPdfExported": False,
+                    "isCbzExported": False,
+                    "isDownloaded": downloaded,
+                    "chapterDownloadDir": "/data/downloads/在线冒烟漫画/" + title if downloaded else None,
+                }
+            )
+        return {
+            "id": 990099,
+            "name": "在线冒烟漫画",
+            "addtime": "2025-01-01",
+            "description": "在线阅读冒烟测试",
+            "total_views": "10",
+            "likes": "5",
+            "chapterInfos": chapters,
+            "series_id": "0",
+            "comment_total": "0",
+            "author": ["在线作者"],
+            "tags": ["在线"],
+            "works": [],
+            "actors": [],
+            "related_list": [],
+            "liked": False,
+            "is_favorite": False,
+            "is_aids": False,
+            "isDownloaded": finalized > 0,
+            "comicDownloadDir": "/data/downloads/在线冒烟漫画" if finalized > 0 else None,
+        }
+
+    def fulfill_json(route, payload, headers: dict | None = None) -> None:
+        route.fulfill(
+            status=200,
+            content_type="application/json",
+            headers=headers or {},
+            body=json.dumps(payload, ensure_ascii=False),
+        )
+
+    page.add_init_script(
+        """
+        (() => {
+          class MockEventSource {
+            constructor(url) {
+              this.url = url;
+              this.listeners = new Map();
+              window.__mockEventSource = this;
+            }
+            addEventListener(name, callback) {
+              if (!this.listeners.has(name)) this.listeners.set(name, new Set());
+              this.listeners.get(name).add(callback);
+            }
+            removeEventListener(name, callback) {
+              this.listeners.get(name)?.delete(callback);
+            }
+            close() {}
+            dispatch(name, payload) {
+              for (const callback of Array.from(this.listeners.get(name) ?? [])) {
+                callback({ data: JSON.stringify(payload) });
+              }
+            }
+          }
+          window.EventSource = MockEventSource;
+          window.__emitOnlineChapterFinalized = (comicId, chapterId) => {
+            const source = window.__mockEventSource;
+            if (source === undefined) return false;
+            source.dispatch('online-chapter-finalized-event', {
+              event: 'Finalized',
+              data: { comicId, chapterId },
+            });
+            return true;
+          };
+        })();
+        """
+    )
+
+    page.route("**/api/v1/jm/search**", lambda route: fulfill_json(route, {"Comic": current_comic()}))
+    page.route("**/api/v1/jm/comics/990099", lambda route: fulfill_json(route, current_comic()))
+    page.route("**/api/v1/sync/comic", lambda route: fulfill_json(route, current_comic()))
+    page.route(
+        "**/api/v1/downloaded",
+        lambda route: fulfill_json(
+            route,
+            [current_comic()] if state["finalized_chapters"] > 0 else [],
+            {"x-inventory-stale": "0"},
+        ),
+    )
 
     def handle_online_pages(route) -> None:
         path = route.request.url.split("?", 1)[0]
@@ -298,6 +353,7 @@ def install_online_reader_mocks(page: Page) -> None:
         route.fulfill(status=200, content_type="image/png", body=TINY_PNG)
 
     page.route(lambda url: "/mock-online/" in url or "/media/albums/" in url, handle_mock_image)
+    return state
 
 
 def smoke_online_reading(
@@ -319,7 +375,7 @@ def smoke_online_reading(
     page = context.new_page()
     page_errors: list[str] = []
     page.on("pageerror", lambda error: page_errors.append(str(error)))
-    install_online_reader_mocks(page)
+    mock_state = install_online_reader_mocks(page)
     login(page, base_url, username, password)
 
     # 手机端搜索页的提交按钮也叫“搜索”，这里明确点导航里的搜索标签，避免误点表单提交。
@@ -346,6 +402,16 @@ def smoke_online_reading(
     )
     assert_no_horizontal_overflow(page, f"{label}在线阅读器")
 
+    # 模拟第 1 话整章转为正式下载：全局事件桥应拉取同步漫画，退出后无需刷新即出现本地阅读入口。
+    page.wait_for_function("() => window.__mockEventSource !== undefined", timeout=15000)
+    mock_state["finalized_chapters"] = 1
+    with page.expect_response(
+        lambda response: response.url.endswith("/api/v1/sync/comic") and response.request.method == "POST",
+        timeout=15000,
+    ) as sync_info:
+        assert page.evaluate("() => window.__emitOnlineChapterFinalized(990099, 201)"), "模拟终态事件发送失败"
+    assert sync_info.value.ok, "整章转正式事件应触发漫画详情同步"
+
     with page.expect_response(
         lambda response: response.url.endswith("/api/v1/reading/progress") and response.request.method == "PUT",
         timeout=15000,
@@ -353,14 +419,36 @@ def smoke_online_reading(
         page.get_by_role("button", name="退出阅读").click()
     assert progress_info.value.ok, "在线阅读退出时应成功保存进度"
     page.get_by_role("button", name="退出阅读").wait_for(state="detached", timeout=10000)
+    page.get_by_text("共 2 章 · 本地 1 章").wait_for(timeout=15000)
+    assert page.get_by_role("button", name="阅读 第1话", exact=True).is_visible(), "整章转正式后详情页应切到本地阅读"
+    assert page.get_by_role("button", name="在线阅读 第1话", exact=True).count() == 0, "已转正式章节不应再显示在线读入口"
+    assert page.get_by_role("button", name="在线阅读 第2话", exact=True).is_visible(), "未读章节仍应保留在线读入口"
+
+    # 进入本地库存后再次模拟第 2 话转正式，验证库存页无需手动重进会自动静默刷新。
+    page.get_by_role("button", name="本地库存").first.click()
+    inventory_card = page.locator('article button[title="在线冒烟漫画"]')
+    inventory_card.wait_for(timeout=15000)
+    assert_no_horizontal_overflow(page, f"{label}整章转正式后的本地库存")
+    with page.expect_response(
+        lambda response: response.url.endswith("/api/v1/downloaded") and response.request.method == "GET",
+        timeout=15000,
+    ):
+        mock_state["finalized_chapters"] = 2
+        assert page.evaluate("() => window.__emitOnlineChapterFinalized(990099, 202)"), "模拟第2话终态事件发送失败"
+    page.locator("article", has_text="可阅读 2 / 2").wait_for(timeout=15000)
 
     page.get_by_role("button", name="书架").first.click()
     shelf_item = page.locator('button[title="继续阅读 在线冒烟漫画：第1话"]')
     shelf_item.wait_for(timeout=15000)
-    assert_no_horizontal_overflow(page, f"{label}书架在线续读")
+    assert_no_horizontal_overflow(page, f"{label}书架在线阅读")
+    with page.expect_response(
+        lambda response: "/api/v1/reading/continue" in response.url and response.request.method == "GET",
+        timeout=15000,
+    ):
+        assert page.evaluate("() => window.__emitOnlineChapterFinalized(990099, 202)"), "模拟书架刷新终态事件发送失败"
+    shelf_item.wait_for(timeout=15000)
     shelf_item.click()
     page.get_by_role("button", name="退出阅读").wait_for(timeout=15000)
-    page.locator('[title="正在在线阅读，已读页面会自动保存到下载目录"]').wait_for(timeout=15000)
     page.get_by_role("button", name="退出阅读").click()
     page.get_by_role("button", name="退出阅读").wait_for(state="detached", timeout=10000)
     assert not page_errors, f"页面脚本错误: {page_errors}"

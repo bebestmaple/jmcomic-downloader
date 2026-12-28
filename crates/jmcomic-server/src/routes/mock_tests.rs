@@ -1337,6 +1337,7 @@ async fn task_handlers_cover_store_and_creation_failures() {
             _state: DownloadTaskState,
             _downloaded_img_count: u32,
             _total_img_count: u32,
+            _error: Option<&str>,
         ) -> eyre::Result<()> {
             Ok(())
         }

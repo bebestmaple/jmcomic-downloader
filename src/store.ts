@@ -1,5 +1,5 @@
 import { defineStore } from 'pinia'
-import { CurrentTabName, ProgressData, ProgressesPaneTabName } from './types.ts'
+import { CurrentTabName, ExportProgressData, ProgressData, ProgressesPaneTabName } from './types.ts'
 import {
   Comic,
   Config,
@@ -35,6 +35,8 @@ export const useStore = defineStore('store', () => {
   // 从哪个列表页进入章节详情，返回时回到原页面
   const chapterReturnTab = ref<CurrentTabName>('search')
   const progresses = ref<Map<number, ProgressData>>(new Map())
+  // 导出进度由全局事件桥维护，切换标签页后仍保留，避免离开任务页丢失正在进行的导出
+  const exportProgresses = ref<Map<string, ExportProgressData>>(new Map())
   // 下载事件不再携带整本Comic，按id缓存一份，供失败任务重试时重新创建任务
   const comicCache = ref<Map<number, Comic>>(new Map())
   const COMIC_CACHE_MAX_ENTRIES = 16
@@ -106,6 +108,7 @@ export const useStore = defineStore('store', () => {
     currentTabName,
     chapterReturnTab,
     progresses,
+    exportProgresses,
     comicCache,
     cacheComic,
     downloadSpeed,

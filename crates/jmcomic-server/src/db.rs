@@ -873,17 +873,20 @@ impl TaskStore for Database {
         state: DownloadTaskState,
         downloaded_img_count: u32,
         total_img_count: u32,
+        error: Option<&str>,
     ) -> eyre::Result<()> {
         let conn = self.lock()?;
         let state = encode_task_state(state);
         conn.execute(
             "UPDATE download_tasks
-             SET state = ?1, downloaded_img_count = ?2, total_img_count = ?3, updated_at = ?4
-             WHERE chapter_id = ?5",
+             SET state = ?1, downloaded_img_count = ?2, total_img_count = ?3, error = ?4,
+                 updated_at = ?5
+             WHERE chapter_id = ?6",
             params![
                 state,
                 downloaded_img_count,
                 total_img_count,
+                error,
                 now_unix(),
                 chapter_id
             ],
@@ -1797,7 +1800,7 @@ mod coverage_tests {
         assert_eq!(tasks[0].chapter_id, 101);
         assert_eq!(tasks[0].comic.name, "漫画");
 
-        db.update_task_progress(101, DownloadTaskState::Completed, 10, 10)
+        db.update_task_progress(101, DownloadTaskState::Completed, 10, 10, None)
             .unwrap();
         let tasks = db.load_tasks().unwrap();
         assert_eq!(tasks[0].downloaded_img_count, 10);

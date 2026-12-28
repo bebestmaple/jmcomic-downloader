@@ -119,6 +119,8 @@ pub enum DownloadEvent {
         downloaded_img_count: u32,
         /// 图片总数。
         total_img_count: u32,
+        /// 失败时的错误摘要；非失败状态为空。
+        error_reason: Option<String>,
     },
 }
 

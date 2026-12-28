@@ -124,11 +124,16 @@ impl AppHandle {
         state: DownloadTaskState,
         downloaded_img_count: u32,
         total_img_count: u32,
+        error: Option<&str>,
     ) -> eyre::Result<()> {
         match self.task_store() {
-            Some(store) => {
-                store.update_task_progress(chapter_id, state, downloaded_img_count, total_img_count)
-            }
+            Some(store) => store.update_task_progress(
+                chapter_id,
+                state,
+                downloaded_img_count,
+                total_img_count,
+                error,
+            ),
             None => Ok(()),
         }
     }

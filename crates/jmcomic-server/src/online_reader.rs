@@ -26,6 +26,7 @@ use jmcomic_core::{
 };
 use sha2::{Digest, Sha256};
 use tokio::sync::{watch, Semaphore};
+use tokio_util::io::ReaderStream;
 
 use crate::{
     error::{ApiResult, AppError},
@@ -44,6 +45,8 @@ const ONLINE_CHAPTER_CACHE_MAX_ENTRIES: usize = 64;
 const ONLINE_IMAGE_MAX_CONCURRENCY: usize = 4;
 /// 在线图片版本前缀；修改图片还原或响应策略时提升。
 const ONLINE_PAGE_VERSION_PREFIX: &str = "on1";
+/// 在线阅读磁盘命中时的流式响应缓冲；避免整页图片先读入内存再发送。
+const ONLINE_IMAGE_STREAM_BUFFER: usize = 64 * 1024;
 /// 在线阅读暂存目录前缀；读完整章后原子替换为正式章节目录，未读完时不会被库存识别为已下载。
 pub(crate) const ONLINE_READING_STAGING_PREFIX: &str = ".在线阅读中-";
 /// 未下载漫画在书架续读时使用的兜底封面地址（与前端章节页兜底封面一致）。
@@ -543,21 +546,20 @@ async fn persist_online_page(
     Ok(())
 }
 
-/// 构造在线图片响应，复用磁盘命中与上游加载两条路径的响应头。
-fn online_image_response(
-    bytes: Bytes,
+/// 写入在线图片响应头，复用内存响应与磁盘流式响应。
+fn insert_online_image_headers(
+    response: &mut Response,
+    content_length: u64,
     format: ImageFormat,
     etag: &str,
     cache_control: &'static str,
-) -> ApiResult<Response> {
-    let bytes_len = bytes.len() as u64;
-    let mut response = Response::new(Body::from(bytes));
+) -> ApiResult<()> {
     let response_headers = response.headers_mut();
     response_headers.insert(
         header::CONTENT_TYPE,
         HeaderValue::from_str(format.to_mime_type()).map_err(AppError::internal)?,
     );
-    response_headers.insert(header::CONTENT_LENGTH, HeaderValue::from(bytes_len));
+    response_headers.insert(header::CONTENT_LENGTH, HeaderValue::from(content_length));
     response_headers.insert(
         header::ETAG,
         HeaderValue::from_str(etag).map_err(AppError::internal)?,
@@ -570,7 +572,42 @@ fn online_image_response(
         header::CONTENT_DISPOSITION,
         HeaderValue::from_static("inline"),
     );
+    Ok(())
+}
+
+/// 构造在线图片响应，复用磁盘命中与上游加载两条路径的响应头。
+fn online_image_response(
+    bytes: Bytes,
+    format: ImageFormat,
+    etag: &str,
+    cache_control: &'static str,
+) -> ApiResult<Response> {
+    let bytes_len = bytes.len() as u64;
+    let mut response = Response::new(Body::from(bytes));
+    insert_online_image_headers(&mut response, bytes_len, format, etag, cache_control)?;
     Ok(response)
+}
+
+/// 磁盘命中时按固定缓冲流式返回图片；文件缺失、为空或打开失败时返回 `None` 交给上游路径。
+async fn online_disk_image_response(
+    path: &Path,
+    format: ImageFormat,
+    etag: &str,
+    cache_control: &'static str,
+) -> ApiResult<Option<Response>> {
+    let Ok(metadata) = tokio::fs::metadata(path).await else {
+        return Ok(None);
+    };
+    if !metadata.is_file() || metadata.len() == 0 {
+        return Ok(None);
+    }
+    let Ok(file) = tokio::fs::File::open(path).await else {
+        return Ok(None); // coverage-exclude: 文件元数据获取后打开失败的 IO 竞态分支
+    };
+    let stream = ReaderStream::with_capacity(file, ONLINE_IMAGE_STREAM_BUFFER);
+    let mut response = Response::new(Body::from_stream(stream));
+    insert_online_image_headers(&mut response, metadata.len(), format, etag, cache_control)?;
+    Ok(Some(response))
 }
 
 /// 在线章节页面清单。
@@ -655,10 +692,10 @@ pub async fn page_image(
             .or_else(|| find_online_page_file(&target.staging_dir, page))
     });
     if let Some((path, format)) = disk_file {
-        if let Ok(bytes) = tokio::fs::read(&path).await {
-            if !bytes.is_empty() {
-                return online_image_response(Bytes::from(bytes), format, &etag, cache_control);
-            }
+        if let Some(response) =
+            online_disk_image_response(&path, format, &etag, cache_control).await?
+        {
+            return Ok(response);
         }
     }
 
@@ -1111,6 +1148,52 @@ mod tests {
         assert!(online_chapter_pages_available(&dir, &partial, 3));
         assert!(!online_chapter_pages_available(&dir, &partial, 4));
         let _ = std::fs::remove_dir_all(&partial);
+
+        // 磁盘命中响应按流式 Body 返回完整页面内容与缓存头。
+        let stream_response =
+            online_disk_image_response(&path, ImageFormat::Png, "\"etag-1\"", CACHE_CONTROL_SHORT)
+                .await
+                .expect("构造磁盘响应")
+                .expect("非空页面应命中");
+        assert_eq!(
+            stream_response
+                .headers()
+                .get(header::CONTENT_LENGTH)
+                .and_then(|value| value.to_str().ok()),
+            Some("8")
+        );
+        assert_eq!(
+            stream_response
+                .headers()
+                .get(header::CONTENT_TYPE)
+                .and_then(|value| value.to_str().ok()),
+            Some("image/png")
+        );
+        let body = axum::body::to_bytes(stream_response.into_body(), usize::MAX)
+            .await
+            .expect("读取流式响应");
+        assert_eq!(body.as_ref(), b"page-one");
+
+        let empty_path = dir.join("9999.png");
+        std::fs::write(&empty_path, b"").unwrap();
+        assert!(online_disk_image_response(
+            &empty_path,
+            ImageFormat::Png,
+            "\"empty\"",
+            CACHE_CONTROL_SHORT
+        )
+        .await
+        .expect("空文件不应报错")
+        .is_none());
+        assert!(online_disk_image_response(
+            &dir.join("missing.png"),
+            ImageFormat::Png,
+            "\"missing\"",
+            CACHE_CONTROL_SHORT
+        )
+        .await
+        .expect("缺失文件不应报错")
+        .is_none());
 
         // 其余在线阅读可产出的格式及扩展名识别。
         for (extension, format) in [

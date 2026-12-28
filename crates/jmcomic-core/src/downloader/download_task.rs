@@ -4,7 +4,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicU32, AtomicU64, Ordering},
-        Arc,
+        Arc, Mutex,
     },
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -45,6 +45,8 @@ pub struct DownloadTask {
     pub downloaded_img_count: Arc<AtomicU32>,
     /// 图片总数。
     pub total_img_count: Arc<AtomicU32>,
+    /// 最近一次失败原因摘要，成功/重新排队时清空。
+    error_reason: Mutex<Option<String>>,
     /// 上一次发送进度事件时距离任务创建的时间（毫秒），用于合并高频的图片进度事件
     last_progress_emit_ms: AtomicU64,
     /// 任务创建时间，作为进度事件节流的单调时钟基准
@@ -93,6 +95,7 @@ impl DownloadTask {
             delete_sender,
             downloaded_img_count: Arc::new(AtomicU32::new(0)),
             total_img_count: Arc::new(AtomicU32::new(0)),
+            error_reason: Mutex::new(None),
             last_progress_emit_ms: AtomicU64::new(0),
             created_at: Instant::now(),
         });
@@ -117,7 +120,7 @@ impl DownloadTask {
             state: *self.state_sender.borrow(),
             downloaded_img_count: self.downloaded_img_count.load(Ordering::Relaxed),
             total_img_count: self.total_img_count.load(Ordering::Relaxed),
-            error: None,
+            error: self.error_reason(),
             created_at: now,
             updated_at: now,
         };
@@ -196,7 +199,7 @@ impl DownloadTask {
             let message = err.to_message();
             tracing::error!(err_title, message);
 
-            self.set_state(DownloadTaskState::Failed);
+            self.fail_task(err_title, &message);
             self.emit_download_task_update_event();
 
             return;
@@ -207,7 +210,7 @@ impl DownloadTask {
             let message = err.to_message();
             tracing::error!(err_title, message);
 
-            self.set_state(DownloadTaskState::Failed);
+            self.fail_task(err_title, &message);
             self.emit_download_task_update_event();
 
             return;
@@ -250,7 +253,7 @@ impl DownloadTask {
                     .to_message();
             tracing::error!(err_title, message);
 
-            self.set_state(DownloadTaskState::Failed);
+            self.fail_task(err_title, &message);
             self.emit_download_task_update_event();
 
             return;
@@ -272,7 +275,7 @@ impl DownloadTask {
                     eyre!("临时下载目录 `{}` 不存在", temp_download_dir.display()).to_message();
                 tracing::error!(err_title, message);
 
-                self.set_state(DownloadTaskState::Failed);
+                self.fail_task(err_title, &message);
                 self.emit_download_task_update_event();
 
                 return;
@@ -282,7 +285,7 @@ impl DownloadTask {
                 let message = err.to_message();
                 tracing::error!(err_title, message);
 
-                self.set_state(DownloadTaskState::Failed);
+                self.fail_task(err_title, &message);
                 self.emit_download_task_update_event();
 
                 return;
@@ -306,7 +309,7 @@ impl DownloadTask {
                 let message = err.to_message();
                 tracing::error!(err_title, message);
 
-                self.set_state(DownloadTaskState::Failed);
+                self.fail_task(err_title, &message);
                 self.emit_download_task_update_event();
 
                 return None;
@@ -321,7 +324,7 @@ impl DownloadTask {
             let message = err.to_message();
             tracing::error!(err_title, message);
 
-            self.set_state(DownloadTaskState::Failed);
+            self.fail_task(err_title, &message);
             self.emit_download_task_update_event();
 
             return None;
@@ -348,7 +351,7 @@ impl DownloadTask {
                     let message = err.to_message();
                     tracing::error!(err_title, message);
 
-                    self.set_state(DownloadTaskState::Failed);
+                    self.fail_task(err_title, &message);
                     self.emit_download_task_update_event();
 
                     return None;
@@ -434,7 +437,7 @@ impl DownloadTask {
                     let message = err.to_message();
                     tracing::error!(err_title, message);
 
-                    self.set_state(DownloadTaskState::Failed);
+                    self.fail_task(err_title, &message);
                     self.emit_download_task_update_event();
                     return;
                 }
@@ -453,7 +456,7 @@ impl DownloadTask {
             let err_title = "发送状态`Downloading`失败";
             let message = err.to_message();
             tracing::error!(err_title, message);
-            self.set_state(DownloadTaskState::Failed);
+            self.fail_task(err_title, &message);
         }
     }
 
@@ -521,8 +524,33 @@ impl DownloadTask {
             order = self.chapter_info.order
         )
     )]
+    /// 读取最近一次失败原因摘要。
+    fn error_reason(&self) -> Option<String> {
+        self.error_reason
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
+    /// 记录失败原因并切换到失败状态，供事件与持久化任务快照展示。
+    pub fn fail_task(&self, err_title: &str, message: &str) {
+        *self
+            .error_reason
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) =
+            Some(format!("{err_title}：{message}"));
+        self.set_state(DownloadTaskState::Failed);
+    }
+
     /// 更新任务状态并通知等待者。
     pub fn set_state(&self, state: DownloadTaskState) {
+        // 离开失败状态（重新排队、继续或完成）后清掉旧失败原因，避免重试成功后仍展示旧错误。
+        if state != DownloadTaskState::Failed {
+            *self
+                .error_reason
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+        }
         if let Err(err) = self.state_sender.send(state).map_err(eyre::Report::from) {
             let err_title = format!("发送状态`{state:?}`失败");
             let message = err.to_message();
@@ -533,6 +561,7 @@ impl DownloadTask {
             state,
             self.downloaded_img_count.load(Ordering::Relaxed),
             self.total_img_count.load(Ordering::Relaxed),
+            self.error_reason().as_deref(),
         ) {
             let message = err.to_message();
             tracing::error!(message, "持久化下载任务状态失败");
@@ -546,6 +575,7 @@ impl DownloadTask {
             state: *self.state_sender.borrow(),
             downloaded_img_count: self.downloaded_img_count.load(Ordering::Relaxed),
             total_img_count: self.total_img_count.load(Ordering::Relaxed),
+            error_reason: self.error_reason(),
         }
         .emit(&self.app);
     }
@@ -618,6 +648,7 @@ mod deep_coverage_tests {
             delete_sender,
             downloaded_img_count: Arc::new(AtomicU32::new(0)),
             total_img_count: Arc::new(AtomicU32::new(0)),
+            error_reason: Mutex::new(None),
             last_progress_emit_ms: AtomicU64::new(0),
             created_at: Instant::now(),
         })
@@ -655,6 +686,21 @@ mod deep_coverage_tests {
         // 紧接着第二次发送应命中节流分支并直接返回。
         task.emit_download_task_progress_event();
         assert!(task.last_progress_emit_ms.load(Ordering::Relaxed) >= PROGRESS_EMIT_INTERVAL_MS);
+    }
+
+    /// 失败任务记录错误摘要，重新排队或完成后清空旧错误。
+    #[test]
+    fn failed_task_records_and_clears_error_reason() {
+        let app = TestApp::new();
+        let task = build_task(app.app.clone(), 314);
+        assert!(task.error_reason().is_none());
+        task.fail_task("下载不完整", "只下载了 1/3 张图片");
+        assert_eq!(
+            task.error_reason().as_deref(),
+            Some("下载不完整：只下载了 1/3 张图片")
+        );
+        task.set_state(DownloadTaskState::Pending);
+        assert!(task.error_reason().is_none());
     }
 
     /// 删除信号处理在有许可时会短暂等待并发出删除事件。

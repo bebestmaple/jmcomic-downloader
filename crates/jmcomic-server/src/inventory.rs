@@ -363,6 +363,7 @@ mod tests {
                 state: DownloadTaskState::Completed,
                 downloaded_img_count: 1,
                 total_img_count: 1,
+                error_reason: None,
             }
         )));
         assert!(!inventory_changed_by_event(&make_event(
@@ -372,6 +373,7 @@ mod tests {
                 state: DownloadTaskState::Downloading,
                 downloaded_img_count: 0,
                 total_img_count: 1,
+                error_reason: None,
             }
         )));
         assert!(!inventory_changed_by_event(&make_event(
@@ -478,6 +480,7 @@ mod tests {
             state: DownloadTaskState::Completed,
             downloaded_img_count: 1,
             total_img_count: 1,
+            error_reason: None,
         }
         .emit(&server.app)
         .unwrap();

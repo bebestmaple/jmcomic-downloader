@@ -582,6 +582,7 @@ mod e2e_tests {
             _state: crate::downloader::download_task_state::DownloadTaskState,
             _downloaded: u32,
             _total: u32,
+            _error: Option<&str>,
         ) -> eyre::Result<()> {
             Err(eyre::eyre!("模拟进度写入失败"))
         }
