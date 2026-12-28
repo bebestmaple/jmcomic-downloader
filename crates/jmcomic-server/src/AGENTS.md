@@ -11,7 +11,7 @@
 | `router.rs` | 路由表、安全响应头、SPA 回退、健康检查 |
 | `routes.rs` | 配置、JM 代理、下载任务、库存、导出（含导出历史/删除/产物路径）、日志、同步、存储、备份列表/下载接口 |
 | `backup.rs` | 完整备份清单 v2 与 SHA-256 校验、ZIP 构建、备份归档校验与原子恢复、自动定时备份（启动立即检查、到期检查、单飞锁、配置变更即时触发与强制备份、保留清理、失败审计节流）、恢复前 `pre-restore-*.zip` 快照 |
-| `reader.rs` | 本地/归档阅读页面清单、图片流、封面缩略图、转码缓存（按缓存路径单飞合并并发转码）、阅读进度、继续阅读游标分页 |
+| `reader.rs` | 阅读器模块入口：共享类型/常量/进程内缓存 state、封面与页面清单/图片/漫画接口；子模块 `reader/archive.rs`（目录/归档章节定位、归档扫描与页面校验）、`reader/image_service.rs`（图片流、封面缩略图、归档解压缓存、转码与单飞、缓存清理、Range 响应）、`reader/progress.rs`（进度读写、继续阅读游标分页）；内嵌测试已迁至 `reader/*_tests.rs` |
 | `library.rs` | 本地库存完整性检查（目录与 CBZ/ZIP 归档章节的空目录/损坏图片/缺页摘要）与库存删除（整本/章节目录校验、活动任务拦截、进度/缓存清理、审计） |
 | `flight.rs` | 通用异步单飞组件 `SingleFlight<T>`：同键并发加载只执行一次领队、等待者复用结果，完成/失败/取消后清理条目且不保留结果；在线阅读图片与阅读图片转码共用 |
 | `online_reader.rs` | 未下载章节在线阅读：章节清单缓存、同源图片代理、打散还原与条件缓存、边读边保存到下载目录；整章齐全后调用 `jmcomic_core::chapter_storage::finalize_chapter_directory` 转正式下载（保留旧正式目录已有页）、尝试 `ensure_comic_cover` 补齐离线封面、清库存与存储缓存并广播 `OnlineChapterFinalizedEvent::Finalized`；在线续读封面 |

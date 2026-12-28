@@ -27,13 +27,13 @@
 ### 架构决策
 
 - `jmcomic-core` 不依赖 Axum/Tauri，承载 JM 协议、下载、导出、路径和领域模型；`jmcomic-server` 只做 HTTP 适配和启动装配。
-- 前端是 Vue 3 SPA，由 Axum 同源托管；`src/bindings.ts` 是手写 Web API/SSE 适配层，不是自动生成代码。
+- 前端是 Vue 3 SPA，由 Axum 同源托管；`src/bindings.ts` 是手写 Web API/SSE 适配层的统一出口，具体拆分为 `src/api/types.ts`、`http.ts`、`commands.ts`、`events.ts`，不是自动生成代码。
 - v1 只支持 SQLite。配置、管理员、会话、阅读进度、下载任务快照、导出记录、审计都在数据库；漫画元数据继续用目录内的 `元数据.json`，不迁库。
 - 上游只读浏览接口使用进程内短 TTL 缓存（`UPSTREAM_CACHE_TTL_SEC`，默认 60 秒，0 禁用），只缓存成功响应；登录、清凭据、同步收藏夹、保存配置会清空缓存。缓存模块在 `crates/jmcomic-server/src/cache.rs`。
 - 存储占用概览使用 `StorageCache`（`crates/jmcomic-server/src/storage.rs`，默认 TTL 60 秒）：首次同步扫描一次，过期后立即返回旧快照并在后台单飞刷新；清理缓存或删除库存后必须调用 `state.storage_cache.invalidate()`，失效前启动的刷新结果会被 generation 丢弃。概览同时通过 `fs2` 返回下载目录所在文件系统的总容量/可用容量，可用低于 10% 或 5 GiB 时标记 `lowSpace`。
 - 本地库存列表使用 `InventoryCache`（`crates/jmcomic-server/src/inventory.rs`，TTL 取 `dir_scan_cache_ttl_sec`，0 禁用缓存）：首次同步扫描，过期或失效后立即返回旧 JSON 并通过 `x-inventory-stale: 1` 通知前端，后台单飞刷新；创建下载任务、删除库存、保存扫描配置会主动失效，事件监听在下载完成及 CBZ/PDF 导出结束时失效。前端库存页首次加载后才显示全屏转圈，后续进入先展示已有列表并静默刷新，`stale=1` 时按递增间隔重拉；新增会改变库存文件结构的操作时记得调用 `state.inventory_cache.invalidate()`。
 - 响应安全头统一由 `router.rs::apply_security_headers` 写入，包含 `Content-Security-Policy`：脚本仅同源、样式放行内联（Vue/Naive UI）、图片放行同源/data/blob 及两个封面兜底域名 `cdn-msp2.jmapiproxy2.cc`、`cdn-msp.18comic.vip`；如新增外链资源域，必须同步更新 CSP 常量并跑浏览器冒烟。HSTS 不在应用内设置，由 HTTPS 反向代理负责。
-- 未下载章节在线阅读走 `online_reader.rs`：`GET /api/v1/online/comics/:comic_id/chapters/:chapter_id/pages` 返回清单（`source=online`），`GET .../pages/:page` 由服务端代取上游图片、按打散规则还原后返回同源图片；复用 `jmcomic_core::chapter_media`，不创建下载任务。边看边把已读页面保存到 `<downloads>/<漫画名>/.在线阅读中-<章节名>-<清单指纹>/`；暂存目录没有元数据，未读完整章不会出现在库存。整章页面齐全后原子替换为正式章节目录并写入 `元数据.json`、`章节元数据.json`，清空相关缓存并广播 `OnlineChapterFinalizedEvent::Finalized`，前端 `DownloadEventsBridge` 收到后自动同步漫画详情/阅读会话/列表状态，并通过 `jm:library-changed` 让库存页和书架页刷新，之后可离线阅读并出现在库存。章节清单缓存在 `OnlineChapterCache`（10 分钟 TTL、最多 64 章、全局单飞加载）；图片响应使用版本化 URL + ETag，已落盘页面直接读盘不回源，条件请求返回 304 且不访问上游，上游并发上限 4，还原/转码复用共享转码并发限制器；`OnlineImageFlights`（基于通用单飞组件 `flight.rs::SingleFlight`）只合并同版本进行中的请求，不保留已完成图片；阅读图片转码 `reader.rs::transcode_to_cache` 复用同一通用单飞组件，按缓存路径合并同图并发转码。登录/清凭据/保存配置调用 `clear_upstream_caches()` 只清章节清单与上游响应缓存，不删除已落盘页面；维护任务会把超期的 `.在线阅读中-*` 当孤儿临时目录清理。
+- 未下载章节在线阅读走 `online_reader.rs`：`GET /api/v1/online/comics/:comic_id/chapters/:chapter_id/pages` 返回清单（`source=online`），`GET .../pages/:page` 由服务端代取上游图片、按打散规则还原后返回同源图片；复用 `jmcomic_core::chapter_media`，不创建下载任务。边看边把已读页面保存到 `<downloads>/<漫画名>/.在线阅读中-<章节名>-<清单指纹>/`；暂存目录没有元数据，未读完整章不会出现在库存。整章页面齐全后原子替换为正式章节目录并写入 `元数据.json`、`章节元数据.json`，清空相关缓存并广播 `OnlineChapterFinalizedEvent::Finalized`，前端 `DownloadEventsBridge` 收到后自动同步漫画详情/阅读会话/列表状态，并通过 `jm:library-changed` 让库存页和书架页刷新，之后可离线阅读并出现在库存。章节清单缓存在 `OnlineChapterCache`（10 分钟 TTL、最多 64 章、全局单飞加载）；图片响应使用版本化 URL + ETag，已落盘页面直接读盘不回源，条件请求返回 304 且不访问上游，上游并发上限 4，还原/转码复用共享转码并发限制器；`OnlineImageFlights`（基于通用单飞组件 `flight.rs::SingleFlight`）只合并同版本进行中的请求，不保留已完成图片；阅读图片转码 `reader::image_service::transcode_to_cache`（经 `reader.rs` 重导出为 `reader::transcode_to_cache`）复用同一通用单飞组件，按缓存路径合并同图并发转码。登录/清凭据/保存配置调用 `clear_upstream_caches()` 只清章节清单与上游响应缓存，不删除已落盘页面；维护任务会把超期的 `.在线阅读中-*` 当孤儿临时目录清理。
 - 选 SQLite 是因为单用户、零外部服务、备份就是一个文件；不要为“以后可能多用户”提前引入 MySQL/PostgreSQL 或 ORM。
 - 元数据不迁库，是为了让下载目录保持可移植：把旧桌面版的 `downloads` 直接挂进来就能扫描识别，不依赖数据库。
 - 启动路径与密钥来自环境变量，业务配置以 SQLite 中的值为准；设置页保存即写库并热更新，不需要重启。
@@ -46,7 +46,7 @@
 - 实时进度用 SSE，不用 WebSocket：只有服务端单向推送，HTTP 反向代理更容易透传；客户端落后时发 `resync`，断线后重拉任务快照，不做事件回放。
 - 前端页面按标签懒挂载，下载/导出进度统一走 SSE 桥接组件，不在每个页面重复订阅。
 - 前端使用自建 History API 路由（`src/router.ts`，不引入 vue-router）：`/search`、`/recommend`、`/bookshelf`、`/favorite`、`/weekly`、`/downloaded`、`/progress`、`/comics/:id`、`/reader/:comicId/:chapterId`；各标签页筛选/分页写入 query 并从 URL 初始化，漫画详情带 `from` 来源，阅读器页码写 `page`，阅读器返回优先依赖 `history.state.readerBack`；刷新、前进后退与直接打开均按路由恢复。无路由环境（组件单测）回退 `useStore()`；根路径 `/` 会被 replace 整理为 `/search`（保留合法查询参数），未知路径也 replace 为 `/search`。
-- 阅读进度保存走 `ReaderPane/progressSaveQueue.ts`（`ReadingProgressSaveQueue`）：防抖快照按页面串行提交、合并为最新快照并保留 keepalive 标记；`onBeforeUnmount` 用最近快照补交防抖中的进度，保证 popstate 清空会话后仍能保存。
+- 阅读进度保存走 `ReaderPane/progressSaveQueue.ts`（`ReadingProgressSaveQueue`），并由 `ReaderPane/useReaderProgress.ts` 封装防抖提交与已读/未读操作：防抖快照按页面串行提交、合并为最新快照并保留 keepalive 标记；`onBeforeUnmount` 调用 `flushPendingOnUnmount()` 用最近快照补交防抖中的进度，保证 popstate 清空会话后仍能保存。
 - Vite 只固定拆分 `vue`/`pinia` 与图标库分块，不把 `naive-ui` 整包打成单 chunk，让组件按页面懒加载拆包并避免 500KB 警告。
 
 ### 数据与任务生命周期
@@ -103,7 +103,7 @@
 - 生成导出文件名不要用 `Path::with_extension` 替换章节名，章节名里的点会被截断；应在原名后追加扩展名。
 - 前端开发服务器代理到 `127.0.0.1:8080`，而服务端默认 `9063`；联调时显式 `PORT=8080`，否则代理打空。
 - 两个 Rust 库都启用了 `#![deny(missing_docs)]`，新增公开项必须写中文文档，否则编译失败。
-- 修改 DTO、枚举序列化名或接口路径时，必须同步 `src/bindings.ts`、相关页面和测试。
+- 修改 DTO、枚举序列化名或接口路径时，必须同步 `src/api/types.ts` / `src/api/commands.ts`（对外仍由 `src/bindings.ts` 导出）、相关页面和测试。
 - 未下载章节在线阅读的图片必须经服务端同源代理（不要在前端直接引用上游图片地址，CSP 只放行同源与封面 CDN）；在线章节分块还原与下载器共用 `jmcomic_core::chapter_media::restore_image_rgb` / `build_chapter_image_specs`，不要复制两套打散算法。
 - 删除库存只动下载目录，不动 `exports/`；不要为了“省事”把已导出归档一起删掉。阅读缓存和进度清理是删除流程的一部分，新增相关缓存时记得接入失效逻辑。
 - 章节目录是否“已下载”以可读性为准：至少包含一张非空的受支持图片（当前层普通文件）才算可读并写入 `chapterDownloadDir`/`isDownloaded`；空目录或仅有元数据时清空这两个字段但保留 `isCbzExported`/`isPdfExported` 标记，前端据此允许重新勾选下载，同时已导出的归档仍可阅读。库存扫描与阅读器共用 `jmcomic_core::utils::directory_has_readable_images` / `is_supported_image_path`，不要复制一套判定。

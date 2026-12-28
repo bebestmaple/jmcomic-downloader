@@ -13,7 +13,14 @@
 
 ## 文件
 
-- `ReaderPane.vue`：阅读器主体、页面布局、预取、进度、菜单与手势绑定。
+- `ReaderPane.vue`：阅读器主体编排，保留页面布局、视口/手势/键盘绑定、章节加载与图片重试。
+- `ReaderHeader.vue`：顶部栏，包含退出、日夜切换、阅读设置、全屏与关闭按钮。
+- `ReaderFooter.vue`：底栏，包含章节切换、翻页滑块、页码与来源标记。
+- `ReaderSettingsPanel.vue`：阅读设置面板，承载主题/模式/方向/适应方式/双页/预加载/缩放/背景/点击分区与已读标记操作。
+- `readerSettings.ts`：阅读设置类型、默认值、localStorage 读写、预加载页数归一化与选项列表。
+- `useReaderProgress.ts`：封装进度保存队列、防抖提交、显式标记已读/未读、关闭前刷新与卸载补交。
+- `useReaderPrefetch.ts`：封装当前章预加载队列、下一章清单/首图预取、合并式消费预取章节与卸载清理。
+- `reader.css`：阅读器独立样式（chrome、设置面板、Webtoon 页面布局与接缝修复），子组件共用。
 - `readerGestures.ts`：点击分区到动作的映射，纯函数，便于单测。
 - `progressSaveQueue.ts`：`ReadingProgressSaveQueue` 串行保存队列，合并防抖快照、保留 keepalive 标记、卸载/后退时补交最近快照；配套 `.test.ts`。
 
@@ -22,4 +29,4 @@
 - 手势改动必须同时验证手机、平板、桌面和 RTL/双页模式。
 - 预取要限制并发与数量；不要把整章图片一次性加入 DOM。图片预取统一走 `ImagePrefetchQueue`，章节清单请求传入 `AbortSignal` 并带 20 秒超时，切章和卸载时同时取消请求与图片队列。切章加载中保留旧页面避免空白；失败后需按失败请求的章节与页码重试。
 - 图片 URL 带 `v`（源版本）与 `m`（转码指纹），修改缓存策略时同步后端。
-- 阅读器 URL 为 `/reader/<comicId>/<chapterId>?page=N`，翻页/切章通过 `syncReaderUrl` 更新（保留 `history.state.readerBack`），刷新与直接打开按 URL 恢复页码；关闭阅读器优先回退原列表/详情。进度保存不要在组件内另写防抖链，统一用 `progressSaveQueue`；`onBeforeUnmount` 必须 `flushLatest(true)`，防止 popstate 先清会话后丢进度。
+- 阅读器 URL 为 `/reader/<comicId>/<chapterId>?page=N`，翻页/切章通过 `syncReaderUrl` 更新（保留 `history.state.readerBack`），刷新与直接打开按 URL 恢复页码；关闭阅读器优先回退原列表/详情。进度保存不要在组件内另写防抖链，统一由 `useReaderProgress.ts` 封装 `progressSaveQueue`；`onBeforeUnmount` 调用 `flushPendingOnUnmount()` 补交最近快照，防止 popstate 先清会话后丢进度。

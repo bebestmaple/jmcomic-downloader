@@ -8,12 +8,12 @@ Vue 3 + TypeScript + Pinia + Naive UI + UnoCSS。构建产物是纯静态文件�
 - `App.vue`：启动时调用 `commands.authMe()` 判断登录态，未登录显示 `LoginView`，已登录显示 `AppContent`。
 - `AppContent.vue`：主框架、导航、页面切换、全局弹窗与 SSE 桥接；启动时初始化路由并由路由驱动当前标签/详情/阅读器。
 - `router.ts`：自建 History API 路由（不引入 vue-router），负责解析/构造标签页、详情页与阅读器 URL、筛选分页 query、读写历史状态、保存/恢复滚动位置；初始根路径 `/` 会保留合法 query 后 replace 为 `/search`；`router.test.ts` 覆盖解析、导航、根路径整理与刷新恢复。
-- `bindings.ts`：手写的 Web API/SSE 适配层，把原桌面命令名映射为 `fetch` 请求；类型与后端 DTO 对应（含导出历史/删除、漫画进度批量查询、库存完整性、备份列表/下载）。
+- `bindings.ts`：手写 Web API/SSE 适配层的统一出口，仅做 `export *`，保持各页面与测试原有的导入路径兼容；具体拆分在 `api/` 下：`api/types.ts` 放 DTO 与 `DownloadedComicsSnapshot`/`Result`，`api/http.ts` 放请求构造与 `TAURI_INVOKE`/响应校验，`api/commands.ts` 放 `commands` 命令映射，`api/events.ts` 放 SSE 事件映射与自动重连。
 - `store.ts`：全局状态（配置、当前用户、列表结果、下载进度、导出历史、阅读会话、完整性报告、备份列表、弹窗开关）。
 - `auth.ts`：会话失效事件与统一 401 处理。
 - `types.ts`：前端本地类型。
 - `utils/`：通用纯函数与 Vitest 用例（如 `formatBytes.ts`、负责本地/在线阅读源选择的 `chapter.ts`）。
-- `panes/ReaderPane/progressSaveQueue.ts`：阅读进度串行保存队列（合并最新快照、keepalive 标记、卸载补交），配套 `.test.ts`。
+- `panes/ReaderPane/progressSaveQueue.ts`：阅读进度串行保存队列（合并最新快照、keepalive 标记、卸载补交），配套 `.test.ts`；阅读器内部由 `useReaderProgress.ts` 封装队列、900ms 防抖、已读/未读标记与卸载补交。
 - `*.component.test.ts`：组件交互测试，用 `@vue/test-utils` + happy-dom（文件首行 `// @vitest-environment happy-dom`），通过 mock `bindings.ts` 隔离网络请求。
 - `test/phosphorStub.ts`：测试环境图标桩，由 `vitest.config.ts` 的 `@phosphor-icons/vue` 别名接入；新增用到的 Phosphor 图标时同步在桩中导出同名符号。
 
@@ -24,7 +24,7 @@ Vue 3 + TypeScript + Pinia + Naive UI + UnoCSS。构建产物是纯静态文件�
 ## 约定
 
 - 不直接调用 Tauri；所有后端交互走 `bindings.ts`。章节是否走在线阅读统一用 `utils/chapter.ts` 的 `isChapterLocallyReadable` / `fetchChapterPages` 判定，不要在各页面重复写 `chapterDownloadDir`/`isCbzExported` 条件；未下载章节显示“在线读”，阅读器章节序列包含全部章节以支持本地/在线连续阅读。`fetchChapterPages` 接收可选 `AbortSignal`，单次请求 20 秒超时，成功且非空的页清单在前端缓存 5 分钟（最多 12 章，键区分本地/在线来源），测试需调用 `clearChapterPagesCache()` 隔离状态。
-- 新增接口先改后端，再同步 `bindings.ts` 类型与命令映射。
+- 新增接口先改后端，再同步 `src/api/types.ts` 与 `src/api/commands.ts`（或事件在 `src/api/events.ts`），对外仍通过 `bindings.ts` 导出。
 - SSE 事件通过 `components/DownloadEventsBridge.vue` 等桥接组件写入 store，不要在每个页面重复订阅；在线阅读整章转为正式下载事件由该桥接组件同步当前详情、阅读会话、搜索/收藏/每周列表，并派发 `window` 事件 `jm:library-changed` 通知库存页与书架页刷新。
 - URL 是页面状态的唯一入口：每个标签页从 `getRouteQuery()` 初始化筛选/分页/子标签并回写 query（`replaceTabQuery` 避免污染历史）；详情用 `openChapter(comicId, from)`，阅读器用 `enterReaderFromChapter`/`enterReaderFromTab` 与 `syncReaderUrl`，返回用 `leaveReader`；刷新/前进后退必须能恢复，不要再用独立局部 mode 绕过 URL。直接打开 `/reader/...` 要能拉取漫画详情构建章节序列，缺失时提示并回退。
 - 列表页的筛选控件/分页变化要先更新 URL 再请求数据，watch query 时注意避免重复请求；组件单测无路由时 `router.ts` 回退 `useStore()`，不要在组件里直接访问 `window.history`。
