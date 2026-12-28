@@ -20,6 +20,7 @@ use eyre::{eyre, WrapErr};
 use image::{ImageFormat, RgbImage};
 use jmcomic_core::{
     chapter_media::{fetch_chapter_image_specs, restore_image_rgb, ChapterImageSpec},
+    chapter_storage::{ensure_comic_cover, finalize_chapter_directory, ChapterFinalizePolicy},
     types::{ChapterInfo, Comic},
 };
 use sha2::{Digest, Sha256};
@@ -490,92 +491,27 @@ fn online_chapter_pages_available(
         })
 }
 
-/// 把已保存完整页面的暂存目录原子替换为正式章节目录，并写入漫画与章节元数据。
+/// 把已保存完整页面的暂存目录原子替换为正式章节目录，并补齐封面与刷新缓存。
 async fn finalize_online_chapter(
     state: &ServerState,
     target: &OnlineChapterTarget,
 ) -> eyre::Result<()> {
-    static FINALIZE_LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
-    let _guard = FINALIZE_LOCK
-        .get_or_init(|| tokio::sync::Mutex::new(()))
-        .lock()
-        .await;
-    let staging_dir = &target.staging_dir;
-    if !staging_dir.is_dir() {
+    let finalized = finalize_chapter_directory(
+        &state.app,
+        &target.comic,
+        &target.chapter_info,
+        &target.staging_dir,
+        ChapterFinalizePolicy::PreserveExistingPages(target.page_count),
+    )
+    .await?;
+    if !finalized {
         return Ok(());
     }
-    let chapter_download_dir = &target.chapter_download_dir;
-    // 正式目录可能因历史残留或人工删除只保有部分页面，先把已有页面补进暂存目录，避免整章替换时丢页。
-    if chapter_download_dir.is_dir() {
-        for page in 1..=target.page_count {
-            let Ok(page) = i64::try_from(page) else {
-                continue;
-            };
-            if find_online_page_file(staging_dir, page).is_some() {
-                continue;
-            }
-            if let Some((source, _)) = find_online_page_file(chapter_download_dir, page) {
-                let file_name = source
-                    .file_name()
-                    .ok_or_else(|| eyre!("在线页面文件名无效"))?;
-                let destination = staging_dir.join(file_name);
-                tokio::fs::copy(&source, &destination)
-                    .await
-                    .wrap_err(format!("合并已有页面`{}`到暂存目录失败", source.display()))?;
-            }
-        }
+    if let Err(err) = ensure_comic_cover(&state.app, &target.comic).await {
+        tracing::warn!(error = ?err, comic_id = target.comic.id, "保存在线阅读漫画封面失败");
     }
-    let chapter_dir_name = chapter_download_dir.file_name().map_or_else(
-        || "chapter".to_string(),
-        |name| name.to_string_lossy().to_string(),
-    );
-    let backup_dir = chapter_download_dir.with_file_name(format!(
-        ".{chapter_dir_name}.replacing-{}",
-        uuid::Uuid::new_v4()
-    ));
-    let has_backup = if chapter_download_dir.exists() {
-        tokio::fs::rename(chapter_download_dir, &backup_dir)
-            .await
-            .wrap_err(format!(
-                "备份旧章节目录`{}`失败",
-                chapter_download_dir.display()
-            ))?;
-        true
-    } else {
-        false
-    };
-    if let Err(err) = tokio::fs::rename(staging_dir, chapter_download_dir).await {
-        if has_backup {
-            let _ = tokio::fs::rename(&backup_dir, chapter_download_dir).await;
-        }
-        return Err(err).wrap_err(format!(
-            "将在线阅读暂存目录`{}`重命名为`{}`失败",
-            staging_dir.display(),
-            chapter_download_dir.display()
-        ));
-    }
-
-    let metadata_result = (|| -> eyre::Result<()> {
-        target.comic.ensure_comic_metadata()?;
-        target.chapter_info.save_chapter_metadata()?;
-        Ok(())
-    })();
-    if let Err(err) = metadata_result {
-        // 元数据写入失败时把目录移回暂存，下一次读取或重试仍可继续完成保存。
-        let _ = tokio::fs::rename(chapter_download_dir, staging_dir).await;
-        if has_backup {
-            let _ = tokio::fs::rename(&backup_dir, chapter_download_dir).await;
-        }
-        return Err(err);
-    }
-    if has_backup {
-        if let Err(err) = tokio::fs::remove_dir_all(&backup_dir).await {
-            tracing::warn!(error = ?err, backup = %backup_dir.display(), "删除旧章节目录备份失败");
-        }
-    }
-    jmcomic_core::utils::invalidate_id_to_dir_map_cache();
-    jmcomic_core::utils::invalidate_comic_chapter_cache();
     state.inventory_cache.invalidate();
+    state.storage_cache.invalidate();
     Ok(())
 }
 

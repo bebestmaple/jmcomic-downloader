@@ -2,7 +2,10 @@
 import { computed, ref, watch } from 'vue'
 import { CategoryRespData, CategorySubRespData, commands } from '../bindings.ts'
 import { useStore } from '../store.ts'
-import { NButton, NIcon, NSpin, useMessage } from 'naive-ui'
+import { NButton } from 'naive-ui/es/button/index'
+import { NIcon } from 'naive-ui/es/icon/index'
+import { NSpin } from 'naive-ui/es/spin/index'
+import { useMessage } from 'naive-ui/es/message/index'
 import { PhDownloadSimple, PhImage } from '@phosphor-icons/vue'
 
 const store = useStore()

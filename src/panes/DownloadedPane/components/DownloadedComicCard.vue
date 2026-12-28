@@ -4,7 +4,11 @@ import { Comic, ComicUpdateStatus, ContinueReadingItem, commands } from '../../.
 import { isChapterLocallyReadable } from '../../../utils/chapter.ts'
 import { useStore } from '../../../store.ts'
 import { PhFilePdf, PhFileZip, PhTrash } from '@phosphor-icons/vue'
-import { NButton, NCheckbox, NIcon, NPopconfirm, useMessage } from 'naive-ui'
+import { NButton } from 'naive-ui/es/button/index'
+import { NCheckbox } from 'naive-ui/es/checkbox/index'
+import { NIcon } from 'naive-ui/es/icon/index'
+import { NPopconfirm } from 'naive-ui/es/popconfirm/index'
+import { useMessage } from 'naive-ui/es/message/index'
 import {
   failedBadgeTitle,
   isCheckFailed,

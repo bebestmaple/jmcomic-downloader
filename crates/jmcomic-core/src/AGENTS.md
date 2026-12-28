@@ -24,6 +24,7 @@
 | `events.rs` | 事件枚举与广播总线 |
 | `logger.rs` | tracing 初始化、文件日志轮转、级别热更新 |
 | `utils.rs` | 元数据扫描、章节可读性判定（`is_supported_image_path` / `directory_has_readable_images`）、章节缓存、自然排序、原子写 |
+| `chapter_storage.rs` | 公共章节最终落盘/替换与离线封面补齐：`finalize_chapter_directory`（按 `ChapterFinalizePolicy` 合并或替换、备份与失败回滚、写漫画/章节元数据、清目录缓存）和 `ensure_comic_cover`（按配置补下载 `cover.jpg`）；下载器与在线阅读共用，禁止各自再写一套替换逻辑 |
 | `test_support.rs` | 仅测试使用的临时 `AppHandle` 夹具 |
 
 ## 修改提示

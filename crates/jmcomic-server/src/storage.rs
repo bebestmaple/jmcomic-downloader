@@ -15,7 +15,7 @@ use jmcomic_core::paths::AppPaths;
 use serde::Serialize;
 use walkdir::WalkDir;
 
-use crate::reader::READER_CACHE_DIR;
+use crate::{online_reader::ONLINE_READING_STAGING_PREFIX, reader::READER_CACHE_DIR};
 
 /// 存储概览缓存有效期。
 const STORAGE_CACHE_TTL_SECS: u64 = 60;
@@ -54,8 +54,10 @@ pub struct DiskUsage {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StorageOverview {
-    /// 已下载漫画目录。
+    /// 已下载漫画目录（不含未读完的在线阅读暂存）。
     pub downloads: StorageBucket,
+    /// 在线阅读暂存目录（未读完章节的 `.在线阅读中-*`）。
+    pub online_staging: StorageBucket,
     /// 导出文件目录。
     pub exports: StorageBucket,
     /// 临时文件目录。
@@ -95,6 +97,43 @@ pub fn dir_stats(root: &Path) -> StorageBucket {
     bucket
 }
 
+/// 统计下载目录中的正式内容与在线阅读暂存目录，二者分开展示且不重复计数。
+fn download_and_staging_stats(root: &Path) -> (StorageBucket, StorageBucket) {
+    if !root.exists() {
+        return (StorageBucket::default(), StorageBucket::default());
+    }
+    let mut downloads = StorageBucket::default();
+    let mut online_staging = StorageBucket::default();
+    for entry in WalkDir::new(root).follow_links(false).into_iter().flatten() {
+        if !entry.file_type().is_file() {
+            continue;
+        }
+        let Ok(metadata) = entry.metadata() else {
+            continue; // coverage-exclude: 遍历期间文件元数据读取失败的防御分支
+        };
+        let is_staging = entry
+            .path()
+            .strip_prefix(root)
+            .ok()
+            .is_some_and(|relative| {
+                relative.components().any(|component| {
+                    component
+                        .as_os_str()
+                        .to_string_lossy()
+                        .starts_with(ONLINE_READING_STAGING_PREFIX)
+                })
+            });
+        let bucket = if is_staging {
+            &mut online_staging
+        } else {
+            &mut downloads
+        };
+        bucket.files += 1;
+        bucket.bytes = bucket.bytes.saturating_add(metadata.len());
+    }
+    (downloads, online_staging)
+}
+
 /// 找到路径本身或最近的已存在上级目录，供磁盘容量探测使用。
 fn existing_probe_path(path: &Path) -> Option<&Path> {
     let mut current = Some(path);
@@ -132,8 +171,10 @@ pub fn disk_usage(path: &Path) -> Option<DiskUsage> {
 pub fn collect_overview(paths: &AppPaths) -> StorageOverview {
     let database_dir = paths.db_path.parent().unwrap_or(&paths.data_dir);
     let reader_cache = paths.data_dir.join(READER_CACHE_DIR);
+    let (downloads, online_staging) = download_and_staging_stats(&paths.download_dir);
     let overview = StorageOverview {
-        downloads: dir_stats(&paths.download_dir),
+        downloads,
+        online_staging,
         exports: dir_stats(&paths.export_dir),
         temp: dir_stats(&paths.temp_dir),
         logs: dir_stats(&paths.logs_dir),
@@ -145,6 +186,7 @@ pub fn collect_overview(paths: &AppPaths) -> StorageOverview {
     };
     let buckets = [
         overview.downloads,
+        overview.online_staging,
         overview.exports,
         overview.temp,
         overview.logs,
@@ -331,6 +373,12 @@ mod tests {
     fn 存储总览汇总所有分区() {
         let server = TestServer::new();
         std::fs::write(server.download_dir().join("漫画.bin"), b"1234").unwrap();
+        let staging_dir = server
+            .download_dir()
+            .join("测试漫画")
+            .join(format!("{ONLINE_READING_STAGING_PREFIX}第1话-abc"));
+        std::fs::create_dir_all(&staging_dir).unwrap();
+        std::fs::write(staging_dir.join("0001.jpg"), b"123").unwrap();
         std::fs::write(server.export_dir().join("导出.pdf"), b"123").unwrap();
         std::fs::write(server.paths.temp_dir.join("临时.zip"), b"12").unwrap();
         std::fs::write(server.paths.logs_dir.join("app.log"), b"1").unwrap();
@@ -340,6 +388,10 @@ mod tests {
 
         let overview = collect_overview(&server.paths);
         assert_eq!(overview.downloads, StorageBucket { bytes: 4, files: 1 });
+        assert_eq!(
+            overview.online_staging,
+            StorageBucket { bytes: 3, files: 1 }
+        );
         assert_eq!(overview.exports, StorageBucket { bytes: 3, files: 1 });
         assert_eq!(overview.temp, StorageBucket { bytes: 2, files: 1 });
         assert_eq!(overview.logs, StorageBucket { bytes: 1, files: 1 });
@@ -349,6 +401,7 @@ mod tests {
         assert_eq!(
             overview.total_bytes,
             overview.downloads.bytes
+                + overview.online_staging.bytes
                 + overview.exports.bytes
                 + overview.temp.bytes
                 + overview.logs.bytes
@@ -359,6 +412,7 @@ mod tests {
         assert_eq!(
             overview.total_files,
             overview.downloads.files
+                + overview.online_staging.files
                 + overview.exports.files
                 + overview.temp.files
                 + overview.logs.files
@@ -372,6 +426,7 @@ mod tests {
         assert!(disk.available_percent <= 100);
         let json = serde_json::to_value(&overview).unwrap();
         assert_eq!(json["readerCache"]["bytes"], 5);
+        assert_eq!(json["onlineStaging"]["bytes"], 3);
         assert!(json["totalBytes"].as_u64().unwrap() > 0);
         assert!(json["disk"]["totalBytes"].as_u64().unwrap() > 0);
     }

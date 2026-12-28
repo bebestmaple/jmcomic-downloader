@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { h } from 'vue'
 import { flushPromises, mount } from '@vue/test-utils'
-import { NMessageProvider } from 'naive-ui'
+import { NMessageProvider } from 'naive-ui/es/message/index'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import LoginView from './LoginView.vue'
 import { commands } from './bindings.ts'

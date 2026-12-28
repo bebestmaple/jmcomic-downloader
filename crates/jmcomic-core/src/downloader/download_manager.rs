@@ -37,6 +37,8 @@ pub struct DownloadManager {
     /// 同一本漫画的多个章节可能同时开始下载，用按漫画ID区分的锁避免重复请求同一张封面；
     /// 不同漫画之间不互相阻塞，避免批量下载收藏夹时封面请求被全局串行化。
     pub cover_locks: parking_lot::Mutex<HashMap<i64, Arc<Mutex<()>>>>,
+    /// 按章节 ID 区分的章节落盘锁，下载器与在线阅读共用，避免同时替换同一章节目录。
+    pub chapter_finalize_locks: parking_lot::Mutex<HashMap<i64, Arc<Mutex<()>>>>,
     /// 每秒字节数。
     pub byte_per_sec: Arc<AtomicU64>,
     /// 下载任务列表。
@@ -63,6 +65,7 @@ impl DownloadManager {
             chapter_limit: std::sync::atomic::AtomicUsize::new(chapter_concurrency),
             img_limit: std::sync::atomic::AtomicUsize::new(img_concurrency),
             cover_locks: parking_lot::Mutex::new(HashMap::new()),
+            chapter_finalize_locks: parking_lot::Mutex::new(HashMap::new()),
             byte_per_sec: Arc::new(AtomicU64::new(0)),
             download_tasks: RwLock::new(HashMap::new()),
         };
@@ -111,6 +114,15 @@ impl DownloadManager {
         self.cover_locks
             .lock()
             .entry(comic_id)
+            .or_insert_with(|| Arc::new(Mutex::new(())))
+            .clone()
+    }
+
+    /// 获取指定章节的落盘锁，下载与在线阅读写同一章节目录前必须持有该锁。
+    pub fn chapter_finalize_lock(&self, chapter_id: i64) -> Arc<Mutex<()>> {
+        self.chapter_finalize_locks
+            .lock()
+            .entry(chapter_id)
             .or_insert_with(|| Arc::new(Mutex::new(())))
             .clone()
     }

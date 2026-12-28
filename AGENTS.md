@@ -8,7 +8,7 @@
 
 - 后端：Rust + Axum + SQLite，负责登录认证、JM 上游请求、下载调度、导出、库存扫描和阅读接口。
 - 前端：Vue 3 + Pinia + Naive UI + UnoCSS，构建为纯静态资源，由后端同源提供。
-- 部署：Docker / Docker Compose，目标环境是低配 NAS 或个人服务器，支持 amd64 / arm64。
+- 部署：Docker / Docker Compose，目标环境是低配 NAS 或个人服务器；发布镜像默认构建 linux/amd64，arm64 可按需手动触发多架构构建或本地构建。
 
 桌面版已移除，不依赖 Tauri；浏览器通过 HTTP API 与 SSE 使用全部功能。
 
@@ -75,13 +75,13 @@
 - 默认端口 `9063`；`SERVER_ADDR` 优先级高于 `PORT`。
 - 容器入口按 `PUID`/`PGID` 修正 `/data` 属主后降权运行；`auto` 只做浅层检查，避免每次启动遍历整库；`DATA_CHOWN=never` 可跳过。
 - `LOW_RESOURCE_MODE=true`（或 `1/yes/on`）会在配置加载与保存归一化后套用低配预设（`Config::apply_low_resource_preset`）：收敛并发、关闭转码、限制缓存与更新检查频率，且不会放大用户已设得更保守的值。
-- 镜像发布到 GHCR，支持 amd64/arm64；CI 对纯 Markdown 变更走 `paths-ignore`，紧急跳过可用 `[skip ci]`。
+- 镜像发布到 GHCR：`Publish.yml` 通过 `workflow_run` 等待 `CI` 成功且来源是分支 push 后才发布（PR 的 CI 不触发），`v*` 标签与 `workflow_dispatch` 也可触发；默认仅 `linux/amd64`，需要 arm64 时手动指定 `platforms=linux/amd64,linux/arm64`。CI 对纯 Markdown 变更走 `paths-ignore`。
 - 当前主线是 `reader` 分支；`main`、`web` 是历史分支，不要在新功能上并行维护三套实现。
 
 ### 当前状态
 
 - 项目由 Tauri 桌面版改造而来；桌面壳、Tauri 命令和前端直连调用已移除，不要恢复。
-- `reader` 分支已具备：Web 登录、SQLite 配置与任务持久化、搜索/推荐/书架续读/收藏/每周、章节下载、CBZ/PDF 导出、库存扫描与删除（章节/整本/批量）、目录与 CBZ/ZIP 阅读、未下载章节在线阅读（边读边保存到下载目录、整章自动转正式已下载、书架可续读）、已下载漫画更新检查（只标注不下载）、存储概览（缓存 + 磁盘余量与低空间预警）、CSP 安全头、带 SHA-256 校验的备份与 `restore-backup` 命令、`LOW_RESOURCE_MODE` 低配预设、Playwright 冒烟与 Webtoon 接缝视觉回归、SSE 进度、Docker/GHCR 发布和完整目录文档。
+- `reader` 分支已具备：Web 登录、SQLite 配置与任务持久化、搜索/推荐/书架续读/收藏/每周、章节下载、CBZ/PDF 导出、库存扫描与删除（章节/整本/批量）、目录与 CBZ/ZIP 阅读、未下载章节在线阅读（边读边保存到下载目录、整章自动转正式已下载并补齐离线封面、书架可续读）、已下载漫画更新检查（只标注不下载）、存储概览（缓存、在线阅读暂存分区 + 磁盘余量与低空间预警）、CSP 安全头、带 SHA-256 校验的备份与 `restore-backup` 命令、`LOW_RESOURCE_MODE` 低配预设、Playwright 冒烟与 Webtoon 接缝视觉回归、SSE 进度、Docker/GHCR 发布和完整目录文档。
 - 质量目标是 99% 覆盖率；新增或修改逻辑必须补测试，不要以“历史代码没测”为理由跳过。前端用 `pnpm test`（Vitest，纯逻辑测试默认 node 环境；需要挂载组件的测试在文件首行写 `// @vitest-environment happy-dom`，用 `@vue/test-utils` 并 mock `bindings.ts`），后端用 `cargo test --workspace`。
 - 后端覆盖率门禁为 `mkdir -p target/coverage && cargo llvm-cov --workspace --lcov --output-path target/coverage/lcov.info --ignore-run-fail && python3 scripts/coverage_gate.py target/coverage/lcov.info --min 99`。统计口径排除 `test_support.rs` 测试夹具；确实不可达的防御分支（锁中毒、并发竞态、平台专属分支、日志宏多行续行、测试专用断言等）可在行尾加 `// coverage-exclude: 原因` 标注，禁止用它掩盖可测逻辑，能补测试的优先补测试。
 - 明确不做：多用户、文件浏览、桌面端、元数据入库、内置 HTTPS、AVIF 服务端编码。

@@ -5,7 +5,10 @@ import { commands } from '../../../bindings.ts'
 import type { StorageOverview } from '../../../bindings.ts'
 import { formatBytes } from '../../../utils/formatBytes.ts'
 import { logout } from '../../../auth.ts'
-import { NButton, NInput, NInputNumber, useMessage } from 'naive-ui'
+import { NButton } from 'naive-ui/es/button/index'
+import { NInput } from 'naive-ui/es/input/index'
+import { NInputNumber } from 'naive-ui/es/input-number/index'
+import { useMessage } from 'naive-ui/es/message/index'
 import SettingField from './SettingField.vue'
 
 const store = useStore()
@@ -116,7 +119,7 @@ async function logoutSession() {
       <SettingField
         class="w-full sm:max-w-[440px]"
         label="孤儿临时目录保留小时"
-        hint="崩溃或异常退出后遗留的 .下载中-* 目录保留时间">
+        hint="未读完的 .在线阅读中-* 暂存及异常遗留的 .下载中-* 目录保留时间">
         <n-input-number
           v-model:value="store.config.orphanTempRetentionHours"
           size="small"
@@ -198,6 +201,11 @@ async function logoutSession() {
           <div class="text-xs text-gray-500">{{ storage.downloads.files }} 个文件</div>
         </div>
         <div class="rounded border border-gray-200 px-2 py-1.5 dark:border-gray-700">
+          <div class="text-xs text-gray-500">在线阅读暂存</div>
+          <div class="text-sm font-medium">{{ formatBytes(storage.onlineStaging.bytes) }}</div>
+          <div class="text-xs text-gray-500">{{ storage.onlineStaging.files }} 个文件</div>
+        </div>
+        <div class="rounded border border-gray-200 px-2 py-1.5 dark:border-gray-700">
           <div class="text-xs text-gray-500">导出文件</div>
           <div class="text-sm font-medium">{{ formatBytes(storage.exports.bytes) }}</div>
           <div class="text-xs text-gray-500">{{ storage.exports.files }} 个文件</div>
@@ -261,7 +269,7 @@ async function logoutSession() {
         </div>
       </div>
       <div class="mt-1 text-xs text-gray-500">
-        “清理过期缓存”会按上方保留策略删除过期导出、临时文件、日志和阅读缓存，不影响已下载漫画。统计结果缓存 60 秒，清理缓存或删除漫画后会立即刷新。
+        “清理过期缓存”会按上方保留策略删除过期导出、临时文件、日志和阅读缓存，不影响已下载漫画；未读完的在线阅读暂存超过保留时间后会按孤儿临时目录清理。统计结果缓存 60 秒，清理缓存、删除漫画或在线阅读整章落盘后会立即刷新。
       </div>
     </div>
 

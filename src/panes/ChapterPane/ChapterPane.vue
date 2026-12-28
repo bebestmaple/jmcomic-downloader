@@ -5,7 +5,10 @@ import { isChapterLocallyReadable } from '../../utils/chapter.ts'
 import { useStore } from '../../store.ts'
 import ChapterDownloadPanel from './components/ChapterDownloadPanel.vue'
 import ChapterExportPanel from './components/ChapterExportPanel.vue'
-import { NButton, NEmpty, NIcon, useMessage } from 'naive-ui'
+import { NButton } from 'naive-ui/es/button/index'
+import { NEmpty } from 'naive-ui/es/empty/index'
+import { NIcon } from 'naive-ui/es/icon/index'
+import { useMessage } from 'naive-ui/es/message/index'
 import { PhArrowLeft } from '@phosphor-icons/vue'
 
 /** 章节面板模式：下载或导出。 */

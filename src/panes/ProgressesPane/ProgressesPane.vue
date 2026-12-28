@@ -1,7 +1,9 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { PhGearSix, PhHardDrives } from '@phosphor-icons/vue'
-import { NButton, NIcon, NTabPane, NTabs } from 'naive-ui'
+import { NButton } from 'naive-ui/es/button/index'
+import { NIcon } from 'naive-ui/es/icon/index'
+import { NTabPane, NTabs } from 'naive-ui/es/tabs/index'
 import { useStore } from '../../store.ts'
 import UncompletedProgresses from './components/UncompletedProgresses.vue'
 import CompletedProgresses from './components/CompletedProgresses.vue'

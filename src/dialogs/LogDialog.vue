@@ -1,17 +1,14 @@
 <script setup lang="tsx">
 import { commands, events, JsonValue, LogLevel, LogMetadata } from '../bindings.ts'
-import {
-  NButton,
-  NCheckbox,
-  NDialog,
-  NInput,
-  NInputGroup,
-  NModal,
-  NSelect,
-  NTag,
-  useNotification,
-  NIcon,
-} from 'naive-ui'
+import { NButton } from 'naive-ui/es/button/index'
+import { NCheckbox } from 'naive-ui/es/checkbox/index'
+import { NDialog } from 'naive-ui/es/dialog/index'
+import { NInput, NInputGroup } from 'naive-ui/es/input/index'
+import { NModal } from 'naive-ui/es/modal/index'
+import { NSelect } from 'naive-ui/es/select/index'
+import { NTag } from 'naive-ui/es/tag/index'
+import { useNotification } from 'naive-ui/es/notification/index'
+import { NIcon } from 'naive-ui/es/icon/index'
 import {
   computed,
   defineComponent,

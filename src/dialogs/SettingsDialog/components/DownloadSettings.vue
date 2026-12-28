@@ -1,7 +1,12 @@
 <script setup lang="ts">
 import { ref, watch } from 'vue'
 import { useStore } from '../../../store.ts'
-import { NCheckbox, NInput, NInputNumber, NRadio, NRadioButton, NRadioGroup, NTooltip, useMessage } from 'naive-ui'
+import { NCheckbox } from 'naive-ui/es/checkbox/index'
+import { NInput } from 'naive-ui/es/input/index'
+import { NInputNumber } from 'naive-ui/es/input-number/index'
+import { NRadio, NRadioButton, NRadioGroup } from 'naive-ui/es/radio/index'
+import { NTooltip } from 'naive-ui/es/tooltip/index'
+import { useMessage } from 'naive-ui/es/message/index'
 import SettingField from './SettingField.vue'
 
 const store = useStore()

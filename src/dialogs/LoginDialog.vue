@@ -1,7 +1,13 @@
 <script setup lang="ts">
 import { ref } from 'vue'
 import { commands } from '../bindings.ts'
-import { NButton, NCheckbox, NDialog, NForm, NModal, NTooltip, useMessage } from 'naive-ui'
+import { NButton } from 'naive-ui/es/button/index'
+import { NCheckbox } from 'naive-ui/es/checkbox/index'
+import { NDialog } from 'naive-ui/es/dialog/index'
+import { NForm } from 'naive-ui/es/form/index'
+import { NModal } from 'naive-ui/es/modal/index'
+import { NTooltip } from 'naive-ui/es/tooltip/index'
+import { useMessage } from 'naive-ui/es/message/index'
 import FloatLabelInput from '../components/FloatLabelInput.vue'
 import { useStore } from '../store.ts'
 

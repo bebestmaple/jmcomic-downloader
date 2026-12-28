@@ -1,7 +1,10 @@
 <script setup lang="ts">
 import { ref } from 'vue'
 import { useStore } from '../../store.ts'
-import { NDialog, NTabs, NTabPane, NModal, NSelect } from 'naive-ui'
+import { NDialog } from 'naive-ui/es/dialog/index'
+import { NTabs, NTabPane } from 'naive-ui/es/tabs/index'
+import { NModal } from 'naive-ui/es/modal/index'
+import { NSelect } from 'naive-ui/es/select/index'
 import DownloadSettings from './components/DownloadSettings.vue'
 import NetworkSettings from './components/NetworkSettings.vue'
 import ExportSettings from './components/ExportSettings.vue'

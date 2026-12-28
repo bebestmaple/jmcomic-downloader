@@ -78,7 +78,7 @@
 </template>
 
 <script setup lang="ts">
-import { NDrawer, NDrawerContent } from 'naive-ui'
+import { NDrawer, NDrawerContent } from 'naive-ui/es/drawer/index'
 import { PhGearSix, PhInfo, PhSignOut, PhScroll } from '@phosphor-icons/vue'
 import type { CurrentTabName } from '../types.ts'
 import { MOBILE_SECONDARY_ITEMS } from './navItems.ts'

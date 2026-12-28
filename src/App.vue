@@ -5,14 +5,12 @@ import LoginView from './LoginView.vue'
 import { commands } from './bindings.ts'
 import { useStore } from './store.ts'
 import appIcon from './assets/icon.png'
-import {
-  GlobalThemeOverrides,
-  NConfigProvider,
-  NMessageProvider,
-  NModalProvider,
-  NNotificationProvider,
-  NSpin,
-} from 'naive-ui'
+import { NConfigProvider } from 'naive-ui/es/config-provider/index'
+import { NMessageProvider } from 'naive-ui/es/message/index'
+import { NModalProvider } from 'naive-ui/es/modal/index'
+import { NNotificationProvider } from 'naive-ui/es/notification/index'
+import { NSpin } from 'naive-ui/es/spin/index'
+import type { GlobalThemeOverrides } from 'naive-ui/es/config-provider/index'
 
 const themeOverrides: GlobalThemeOverrides = {
   common: {

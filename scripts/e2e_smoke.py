@@ -391,6 +391,7 @@ def smoke_desktop(browser, base_url: str, username: str, password: str, download
     page.get_by_text("服务端", exact=True).last.click()
     page.get_by_text("存储占用").wait_for(timeout=10000)
     page.get_by_text("下载漫画").first.wait_for(timeout=10000)
+    page.get_by_text("在线阅读暂存").first.wait_for(timeout=10000)
     page.get_by_role("button", name="清理过期缓存").click()
     page.get_by_text("清理完成").first.wait_for(timeout=15000)
 

@@ -65,7 +65,7 @@ docker pull ghcr.io/bebestmaple/jmcomic-downloader:latest
 | `reader` | `reader` 分支最新提交 |
 | `sha-a1b2c3d` | 单个提交，用于精确回滚 |
 
-镜像同时发布 `amd64` 与 `arm64`。包还是私有时需要先 `docker login ghcr.io`，或把包可见性改成 Public，详细步骤见部署手册。
+镜像默认只构建 `linux/amd64`（降低低配 Runner 的构建时间）；需要 `arm64` 时可在 Actions 手动触发 `Publish Docker Image` 并把 `platforms` 填为 `linux/amd64,linux/arm64`，或本地构建。包还是私有时需要先 `docker login ghcr.io`，或把包可见性改成 Public，详细步骤见部署手册。
 
 大陆访问 GHCR 较慢时，可以设置 `JMCOMIC_IMAGE` 指向自己的镜像仓库，或直接本地构建：
 
@@ -83,7 +83,7 @@ export CARGO_MIRROR=
 docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build
 ```
 
-Dockerfile 使用 BuildKit 缓存 Cargo 依赖和 pnpm 包；需要 Docker 23+（默认启用 BuildKit）。多架构构建时前端只构建一次，Rust target 缓存按架构隔离。GitHub Actions 的 `CI` 工作流只验证构建，`Publish Docker Image` 工作流负责推送到 GHCR：`main` / `reader` 分支推送发布分支标签和 sha 标签，`v*` 标签推送发布正式版本与 `latest`，两者都是 amd64/arm64 双架构。
+Dockerfile 使用 BuildKit 缓存 Cargo 依赖和 pnpm 包；需要 Docker 23+（默认启用 BuildKit）。多架构构建时前端只构建一次，Rust target 缓存按架构隔离。GitHub Actions 的 `CI` 工作流只验证构建，`Publish Docker Image` 工作流在 `CI` 成功后负责推送到 GHCR（PR 触发的 CI 不发布）：`main` / `reader` 分支发布分支标签和 sha 标签，`v*` 标签推送发布正式版本与 `latest`；默认仅 `linux/amd64`，可手动触发指定 `platforms` 追加 `linux/arm64`。
 
 ### 4. 数据目录
 

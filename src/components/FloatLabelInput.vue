@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed, ref, useTemplateRef } from 'vue'
-import { InputProps, NEl, NInput } from 'naive-ui'
+import { NEl } from 'naive-ui/es/element/index'
+import { NInput } from 'naive-ui/es/input/index'
+import type { InputProps } from 'naive-ui/es/input/index'
 
 const props = withDefaults(
   defineProps<{

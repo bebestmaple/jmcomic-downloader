@@ -2,7 +2,12 @@
 import { ref } from 'vue'
 import { commands } from './bindings.ts'
 import type { CurrentUser } from './bindings.ts'
-import { NAlert, NButton, NForm, NFormItem, NIcon, NInput, useMessage } from 'naive-ui'
+import { NAlert } from 'naive-ui/es/alert/index'
+import { NButton } from 'naive-ui/es/button/index'
+import { NForm, NFormItem } from 'naive-ui/es/form/index'
+import { NIcon } from 'naive-ui/es/icon/index'
+import { NInput } from 'naive-ui/es/input/index'
+import { useMessage } from 'naive-ui/es/message/index'
 import { PhLockKey, PhUser } from '@phosphor-icons/vue'
 import appIcon from './assets/icon.png'
 

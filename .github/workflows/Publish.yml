@@ -1,8 +1,14 @@
 name: Publish Docker Image
 
-# 标签推送发正式版本（semver + latest），分支推送发分支镜像和 sha 镜像，
-# 便于自托管用户不做本地构建就直接拉取试用。
+# 分支镜像只在 CI 成功后才发布，避免推送未通过检查的镜像；
+# 标签推送发正式版本（semver + latest），也支持手动触发。当前默认只构建 amd64，降低低配 CI 成本。
 on:
+  workflow_run:
+    workflows: ["CI"]
+    types: [completed]
+    branches:
+      - main
+      - reader
   workflow_dispatch:
     inputs:
       tag:
@@ -10,35 +16,38 @@ on:
         required: false
         type: string
       platforms:
-        description: 目标架构，逗号分隔
+        description: 目标架构，逗号分隔（默认仅 linux/amd64）
         required: false
-        default: linux/amd64,linux/arm64
+        default: linux/amd64
         type: string
   push:
-    branches:
-      - main
-      - reader
     tags:
       - "v*"
 
 concurrency:
-  group: publish-${{ github.ref }}
+  group: publish-${{ github.event.workflow_run.head_branch || github.ref }}
   # 分支镜像追最新提交，旧构建没有保留价值；标签发布一律等它跑完，避免出现半个 release。
-  cancel-in-progress: ${{ github.ref_type == 'branch' }}
+  cancel-in-progress: ${{ github.event_name == 'workflow_run' || github.ref_type == 'branch' }}
 
 env:
   REGISTRY: ghcr.io
   IMAGE_NAME: ${{ github.repository }}
+  TARGET_REF: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_branch || github.ref_name }}
+  TARGET_SHA: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || github.sha }}
 
 jobs:
   build-and-push:
     name: 构建并推送镜像
     runs-on: ubuntu-latest
+    # workflow_run 也可能由 PR 的 CI 触发，这里只接受普通分支 push 且 CI 成功的运行。
+    if: ${{ github.event_name != 'workflow_run' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push') }}
     permissions:
       contents: read
       packages: write
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TARGET_SHA }}
 
       - uses: docker/setup-qemu-action@v3
       - uses: docker/setup-buildx-action@v3
@@ -50,42 +59,53 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: 计算版本号
+      - name: 计算镜像版本与标签
         id: version
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          EXTRA_TAG: ${{ inputs.tag }}
         run: |
-          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
-            echo "value=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
+          set -euo pipefail
+          image="${REGISTRY}/${IMAGE_NAME}"
+          tags=()
+          if [ "${REF_TYPE}" = "tag" ] && [ "${EVENT_NAME}" != "workflow_run" ]; then
+            version="${REF_NAME#v}"
+            tags+=("${image}:${version}")
+            if [[ "${version}" =~ ^([0-9]+)\.([0-9]+)\. ]]; then
+              tags+=("${image}:${BASH_REMATCH[1]}.${BASH_REMATCH[2]}")
+            fi
+            tags+=("${image}:latest")
           else
-            echo "value=${GITHUB_REF_NAME}-${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+            short_sha="${TARGET_SHA:0:7}"
+            version="${TARGET_REF}-${short_sha}"
+            tags+=("${image}:${TARGET_REF}" "${image}:sha-${short_sha}")
           fi
-
-      - name: 生成镜像元数据
-        id: meta
-        uses: docker/metadata-action@v5
-        with:
-          images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
-          tags: |
-            type=semver,pattern={{version}}
-            type=semver,pattern={{major}}.{{minor}}
-            type=ref,event=branch
-            type=sha,format=short,prefix=sha-
-            type=raw,value=latest,enable=${{ github.ref_type == 'tag' }}
-            type=raw,value=${{ inputs.tag || 'manual' }},enable=${{ inputs.tag != '' }}
+          if [ -n "${EXTRA_TAG}" ]; then
+            tags+=("${image}:${EXTRA_TAG}")
+          fi
+          {
+            echo "version=${version}"
+            echo "tags<<EOF"
+            printf '%s\n' "${tags[@]}"
+            echo "EOF"
+          } >> "${GITHUB_OUTPUT}"
 
       - name: 构建并推送镜像
         uses: docker/build-push-action@v6
         with:
           context: .
-          # 分支推送默认出 amd64 + arm64；只想快速验证时可手动触发并只填 linux/amd64。
-          platforms: ${{ inputs.platforms || 'linux/amd64,linux/arm64' }}
+          # 默认只构建 linux/amd64；需要 arm64 时手动触发并填写 platforms 输入。
+          platforms: ${{ inputs.platforms || 'linux/amd64' }}
           push: true
-          tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
+          tags: ${{ steps.version.outputs.tags }}
           # 关闭 provenance/SBOM：部分 NAS 上的旧版 Docker 不认识附加清单，会直接报错。
           provenance: false
           sbom: false
           build-args: |
-            APP_VERSION=${{ steps.version.outputs.value }}
+            APP_VERSION=${{ steps.version.outputs.version }}
             REGISTRY=docker.io
             APT_MIRROR=deb.debian.org
             NPM_REGISTRY=https://registry.npmjs.org

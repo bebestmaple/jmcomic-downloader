@@ -994,6 +994,12 @@ async fn 在线阅读边看边保存到下载目录并支持磁盘缓存() {
     let _guard = pin_image_base(&mock.site);
     let cookie = mock.login_cookie().await;
     assert!(mock.download_dir().read_dir().unwrap().next().is_none());
+    {
+        use jmcomic_core::extensions::AppHandleExt;
+        let mut config = mock.state().app.get_config().read().clone();
+        config.should_download_cover = true;
+        mock.state().app.replace_config(config);
+    }
     let comic_detail = GetComicRespData {
         id: 901,
         name: "在线阅读测试漫画".to_string(),
@@ -1144,6 +1150,11 @@ async fn 在线阅读边看边保存到下载目录并支持磁盘缓存() {
     );
     assert!(chapter_dir.join("章节元数据.json").is_file());
     assert!(comic_dir.join("元数据.json").is_file());
+    assert!(
+        comic_dir.join("cover.jpg").is_file(),
+        "整章转正式下载后应补齐离线封面"
+    );
+    assert_eq!(mock.site.count("/media/albums/901.jpg"), 1);
     let inventory = mock.get("/api/v1/downloaded", &cookie).await.json();
     let comics = inventory.as_array().unwrap();
     assert_eq!(comics.len(), 1);
@@ -1215,6 +1226,11 @@ async fn 在线阅读边看边保存到下载目录并支持磁盘缓存() {
     assert!(partial_dir.join("0002.png").is_file());
     assert!(partial_dir.join("0003.gif").is_file());
     assert!(partial_dir.join("章节元数据.json").is_file());
+    assert_eq!(
+        mock.site.count("/media/albums/901.jpg"),
+        1,
+        "已有封面不应重复下载"
+    );
     let replacing_dirs: Vec<String> = std::fs::read_dir(&comic_dir)
         .unwrap()
         .filter_map(Result::ok)

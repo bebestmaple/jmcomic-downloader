@@ -1,7 +1,10 @@
 <script setup lang="ts">
 import { ref, watch } from 'vue'
 import { useStore } from '../../../store.ts'
-import { NInput, NInputNumber, NRadioButton, NRadioGroup, useMessage } from 'naive-ui'
+import { NInput } from 'naive-ui/es/input/index'
+import { NInputNumber } from 'naive-ui/es/input-number/index'
+import { NRadioButton, NRadioGroup } from 'naive-ui/es/radio/index'
+import { useMessage } from 'naive-ui/es/message/index'
 import SettingField from './SettingField.vue'
 
 const store = useStore()

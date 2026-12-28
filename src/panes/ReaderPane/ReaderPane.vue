@@ -3,20 +3,18 @@ import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } 
 import { commands, type Comic, type PageInfo, type PageList } from '../../bindings.ts'
 import { fetchChapterPages, isChapterLocallyReadable } from '../../utils/chapter.ts'
 import { useStore } from '../../store.ts'
-import {
-  darkTheme,
-  NButton,
-  NCheckbox,
-  NConfigProvider,
-  NIcon,
-  NInputNumber,
-  NSelect,
-  NSlider,
-  NSpin,
-  NSwitch,
-  useMessage,
-  type GlobalThemeOverrides,
-} from 'naive-ui'
+import { darkTheme } from 'naive-ui/es/themes/dark'
+import { NConfigProvider } from 'naive-ui/es/config-provider/index'
+import { NButton } from 'naive-ui/es/button/index'
+import { NCheckbox } from 'naive-ui/es/checkbox/index'
+import { NIcon } from 'naive-ui/es/icon/index'
+import { NInputNumber } from 'naive-ui/es/input-number/index'
+import { NSelect } from 'naive-ui/es/select/index'
+import { NSlider } from 'naive-ui/es/slider/index'
+import { NSpin } from 'naive-ui/es/spin/index'
+import { NSwitch } from 'naive-ui/es/switch/index'
+import { useMessage } from 'naive-ui/es/message/index'
+import type { GlobalThemeOverrides } from 'naive-ui/es/config-provider/index'
 import { PhArrowLeft, PhArrowsOut, PhCaretLeft, PhCaretRight, PhCheckCircle, PhGearSix, PhMoon, PhSkipBack, PhSkipForward, PhSun, PhX } from '@phosphor-icons/vue'
 import { readerTapAction, type ReaderTapAction } from './readerGestures.ts'
 import { ImagePrefetchQueue, type PrefetchRequest } from './imagePrefetchQueue.ts'

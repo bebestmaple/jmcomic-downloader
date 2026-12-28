@@ -2,7 +2,10 @@
 import { computed, onMounted, ref } from 'vue'
 import { useStore } from '../store.ts'
 import { commands, DownloadAllFavoritesEvent, events } from '../bindings.ts'
-import { MessageReactive, NButton, NPopconfirm, useMessage } from 'naive-ui'
+import { NButton } from 'naive-ui/es/button/index'
+import { NPopconfirm } from 'naive-ui/es/popconfirm/index'
+import { useMessage } from 'naive-ui/es/message/index'
+import type { MessageReactive } from 'naive-ui/es/message/index'
 
 const store = useStore()
 

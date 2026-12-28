@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { NEmpty } from 'naive-ui'
+import { NEmpty } from 'naive-ui/es/empty/index'
 import { useStore } from '../../../store.ts'
 import type { ProgressData } from '../../../types.ts'
 

@@ -534,7 +534,7 @@ export type StorageBucket = { bytes: number; files: number }
 /** 下载目录所在文件系统的容量信息。 */
 export type DiskUsage = { totalBytes: number; availableBytes: number; usedBytes: number; availablePercent: number; lowSpace: boolean }
 /** 各数据目录的存储占用总览。 */
-export type StorageOverview = { downloads: StorageBucket; exports: StorageBucket; temp: StorageBucket; logs: StorageBucket; readerCache: StorageBucket; database: StorageBucket; secrets: StorageBucket; totalBytes: number; totalFiles: number; disk?: DiskUsage | null }
+export type StorageOverview = { downloads: StorageBucket; onlineStaging: StorageBucket; exports: StorageBucket; temp: StorageBucket; logs: StorageBucket; readerCache: StorageBucket; database: StorageBucket; secrets: StorageBucket; totalBytes: number; totalFiles: number; disk?: DiskUsage | null }
 /** 删除本地库存后的释放统计。 */
 export type DeleteDownloadResult = { freedBytes: number; freedFiles: number }
 /** 手动清理结果统计。 */

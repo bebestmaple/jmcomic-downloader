@@ -11,7 +11,7 @@ use std::{
 
 use crate::app::AppHandle;
 use crate::events::Event;
-use eyre::{eyre, OptionExt, WrapErr};
+use eyre::{eyre, OptionExt};
 use tokio::{
     sync::{watch, OwnedSemaphorePermit},
     task::JoinSet,
@@ -21,10 +21,10 @@ use tracing::{instrument, Instrument};
 
 use crate::{
     chapter_media::fetch_chapter_image_specs,
+    chapter_storage::{ensure_comic_cover, finalize_chapter_directory, ChapterFinalizePolicy},
     downloader::{download_img_task::DownloadImgTask, download_task_state::DownloadTaskState},
     events::DownloadEvent,
     extensions::{AppHandleExt, EyreReportToMessage},
-    jm_client::cover_url,
     task::TaskRecord,
     types::{ChapterInfo, Comic},
 };
@@ -202,18 +202,15 @@ impl DownloadTask {
             return;
         }
 
-        let should_download_cover = self.app.get_config().read().should_download_cover;
-        if should_download_cover {
-            if let Err(err) = self.download_cover().await {
-                let err_title = "下载封面失败";
-                let message = err.to_message();
-                tracing::error!(err_title, message);
+        if let Err(err) = ensure_comic_cover(&self.app, &self.comic).await {
+            let err_title = "下载封面失败";
+            let message = err.to_message();
+            tracing::error!(err_title, message);
 
-                self.set_state(DownloadTaskState::Failed);
-                self.emit_download_task_update_event();
+            self.set_state(DownloadTaskState::Failed);
+            self.emit_download_task_update_event();
 
-                return;
-            }
+            return;
         }
 
         let Some(urls_with_block_num) = self.get_urls_with_block_num(chapter_id).await else {
@@ -259,21 +256,37 @@ impl DownloadTask {
             return;
         }
 
-        if let Err(err) = self.rename_temp_download_dir(&temp_download_dir).await {
-            let err_title = "保存下载目录失败";
-            let message = err.to_message();
-            tracing::error!(err_title, message);
+        match finalize_chapter_directory(
+            &self.app,
+            &self.comic,
+            &self.chapter_info,
+            &temp_download_dir,
+            ChapterFinalizePolicy::Replace,
+        )
+        .await
+        {
+            Ok(true) => {}
+            Ok(false) => {
+                let err_title = "保存下载目录失败";
+                let message =
+                    eyre!("临时下载目录 `{}` 不存在", temp_download_dir.display()).to_message();
+                tracing::error!(err_title, message);
 
-            self.set_state(DownloadTaskState::Failed);
-            self.emit_download_task_update_event();
+                self.set_state(DownloadTaskState::Failed);
+                self.emit_download_task_update_event();
 
-            return;
-        }
+                return;
+            }
+            Err(err) => {
+                let err_title = "保存下载目录失败";
+                let message = err.to_message();
+                tracing::error!(err_title, message);
 
-        if let Err(err) = self.chapter_info.save_chapter_metadata() {
-            let err_title = "保存章节元数据失败";
-            let message = err.to_message();
-            tracing::error!(err_title, message);
+                self.set_state(DownloadTaskState::Failed);
+                self.emit_download_task_update_event();
+
+                return;
+            }
         }
 
         self.sleep_between_chapter().await;
@@ -281,40 +294,6 @@ impl DownloadTask {
 
         self.set_state(DownloadTaskState::Completed);
         self.emit_download_task_update_event();
-    }
-
-    #[instrument(level = "error", skip_all)]
-    /// 下载并保存漫画封面。
-    async fn download_cover(&self) -> eyre::Result<()> {
-        let cover_path = self.comic.get_cover_path().wrap_err("获取封面路径失败")?;
-
-        // 同一本漫画的多个章节可能同时开始，串行化封面检查与下载，
-        // 避免并发请求同一张封面，也避免重复写入同一个文件。
-        let download_manager = self.app.get_download_manager();
-        let cover_lock = download_manager.cover_lock(self.comic.id);
-        let _cover_guard = cover_lock.lock().await;
-
-        // 同一本漫画的每个章节都会走到这里，封面已经存在时直接跳过，
-        // 避免批量下载时每个章节都重复下载并写入同一张封面。
-        if std::fs::metadata(&cover_path).is_ok_and(|metadata| metadata.len() > 0) {
-            tracing::trace!("封面已存在，跳过下载");
-            return Ok(());
-        }
-
-        let comic_id = self.comic.id;
-        let url = cover_url(comic_id);
-
-        let (img_data, _format) = self
-            .app
-            .get_jm_client()
-            .get_img_data_and_format(&url)
-            .await
-            .wrap_err(format!("下载图片`{url}`失败"))?;
-
-        crate::utils::write_file_atomically(&cover_path, img_data)
-            .wrap_err(format!("保存图片`{}`失败", cover_path.display()))?;
-
-        Ok(())
     }
 
     #[instrument(level = "error", skip_all)]
@@ -351,68 +330,6 @@ impl DownloadTask {
         tracing::trace!("创建临时下载目录成功");
 
         Some(temp_download_dir)
-    }
-
-    #[instrument(level = "error", skip_all, fields(temp_download_dir = %temp_download_dir.display()))]
-    /// 把临时目录原子重命名为正式章节目录。
-    async fn rename_temp_download_dir(&self, temp_download_dir: &Path) -> eyre::Result<()> {
-        let chapter_download_dir = self
-            .chapter_info
-            .chapter_download_dir
-            .as_ref()
-            .ok_or_eyre("`chapter_download_dir`字段为`None`")?;
-
-        // 先备份旧目录再替换，避免 rename 失败时把已经下载好的章节删掉。
-        let backup_dir = chapter_download_dir.with_file_name(format!(
-            ".{}.replacing-{}",
-            chapter_download_dir.file_name().map_or_else(
-                || "chapter".to_string(), // coverage-exclude: 章节目录没有文件名时的兜底命名，路径字段恒有文件名
-                |name| name.to_string_lossy().to_string()
-            ),
-            uuid::Uuid::new_v4()
-        ));
-
-        let has_backup = if chapter_download_dir.exists() {
-            tokio::fs::rename(chapter_download_dir, &backup_dir)
-                .await
-                .wrap_err(format!(
-                    "备份旧章节目录 `{}` 失败",
-                    chapter_download_dir.display()
-                ))?;
-            true
-        } else {
-            false
-        };
-
-        if let Err(err) = tokio::fs::rename(temp_download_dir, chapter_download_dir).await {
-            if has_backup {
-                if let Err(restore_err) = tokio::fs::rename(&backup_dir, chapter_download_dir).await
-                {
-                    tracing::error!(
-                        error = ?restore_err,
-                        backup = %backup_dir.display(),
-                        "恢复旧章节目录失败，备份目录已保留"
-                    );
-                }
-            }
-            return Err(err).wrap_err(format!(
-                "将 `{}` 重命名为 `{}` 失败",
-                temp_download_dir.display(),
-                chapter_download_dir.display()
-            ));
-        }
-
-        if has_backup {
-            if let Err(err) = tokio::fs::remove_dir_all(&backup_dir).await {
-                tracing::warn!(
-                    error = ?err,
-                    backup = %backup_dir.display(),
-                    "删除旧章节目录备份失败，可稍后手动清理"
-                );
-            }
-        }
-
-        Ok(())
     }
 
     #[instrument(level = "error", skip_all)]

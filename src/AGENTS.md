@@ -13,6 +13,7 @@ Vue 3 + TypeScript + Pinia + Naive UI + UnoCSS。构建产物是纯静态文件�
 - `types.ts`：前端本地类型。
 - `utils/`：通用纯函数与 Vitest 用例（如 `formatBytes.ts`、负责本地/在线阅读源选择的 `chapter.ts`）。
 - `*.component.test.ts`：组件交互测试，用 `@vue/test-utils` + happy-dom（文件首行 `// @vitest-environment happy-dom`），通过 mock `bindings.ts` 隔离网络请求。
+- `test/phosphorStub.ts`：测试环境图标桩，由 `vitest.config.ts` 的 `@phosphor-icons/vue` 别名接入；新增用到的 Phosphor 图标时同步在桩中导出同名符号。
 
 ## 页面
 
@@ -32,4 +33,5 @@ Vue 3 + TypeScript + Pinia + Naive UI + UnoCSS。构建产物是纯静态文件�
 - 阅读器切换章节时保留旧页面作为加载遮罩背景，失败后“重试本章”按失败请求记录的章节和页码重试，不再跳回第一页；`PageList.source` 有三种值 `directory`/`archive`/`online`，`ReaderPane` 通过 `fetchChapterPages` 选择接口，并在底栏显示“归档”或“在线”标记；保存进度时同时传漫画名与章节标题，供书架在线续读使用。在线续读条目（`ContinueReadingItem.online=true`）在书架打开时优先复用 `store.comicCache` 中仍包含目标章节的漫画详情，未命中再调用 `commands.getComic` 并写入缓存。
 - 本地库存删除必须二次确认并提示“阅读进度同步清除，已导出 PDF/CBZ 不受影响”；删除成功后刷新库存、继续阅读与更新状态。章节删除成功后重新拉取漫画详情，避免 stale 状态残留。
 - 修改后执行 `pnpm test`（Vitest 纯逻辑 + 组件交互测试）和 `pnpm run build`（含 `vue-tsc` 类型检查）；布局改动至少检查 320px、390px、834px、1440px 四种宽度无横向溢出。
+- Naive UI 必须从 `naive-ui/es/<组件>/index` 深层导入（主题从 `naive-ui/es/themes/dark`），禁止从 `naive-ui` 桶入口导入，否则 Vitest 会展开整库导致收集阶段耗时数分钟；组件测试中 `@phosphor-icons/vue` 由 `src/test/phosphorStub.ts` 轻量桩替代，新增图标时同步补充桩的具名导出。
 - `vite.config.ts` 只固定拆分 `vue`/`pinia` 与 `@phosphor-icons/vue`；不要重新把 `naive-ui` 合并成单 chunk，否则会产生 >500KB 警告并拖慢首屏。

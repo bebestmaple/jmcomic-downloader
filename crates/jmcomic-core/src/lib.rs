@@ -12,6 +12,8 @@ pub mod api_failover;
 pub mod app;
 /// 章节图片清单与打散还原。
 pub mod chapter_media;
+/// 章节落盘替换、元数据写入与封面下载公共逻辑。
+pub mod chapter_storage;
 pub mod config;
 /// 下载器：任务调度、章节下载与图片落盘。
 pub mod downloader;

@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { useStore } from '../../../store.ts'
-import { NCheckbox, NInputNumber, NSelect } from 'naive-ui'
+import { NCheckbox } from 'naive-ui/es/checkbox/index'
+import { NInputNumber } from 'naive-ui/es/input-number/index'
+import { NSelect } from 'naive-ui/es/select/index'
 import SettingField from './SettingField.vue'
 
 const store = useStore()

@@ -1,5 +1,8 @@
 <script setup lang="ts">
-import { MessageReactive, NButton, NPopconfirm, useMessage } from 'naive-ui'
+import { NButton } from 'naive-ui/es/button/index'
+import { NPopconfirm } from 'naive-ui/es/popconfirm/index'
+import { useMessage } from 'naive-ui/es/message/index'
+import type { MessageReactive } from 'naive-ui/es/message/index'
 import { computed, onMounted, ref } from 'vue'
 import { commands, events, UpdateDownloadedComicsEvent } from '../../../bindings.ts'
 import { useStore } from '../../../store.ts'

@@ -2,7 +2,7 @@
 import { h } from 'vue'
 import { createPinia, setActivePinia } from 'pinia'
 import { flushPromises, mount } from '@vue/test-utils'
-import { NMessageProvider } from 'naive-ui'
+import { NMessageProvider } from 'naive-ui/es/message/index'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import DownloadedComicCard from './components/DownloadedComicCard.vue'
 import { commands } from '../../bindings.ts'

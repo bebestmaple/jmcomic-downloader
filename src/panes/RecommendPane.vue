@@ -2,8 +2,13 @@
 import { computed, onMounted, ref } from 'vue'
 import ComicCard from '../components/ComicCard.vue'
 import { commands, RankingCategory, RankingPeriod, SearchResult } from '../bindings.ts'
-import { NButton, NIcon, NPagination, NSelect, NSkeleton, useMessage } from 'naive-ui'
-import type { SelectProps } from 'naive-ui'
+import { NButton } from 'naive-ui/es/button/index'
+import { NIcon } from 'naive-ui/es/icon/index'
+import { NPagination } from 'naive-ui/es/pagination/index'
+import { NSelect } from 'naive-ui/es/select/index'
+import { NSkeleton } from 'naive-ui/es/skeleton/index'
+import { useMessage } from 'naive-ui/es/message/index'
+import type { SelectProps } from 'naive-ui/es/select/index'
 import { PhArrowClockwise, PhCompass, PhFire, PhSparkle, PhTrophy } from '@phosphor-icons/vue'
 
 type RecommendMode = 'Featured' | RankingPeriod

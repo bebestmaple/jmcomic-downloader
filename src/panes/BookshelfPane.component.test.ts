@@ -2,7 +2,7 @@
 import { h } from 'vue'
 import { createPinia, setActivePinia } from 'pinia'
 import { mount } from '@vue/test-utils'
-import { NMessageProvider } from 'naive-ui'
+import { NMessageProvider } from 'naive-ui/es/message/index'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import BookshelfPane from './BookshelfPane.vue'
 import { useStore } from '../store.ts'

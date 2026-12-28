@@ -3,7 +3,10 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { ContinueReadingItem, ContinueReadingPage, commands, type Comic } from '../bindings.ts'
 import { appendContinueItems } from './bookshelfPagination.ts'
 import { useStore } from '../store.ts'
-import { NButton, NEmpty, NSpin, useMessage } from 'naive-ui'
+import { NButton } from 'naive-ui/es/button/index'
+import { NEmpty } from 'naive-ui/es/empty/index'
+import { NSpin } from 'naive-ui/es/spin/index'
+import { useMessage } from 'naive-ui/es/message/index'
 import { PhArrowClockwise, PhBookOpenText } from '@phosphor-icons/vue'
 
 const store = useStore()

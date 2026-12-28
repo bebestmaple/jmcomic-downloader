@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { NSpin } from 'naive-ui'
+import { NSpin } from 'naive-ui/es/spin/index'
 </script>
 
 <template>

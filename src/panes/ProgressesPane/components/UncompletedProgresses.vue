@@ -3,7 +3,12 @@ import { ProgressData } from '../../../types.ts'
 import { ref, watchEffect, computed, nextTick, useTemplateRef, defineComponent, PropType } from 'vue'
 import { PartialSelectionOptions, SelectionArea, SelectionEvent } from '@viselect/vue'
 import { commands } from '../../../bindings.ts'
-import { DropdownOption, NEmpty, NDropdown, NIcon, NProgress, ProgressProps } from 'naive-ui'
+import { NEmpty } from 'naive-ui/es/empty/index'
+import { NDropdown } from 'naive-ui/es/dropdown/index'
+import { NIcon } from 'naive-ui/es/icon/index'
+import { NProgress } from 'naive-ui/es/progress/index'
+import type { DropdownOption } from 'naive-ui/es/dropdown/index'
+import type { ProgressProps } from 'naive-ui/es/progress/index'
 import { useStore } from '../../../store.ts'
 import {
   PhPause,

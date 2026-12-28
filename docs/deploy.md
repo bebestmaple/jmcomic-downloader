@@ -33,7 +33,7 @@ docker pull ghcr.io/bebestmaple/jmcomic-downloader:reader
 | `reader` | `reader` 分支最新提交 | 功能分支试用 |
 | `sha-a1b2c3d` | 单个提交 | 精确回滚到某次构建 |
 
-镜像同时发布 `amd64` 与 `arm64`，`docker pull` 会自动选择匹配当前机器的架构。想确认拉到的架构：
+镜像默认只构建 `linux/amd64`。需要 `arm64` 时在 GitHub Actions 手动触发 `Publish Docker Image`，把 `platforms` 填为 `linux/amd64,linux/arm64`，或用本地构建；`docker pull` 会选择本地已发布架构的镜像。想确认拉到的架构：
 
 ```bash
 docker image inspect ghcr.io/bebestmaple/jmcomic-downloader:reader \
@@ -317,7 +317,7 @@ docker compose exec -e ADMIN_PASSWORD='新密码' jmcomic \
 | 页面 404 或白屏 | 镜像里没有前端产物 | 用官方镜像；自己构建时确认 `pnpm build` 成功 |
 | 登录成功后立刻掉线 | `COOKIE_SECURE=true` 但走的是 HTTP | 改回 `false`，或补上 HTTPS |
 | 反向代理后所有登录共用一个限流计数 | `TRUST_PROXY=false`，服务端只看到代理地址 | 确认代理会覆盖 `X-Real-IP` 后设置 `TRUST_PROXY=true` |
-| `docker pull` 报 `no matching manifest` | 架构不匹配（如 32 位 ARM） | 本项目只发 amd64/arm64；32 位 ARM 需自行构建 |
+| `docker pull` 报 `no matching manifest` | 架构不匹配（默认只发布 `linux/amd64`） | 在 Actions 手动触发 Publish 并填写 `platforms=linux/amd64,linux/arm64`，或本地构建；32 位 ARM 需自行构建 |
 | 端口被占用 | 宿主机已有服务 | 改 `.env` 的 `PORT` 和 compose 的端口映射，两处保持一致 |
 | 日志时间差 8 小时 | 容器时区 | 设置 `TZ=Asia/Shanghai` |
 | 下载一直失败 | 站点不可达或被限流 | 检查容器出口网络；在设置页确认 JM 登录状态 |

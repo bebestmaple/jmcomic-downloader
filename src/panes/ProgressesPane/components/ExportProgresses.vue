@@ -1,7 +1,11 @@
 <script setup lang="tsx">
 import { commands, events } from '../../../bindings.ts'
 import { computed, defineComponent, nextTick, onMounted, onUnmounted, PropType, ref, watchEffect } from 'vue'
-import { DropdownOption, NEmpty, NDropdown, NIcon, NProgress } from 'naive-ui'
+import { NEmpty } from 'naive-ui/es/empty/index'
+import { NDropdown } from 'naive-ui/es/dropdown/index'
+import { NIcon } from 'naive-ui/es/icon/index'
+import { NProgress } from 'naive-ui/es/progress/index'
+import type { DropdownOption } from 'naive-ui/es/dropdown/index'
 import { PhChecks, PhCircleNotch, PhDownloadSimple, PhTrash } from '@phosphor-icons/vue'
 import { PartialSelectionOptions, SelectionArea, SelectionEvent } from '@viselect/vue'
 import { useStore } from '../../../store.ts'

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { NTooltip } from 'naive-ui'
+import { NTooltip } from 'naive-ui/es/tooltip/index'
 
 withDefaults(defineProps<{ width?: number }>(), { width: 280 })
 </script>

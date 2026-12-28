@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { NDialog, NModal } from 'naive-ui'
+import { NDialog } from 'naive-ui/es/dialog/index'
+import { NModal } from 'naive-ui/es/modal/index'
 import icon from '../assets/icon.png'
 
 const showing = defineModel<boolean>('showing', { required: true })
