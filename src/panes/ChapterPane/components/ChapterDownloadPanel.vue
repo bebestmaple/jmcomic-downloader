@@ -43,7 +43,9 @@ const integrityReport = ref<ComicIntegrityReport>()
 const checkingIntegrity = ref(false)
 const redownloadingIds = ref<Set<number>>(new Set())
 const chapterProgressMap = computed(() => props.chapterProgresses ?? new Map<number, ReadingProgress>())
-const issueByChapterId = computed(() => new Map((integrityReport.value?.issues ?? []).map((issue) => [issue.chapterId, issue])))
+const issueByChapterId = computed(
+  () => new Map((integrityReport.value?.issues ?? []).map((issue) => [issue.chapterId, issue])),
+)
 const filteredChapters = computed(() => {
   if (!onlyUnread.value) {
     return chapterInfos.value
@@ -367,128 +369,128 @@ const ChapterCheckbox = defineComponent({
       const issue = issueByChapterId.value.get(props.chapter.chapterId)
       const label = progressLabel(props.chapter)
       return (
-      <div
-        data-key={props.chapter.chapterId}
-        class={[
-          'chapter-checkbox flex flex-wrap items-center gap-1 rounded-lg border border-[#edf1f6] bg-[#fbfcfd] px-2 py-2 transition-colors',
-          {
-            selectable: isChapterSelectable(props.chapter),
-            selected: selectedIds.value.has(props.chapter.chapterId),
-            downloaded: isDownloadedChapter(props.chapter),
-            downloading: !isDownloadedChapter(props.chapter) && isDownloadingChapter(props.chapter),
-            disabled: !isChapterSelectable(props.chapter),
-          },
-        ]}>
-        <NCheckbox
-          class="min-w-0 flex-1"
-          checked={checkedIds.value.has(props.chapter.chapterId)}
-          onUpdate:checked={(checked: boolean) => {
-            if (checked) {
-              checkedIds.value.add(props.chapter.chapterId)
-            } else {
-              checkedIds.value.delete(props.chapter.chapterId)
-            }
-          }}
-          label={props.chapter.chapterTitle}
-          disabled={!isChapterSelectable(props.chapter)}
-        />
-        {label !== '' && (
-          <span
-            class="shrink-0 rounded bg-[#eff6ff] px-1 py-0.5 text-[10px] font-500 text-[#2563eb]"
-            title={progressTitle(props.chapter)}>
-            {label}
-          </span>
-        )}
-        {issue !== undefined && (
-          <span
-            class="shrink-0 rounded bg-[#fee2e2] px-1 py-0.5 text-[10px] font-600 text-[#b91c1c]"
-            title={issue.detail}>
-            异常
-          </span>
-        )}
-        {isChapterLocallyReadable(props.chapter) && (
-          <NButton
-            size="tiny"
-            quaternary
-            circle
-            aria-label={`阅读 ${props.chapter.chapterTitle}`}
-            onClick={(event: MouseEvent) => {
-              event.stopPropagation()
-              openReader(props.chapter)
-            }}>
-            {{
-              icon: () => (
-                <NIcon size="16">
-                  <PhBookOpen />
-                </NIcon>
-              ),
+        <div
+          data-key={props.chapter.chapterId}
+          class={[
+            'chapter-checkbox flex flex-wrap items-center gap-1 rounded-lg border border-[#edf1f6] bg-[#fbfcfd] px-2 py-2 transition-colors',
+            {
+              selectable: isChapterSelectable(props.chapter),
+              selected: selectedIds.value.has(props.chapter.chapterId),
+              downloaded: isDownloadedChapter(props.chapter),
+              downloading: !isDownloadedChapter(props.chapter) && isDownloadingChapter(props.chapter),
+              disabled: !isChapterSelectable(props.chapter),
+            },
+          ]}>
+          <NCheckbox
+            class="min-w-0 flex-1"
+            checked={checkedIds.value.has(props.chapter.chapterId)}
+            onUpdate:checked={(checked: boolean) => {
+              if (checked) {
+                checkedIds.value.add(props.chapter.chapterId)
+              } else {
+                checkedIds.value.delete(props.chapter.chapterId)
+              }
             }}
-          </NButton>
-        )}
-        {!isChapterLocallyReadable(props.chapter) && (
-          <NButton
-            class="shrink-0"
-            size="tiny"
-            quaternary
-            type="primary"
-            aria-label={`在线阅读 ${props.chapter.chapterTitle}`}
-            onClick={(event: MouseEvent) => {
-              event.stopPropagation()
-              openReader(props.chapter)
-            }}>
-            在线读
-          </NButton>
-        )}
-        {isDownloadedChapter(props.chapter) && (
-          <NPopconfirm
-            positiveText="删除"
-            negativeText="取消"
-            onPositiveClick={() => {
-              void deleteChapter(props.chapter)
-            }}>
-            {{
-              trigger: () => (
-                <NButton
-                  size="tiny"
-                  quaternary
-                  circle
-                  disabled={isDeletingChapter(props.chapter)}
-                  aria-label={`删除 ${props.chapter.chapterTitle} 的本地文件`}
-                  onClick={(event: MouseEvent) => event.stopPropagation()}>
-                  {{
-                    icon: () => (
-                      <NIcon size={16}>
-                        <PhTrash />
-                      </NIcon>
-                    ),
-                  }}
-                </NButton>
-              ),
-              default: () =>
-                `删除「${props.chapter.chapterTitle}」的本地文件？阅读进度同步清除，已导出文件不受影响。`,
-            }}
-          </NPopconfirm>
-        )}
-        {issue !== undefined && (
-          <div class="mt-1 flex w-full flex-wrap items-center gap-1.5 rounded-md bg-[#fef2f2] px-2 py-1 text-[10px] leading-4 text-[#b91c1c]">
-            <span class="min-w-0 flex-1 line-clamp-2" title={issue.detail}>
-              {issue.detail}
+            label={props.chapter.chapterTitle}
+            disabled={!isChapterSelectable(props.chapter)}
+          />
+          {label !== '' && (
+            <span
+              class="shrink-0 rounded bg-[#eff6ff] px-1 py-0.5 text-[10px] font-500 text-[#2563eb]"
+              title={progressTitle(props.chapter)}>
+              {label}
             </span>
+          )}
+          {issue !== undefined && (
+            <span
+              class="shrink-0 rounded bg-[#fee2e2] px-1 py-0.5 text-[10px] font-600 text-[#b91c1c]"
+              title={issue.detail}>
+              异常
+            </span>
+          )}
+          {isChapterLocallyReadable(props.chapter) && (
             <NButton
               size="tiny"
-              secondary
-              type="error"
-              loading={isRedownloading(props.chapter)}
-              disabled={isDownloadingChapter(props.chapter)}
+              quaternary
+              circle
+              aria-label={`阅读 ${props.chapter.chapterTitle}`}
               onClick={(event: MouseEvent) => {
                 event.stopPropagation()
-                void redownloadChapter(props.chapter)
+                openReader(props.chapter)
               }}>
-              重新下载
+              {{
+                icon: () => (
+                  <NIcon size="16">
+                    <PhBookOpen />
+                  </NIcon>
+                ),
+              }}
             </NButton>
-          </div>
-        )}
-      </div>
+          )}
+          {!isChapterLocallyReadable(props.chapter) && (
+            <NButton
+              class="shrink-0"
+              size="tiny"
+              quaternary
+              type="primary"
+              aria-label={`在线阅读 ${props.chapter.chapterTitle}`}
+              onClick={(event: MouseEvent) => {
+                event.stopPropagation()
+                openReader(props.chapter)
+              }}>
+              在线读
+            </NButton>
+          )}
+          {isDownloadedChapter(props.chapter) && (
+            <NPopconfirm
+              positiveText="删除"
+              negativeText="取消"
+              onPositiveClick={() => {
+                void deleteChapter(props.chapter)
+              }}>
+              {{
+                trigger: () => (
+                  <NButton
+                    size="tiny"
+                    quaternary
+                    circle
+                    disabled={isDeletingChapter(props.chapter)}
+                    aria-label={`删除 ${props.chapter.chapterTitle} 的本地文件`}
+                    onClick={(event: MouseEvent) => event.stopPropagation()}>
+                    {{
+                      icon: () => (
+                        <NIcon size={16}>
+                          <PhTrash />
+                        </NIcon>
+                      ),
+                    }}
+                  </NButton>
+                ),
+                default: () =>
+                  `删除「${props.chapter.chapterTitle}」的本地文件？阅读进度同步清除，已导出文件不受影响。`,
+              }}
+            </NPopconfirm>
+          )}
+          {issue !== undefined && (
+            <div class="mt-1 flex w-full flex-wrap items-center gap-1.5 rounded-md bg-[#fef2f2] px-2 py-1 text-[10px] leading-4 text-[#b91c1c]">
+              <span class="min-w-0 flex-1 line-clamp-2" title={issue.detail}>
+                {issue.detail}
+              </span>
+              <NButton
+                size="tiny"
+                secondary
+                type="error"
+                loading={isRedownloading(props.chapter)}
+                disabled={isDownloadingChapter(props.chapter)}
+                onClick={(event: MouseEvent) => {
+                  event.stopPropagation()
+                  void redownloadChapter(props.chapter)
+                }}>
+                重新下载
+              </NButton>
+            </div>
+          )}
+        </div>
       )
     }
   },
@@ -538,7 +540,8 @@ const ChapterCheckbox = defineComponent({
         <PhCheckCircle v-else />
       </n-icon>
       <span v-if="integrityReport.issues.length > 0">
-        已检查 {{ integrityReport.checkedChapters }} 章，发现 {{ integrityReport.issues.length }} 个异常章节，可在章节上直接重新下载
+        已检查 {{ integrityReport.checkedChapters }} 章，发现
+        {{ integrityReport.issues.length }} 个异常章节，可在章节上直接重新下载
       </span>
       <span v-else>已检查 {{ integrityReport.checkedChapters }} 章，未发现异常</span>
       <n-button class="ml-auto" text size="tiny" @click="integrityReport = undefined">收起</n-button>

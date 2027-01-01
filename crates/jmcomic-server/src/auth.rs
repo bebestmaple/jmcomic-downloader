@@ -449,9 +449,11 @@ pub async fn require_auth(
     mut request: Request,
     next: Next,
 ) -> Result<Response, AppError> {
-    let user = state
-        .auth
-        .authenticate(request.headers())?
+    let auth = state.auth.clone();
+    let headers = request.headers().clone();
+    let user = tokio::task::spawn_blocking(move || auth.authenticate(&headers))
+        .await
+        .map_err(|err| AppError::internal(eyre!("鉴权任务失败: {err}")))??
         .ok_or_else(|| AppError::unauthorized("请先登录"))?;
     request.extensions_mut().insert(user);
     Ok(next.run(request).await)
@@ -568,11 +570,11 @@ pub async fn login_handler(
                 .locked_seconds(&source, now_unix())
                 .map(|remaining| format!("，已锁定 {} 分钟", (remaining + 59) / 60))
                 .unwrap_or_default();
-            let _ = state.db.record_audit(
-                "login_failed",
-                &audit_username,
-                &format!("管理员登录失败，来源 {source}{locked}"),
-            );
+            let detail = format!("管理员登录失败，来源 {source}{locked}");
+            let _ = state
+                .db
+                .run_blocking(move |db| db.record_audit("login_failed", &audit_username, &detail))
+                .await;
             tokio::time::sleep(std::time::Duration::from_millis(500)).await;
             Err(err)
         }
@@ -585,7 +587,11 @@ pub async fn logout_handler(
     State(state): State<ServerState>,
     headers: HeaderMap,
 ) -> Result<Response, AppError> {
-    state.auth.logout(&headers)?;
+    let auth = state.auth.clone();
+    let headers_for_logout = headers.clone();
+    tokio::task::spawn_blocking(move || auth.logout(&headers_for_logout))
+        .await
+        .map_err(|err| AppError::internal(eyre!("退出登录任务失败: {err}")))??; // coverage-exclude: 阻塞任务 JoinError 防御分支
     let mut response = StatusCode::NO_CONTENT.into_response();
     response.headers_mut().insert(
         header::SET_COOKIE,
@@ -603,7 +609,11 @@ pub async fn me_handler(
     State(state): State<ServerState>,
     headers: HeaderMap,
 ) -> Result<Json<Option<CurrentUser>>, AppError> {
-    Ok(Json(state.auth.authenticate(&headers)?))
+    let auth = state.auth.clone();
+    let user = tokio::task::spawn_blocking(move || auth.authenticate(&headers))
+        .await
+        .map_err(|err| AppError::internal(eyre!("读取登录状态任务失败: {err}")))??; // coverage-exclude: 阻塞任务 JoinError 防御分支
+    Ok(Json(user))
 }
 
 /// 处理 `POST /api/v1/auth/password`，修改当前管理员密码。

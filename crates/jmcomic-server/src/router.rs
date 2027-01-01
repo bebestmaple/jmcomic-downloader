@@ -339,7 +339,7 @@ pub fn listen_addr(server_addr: Option<&str>, port: Option<&str>) -> eyre::Resul
 async fn health(State(state): State<ServerState>) -> Response {
     use axum::response::IntoResponse;
 
-    if let Err(err) = state.db.ping() {
+    if let Err(err) = state.db.run_blocking(|db| db.ping()).await {
         warn!(error = ?err, "健康检查失败"); // coverage-exclude: 健康检查数据库失败的防御日志
         return (
             // coverage-exclude: 健康检查失败的 503 响应对应分支

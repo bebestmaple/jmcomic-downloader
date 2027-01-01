@@ -69,9 +69,7 @@ export function countFailed(statuses: Iterable<ComicUpdateStatus>): number {
 
 /** 统计一本漫画已经落盘的章节数：目录下载完成或已导出 CBZ 都算。 */
 export function localDownloadedChapters(comic: Comic): number {
-  return comic.chapterInfos.filter(
-    (chapter) => isChapterLocallyReadable(chapter),
-  ).length
+  return comic.chapterInfos.filter((chapter) => isChapterLocallyReadable(chapter)).length
 }
 
 /**

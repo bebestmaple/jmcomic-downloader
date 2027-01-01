@@ -36,11 +36,13 @@ onMounted(async () => {
   await loadTaskSnapshot()
   window.addEventListener('jm:resync', loadTaskSnapshot)
 
-  unListenOnlineChapterFinalizedEvent = await events.onlineChapterFinalizedEvent.listen(({ payload: { event, data } }) => {
-    if (event === 'Finalized') {
-      scheduleOnlineChapterSync(data.comicId)
-    }
-  })
+  unListenOnlineChapterFinalizedEvent = await events.onlineChapterFinalizedEvent.listen(
+    ({ payload: { event, data } }) => {
+      if (event === 'Finalized') {
+        scheduleOnlineChapterSync(data.comicId)
+      }
+    },
+  )
 
   unListenExportCbzEvent = await events.exportCbzEvent.listen(({ payload }) => {
     handleExportCbzEvent(payload)

@@ -76,7 +76,12 @@ export function queryNumber(query: URLSearchParams, key: string, fallback: numbe
 }
 
 /** 读取枚举型查询参数，值不在允许列表时返回默认值。 */
-export function queryEnum<T extends string>(query: URLSearchParams, key: string, allowed: readonly T[], fallback: T): T {
+export function queryEnum<T extends string>(
+  query: URLSearchParams,
+  key: string,
+  allowed: readonly T[],
+  fallback: T,
+): T {
   const value = query.get(key)
   return value !== null && (allowed as readonly string[]).includes(value) ? (value as T) : fallback
 }
@@ -205,11 +210,7 @@ export function replaceTabQuery(tab: TabRouteName, params: Record<string, TabQue
 }
 
 /** 打开漫画详情页并记录来源标签。 */
-export function openChapter(
-  comic: Comic,
-  from: TabRouteName,
-  options: { replace?: boolean } = {},
-): void {
+export function openChapter(comic: Comic, from: TabRouteName, options: { replace?: boolean } = {}): void {
   const store = routerStore()
   if (store === undefined) {
     return
@@ -240,12 +241,7 @@ export function enterReaderFromChapter(comic: Comic, chapterId: number, page = 0
 }
 
 /** 从标签页（如书架、本地库存续读）直接打开阅读器。 */
-export function enterReaderFromTab(
-  comic: Comic,
-  chapterId: number,
-  page: number,
-  from: TabRouteName,
-): boolean {
+export function enterReaderFromTab(comic: Comic, chapterId: number, page: number, from: TabRouteName): boolean {
   const store = routerStore()
   if (store === undefined) {
     return false

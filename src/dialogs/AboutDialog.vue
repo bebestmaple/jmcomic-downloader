@@ -41,7 +41,8 @@ const version = __APP_VERSION__
           </div>
           <div>
             Released under
-            <n-a href="https://github.com/lanyeeee/jmcomic-downloader/blob/main/LICENSE" target="_blank">MIT License
+            <n-a href="https://github.com/lanyeeee/jmcomic-downloader/blob/main/LICENSE" target="_blank">
+              MIT License
             </n-a>
           </div>
         </div>

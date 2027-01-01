@@ -174,7 +174,11 @@ pub async fn trigger_manual_check(state: &ServerState, force: bool) -> Result<()
 
     let now = chrono::Utc::now().timestamp();
     if !force {
-        let last = state.db.update_status_last_checked_at().unwrap_or(None);
+        let last = state
+            .db
+            .run_blocking(|db| db.update_status_last_checked_at())
+            .await
+            .unwrap_or(None);
         let remaining = cooldown_remaining(last, cooldown_sec, now);
         if remaining > 0 {
             return Err(AppError::new(
@@ -193,7 +197,11 @@ pub async fn trigger_manual_check(state: &ServerState, force: bool) -> Result<()
         .await
         .map_err(AppError::internal)?;
 
-    let statuses = state.db.update_status_all().unwrap_or_default();
+    let statuses = state
+        .db
+        .run_blocking(|db| db.update_status_all())
+        .await
+        .unwrap_or_default();
     let checked_at: HashMap<i64, i64> = statuses
         .iter()
         .map(|status| (status.comic_id, status.checked_at))
@@ -208,7 +216,11 @@ pub async fn trigger_manual_check(state: &ServerState, force: bool) -> Result<()
 
     // 库存里已经删掉的漫画不再保留检查记录，避免数据表只增不减。
     let keep_ids: Vec<i64> = downloaded.iter().map(|comic| comic.id).collect();
-    if let Err(err) = state.db.update_status_prune(&keep_ids) {
+    if let Err(err) = state
+        .db
+        .run_blocking(move |db| db.update_status_prune(&keep_ids))
+        .await
+    {
         warn!(error = ?err, "清理过期更新记录失败"); // coverage-exclude: 清理过期记录的数据库错误防御日志
     }
 
@@ -252,7 +264,11 @@ async fn run_check(state: ServerState, selected: Vec<Comic>, skipped: i64, delay
             Ok(remote) => {
                 let summary = summarize(&remote, &local);
                 let status = build_status(comic_id, now, &summary, None);
-                if let Err(err) = state.db.update_status_upsert(&status) {
+                if let Err(err) = state
+                    .db
+                    .run_blocking(move |db| db.update_status_upsert(&status))
+                    .await
+                {
                     warn!(error = ?err, comic_id, "写入更新检查结果失败"); // coverage-exclude: 写入检查结果的数据库错误防御日志
                 }
                 checked += 1;
@@ -291,7 +307,10 @@ async fn run_check(state: ServerState, selected: Vec<Comic>, skipped: i64, delay
                     },
                     Some(err.to_message()),
                 );
-                let _ = state.db.update_status_upsert(&status);
+                let _ = state
+                    .db
+                    .run_blocking(move |db| db.update_status_upsert(&status))
+                    .await;
                 let _ = CheckDownloadedUpdatesEvent::Progress {
                     current,
                     total,
@@ -327,7 +346,8 @@ pub async fn auto_check_if_due(state: &ServerState) {
     let now = chrono::Utc::now().timestamp();
     let last = state
         .db
-        .app_state_get(AUTO_CHECK_STATE_KEY)
+        .run_blocking(|db| db.app_state_get(AUTO_CHECK_STATE_KEY))
+        .await
         .ok()
         .flatten()
         .and_then(|value| value.parse::<i64>().ok());
@@ -342,24 +362,31 @@ pub async fn auto_check_if_due(state: &ServerState) {
         info!(message = %err.message, "自动检查更新未执行");
         let should_audit = state
             .db
-            .app_state_get(AUTO_CHECK_AUDIT_KEY)
+            .run_blocking(|db| db.app_state_get(AUTO_CHECK_AUDIT_KEY))
+            .await
             .ok()
             .flatten()
             .and_then(|value| value.parse::<i64>().ok())
             .is_none_or(|last| now.saturating_sub(last) >= AUTO_CHECK_AUDIT_INTERVAL_SECS);
         if should_audit {
+            let message = err.message.clone();
             let _ = state
                 .db
-                .record_audit("auto_check_skipped", "system", &err.message);
+                .run_blocking(move |db| db.record_audit("auto_check_skipped", "system", &message))
+                .await;
+            let now_text = now.to_string();
             let _ = state
                 .db
-                .app_state_set(AUTO_CHECK_AUDIT_KEY, &now.to_string());
+                .run_blocking(move |db| db.app_state_set(AUTO_CHECK_AUDIT_KEY, &now_text))
+                .await;
         }
         return;
     }
+    let now_text = now.to_string();
     let _ = state
         .db
-        .app_state_set(AUTO_CHECK_STATE_KEY, &now.to_string());
+        .run_blocking(move |db| db.app_state_set(AUTO_CHECK_STATE_KEY, &now_text))
+        .await;
 }
 
 /// 启动自动检查定时器；配置为 0 时只做一次读取就退出。

@@ -1,4 +1,3 @@
-
 use std::io::Write;
 
 use image::{ImageFormat, Rgb, RgbImage, Rgba, RgbaImage};

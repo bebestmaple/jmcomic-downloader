@@ -47,6 +47,4 @@ export const MOBILE_PRIMARY_ITEMS: NavItem[] = MOBILE_PRIMARY_TABS.map(findNavIt
 )
 
 /** 收进“更多”面板的导航项。 */
-export const MOBILE_SECONDARY_ITEMS: NavItem[] = NAV_ITEMS.filter(
-  (item) => !MOBILE_PRIMARY_TABS.includes(item.name),
-)
+export const MOBILE_SECONDARY_ITEMS: NavItem[] = NAV_ITEMS.filter((item) => !MOBILE_PRIMARY_TABS.includes(item.name))

@@ -1,4 +1,3 @@
-
 use std::io::Write;
 
 use axum::extract::{Path as AxumPath, State};

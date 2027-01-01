@@ -14,12 +14,13 @@
 | `reader.rs` | 阅读器模块入口：共享类型/常量/进程内缓存 state、封面与页面清单/图片/漫画接口；子模块 `reader/archive.rs`（目录/归档章节定位、归档扫描与页面校验）、`reader/image_service.rs`（图片流、封面缩略图、归档解压缓存、转码与单飞、缓存清理、Range 响应）、`reader/progress.rs`（进度读写、继续阅读游标分页）；内嵌测试已迁至 `reader/*_tests.rs` |
 | `library.rs` | 本地库存完整性检查（目录与 CBZ/ZIP 归档章节的空目录/损坏图片/缺页摘要）与库存删除（整本/章节目录校验、活动任务拦截、进度/缓存清理、审计） |
 | `flight.rs` | 通用异步单飞组件 `SingleFlight<T>`：同键并发加载只执行一次领队、等待者复用结果，完成/失败/取消后清理条目且不保留结果；在线阅读图片与阅读图片转码共用 |
-| `online_reader.rs` | 未下载章节在线阅读：章节清单缓存、同源图片代理、打散还原与条件缓存、边读边保存到下载目录；整章齐全后调用 `jmcomic_core::chapter_storage::finalize_chapter_directory` 转正式下载（保留旧正式目录已有页）、尝试 `ensure_comic_cover` 补齐离线封面、清库存与存储缓存并广播 `OnlineChapterFinalizedEvent::Finalized`；在线续读封面 |
+| `online_reader/cache.rs` | 在线阅读通用 `TtlFlightCache<T>` 与 `OnlineChapterCache`/`OnlineComicCache`，支持 TTL、容量淘汰、按 key 单飞和 `clear` generation；测试在 `online_reader/tests.rs` |
+| `online_reader.rs` | 未下载章节在线阅读：章节清单/漫画详情 TTL 缓存（`online_reader/cache.rs`：`TtlFlightCache` 按 key 单飞、容量淘汰、generation 防清空回填）、同源图片代理、打散还原与条件缓存、边读边保存到下载目录；整章齐全后调用 `jmcomic_core::chapter_storage::finalize_chapter_directory` 转正式下载（保留旧正式目录已有页）、尝试 `ensure_comic_cover` 补齐离线封面、清库存与存储缓存并广播 `OnlineChapterFinalizedEvent::Finalized`；在线续读封面 |
 | `cache.rs` | 上游只读浏览接口的短 TTL 内存缓存（`UPSTREAM_CACHE_TTL_SEC`，默认 60 秒，0 禁用） |
 | `storage.rs` | 各数据目录存储占用统计、60 秒单飞缓存与文件系统磁盘余量/低空间判定；下载目录中 `.在线阅读中-*` 暂存文件单列 `onlineStaging`，不计入 `downloads` 但计入总计 |
 | `inventory.rs` | 本地库存列表响应的 TTL 缓存、stale-while-revalidate 后台单飞刷新、下载/导出事件自动失效监听 |
 | `auth.rs` | 管理员创建、登录、会话、限流、改密、重置密码 |
-| `db.rs` | SQLite 表结构、迁移、配置/用户/会话/任务/进度/审计读写 |
+| `db.rs` | SQLite 表结构、迁移、配置/用户/会话/任务/进度/审计读写；`Database::run_blocking` 把同步 SQLite 操作包装到 `spawn_blocking`，异步 handler 统一走它或 `spawn_blocking` 避免阻塞运行时；测试已拆分到 `db/*.rs` |
 | `config_service.rs` | 配置读写、字段加密、旧配置迁移与脱敏、`LOW_RESOURCE_MODE` 预设接入 |
 | `maintenance.rs` | 启动清理、每日维护、手动清理（导出/备份/缓存/临时文件）与清理报告 |
 | `state.rs` | `ServerState`、后台任务单飞锁、任务类型 |
@@ -33,7 +34,7 @@
 - 错误统一为 `{"error":{"code","message"}}`，不要返回裸字符串。
 - 配置保存在 SQLite；漫画元数据保持在下载目录的 `元数据.json`。
 - 阅读图片和封面缩略图缓存位于 `<data>/cache/reader-images`，可按 TTL/容量清理；在线阅读的页面按下载目录规范保存（暂存目录 `.在线阅读中-<章节目录名>-<指纹>`，整章齐全后转正式章节目录），不使用 `reader-images` 磁盘缓存。
-- 在线阅读接口：`GET /api/v1/online/comics/:comic_id/chapters/:chapter_id/pages` 与 `GET .../pages/:page`；清单缓存 `state.online_reader_cache`（10 分钟 TTL、最多 64 章、单飞加载），`state.online_image_flights`（`flight.rs::SingleFlight` 包装）只合并同版本进行中的图片请求，不缓存完成图。已读页写入 `<downloads>/<漫画名>/.在线阅读中-<章节目录名>-<指纹>/`，未读完整章无元数据、不进库存；整章页面齐全后 `finalize_online_chapter` 复用 `jmcomic_core::chapter_storage::finalize_chapter_directory`（与下载器共用同章节锁、原子替换、失败回滚、写 `元数据.json`/`章节元数据.json` 并清目录/章节缓存）转正式章节目录，正式目录已有残缺页时会先合并再替换避免丢页；随后尝试 `ensure_comic_cover` 补齐 `cover.jpg`（失败仅告警、不阻断转正式），并同时失效 `inventory_cache` 与 `storage_cache`，随后广播 `OnlineChapterFinalizedEvent::Finalized`，供前端自动同步详情、列表以及库存/书架状态。`TaskSnapshot` 与 `DownloadEvent::TaskUpdate` 携带 `errorReason` 失败摘要，并由 SQLite `download_tasks.error` 持久化。登录/清凭据/保存配置调用 `state.clear_upstream_caches()` 只清章节清单与上游响应缓存，不删除已落盘页面。图片使用版本化 URL/ETag 与条件 304，已落盘页用 `ReaderStream`（64KB 缓冲）流式返回，不整文件读入内存；空文件或读取失败回退上游；上游拉取并发上限 4，分块还原与下载器共用 `jmcomic_core::chapter_media`。
+- 在线阅读接口：`GET /api/v1/online/comics/:comic_id/chapters/:chapter_id/pages` 与 `GET .../pages/:page`；清单缓存 `state.online_reader_cache`（10 分钟 TTL、最多 64 章、单飞加载），漫画详情缓存 `state.online_comic_cache`（10 分钟 TTL、最多 32 本；`load_online_comic` 同时并行拉取详情与章节 specs），`state.online_image_flights`（`flight.rs::SingleFlight` 包装）只合并同版本进行中的图片请求，不缓存完成图。已读页写入 `<downloads>/<漫画名>/.在线阅读中-<章节目录名>-<指纹>/`，未读完整章无元数据、不进库存；整章页面齐全后 `finalize_online_chapter` 复用 `jmcomic_core::chapter_storage::finalize_chapter_directory`（与下载器共用同章节锁、原子替换、失败回滚、写 `元数据.json`/`章节元数据.json` 并清目录/章节缓存）转正式章节目录，正式目录已有残缺页时会先合并再替换避免丢页；随后尝试 `ensure_comic_cover` 补齐 `cover.jpg`（失败仅告警、不阻断转正式），并同时失效 `inventory_cache` 与 `storage_cache`，随后广播 `OnlineChapterFinalizedEvent::Finalized`，供前端自动同步详情、列表以及库存/书架状态。`TaskSnapshot` 与 `DownloadEvent::TaskUpdate` 携带 `errorReason` 失败摘要，并由 SQLite `download_tasks.error` 持久化。登录/清凭据/保存配置调用 `state.clear_upstream_caches()` 只清章节清单、漫画详情与上游响应缓存，不删除已落盘页面。图片使用版本化 URL/ETag 与条件 304，已落盘页用 `ReaderStream`（64KB 缓冲）流式返回，不整文件读入内存；空文件或读取失败回退上游；上游拉取并发上限 4，分块还原与下载器共用 `jmcomic_core::chapter_media`。
 - 阅读器解析章节目录时复用 `jmcomic_core::utils::directory_has_readable_images`，页面清单跳过 0 字节图片；空目录不会被当作可读章节，导出标记保留后 CBZ/ZIP 仍可经导出目录回退阅读。
 - 继续阅读用 `(updated_at, comic_id)` 游标分页；接口返回 `items`/`hasMore`/`nextCursor`，不要改回 offset。`reading_progress.comic_name`/`chapter_title` 为 schema v4 新增列（旧库升级自动补列），本地不可读时据此生成 `online=true` 的在线续读条目。
 - 上游只读接口结果可进 `state.upstream_cache`；登录、清凭据、同步收藏夹、保存配置后要清空缓存，失败响应不缓存。
@@ -48,6 +49,6 @@
 
 ## 修改提示
 
-- 新接口要同时补 `api_tests.rs` 正常、边界、未登录用例。
+- 新接口要同时补 `api_tests.rs` 正常、边界、未登录用例；异步路由中不要直接同步调用 SQLite，统一用 `state.db.run_blocking(...)` 或 `spawn_blocking`（审计等辅助写也走 `routes.rs::record_audit_async`）。
 - 修改路由路径要同步前端 `src/bindings.ts`、README/部署文档。
 - 涉及文件路径的接口必须 canonicalize 并校验位于允许根目录内。

@@ -96,8 +96,22 @@ describe('ExportProgresses', () => {
         state: 'Interrupted',
         outputPath: null,
       }),
-      makeRecord({ id: 'running', comicId: 14, comicTitle: '运行漫画', format: 'cbz', state: 'Running', outputPath: null }),
-      makeRecord({ id: 'pending', comicId: 15, comicTitle: '排队漫画', format: 'pdf', state: 'Pending', outputPath: null }),
+      makeRecord({
+        id: 'running',
+        comicId: 14,
+        comicTitle: '运行漫画',
+        format: 'cbz',
+        state: 'Running',
+        outputPath: null,
+      }),
+      makeRecord({
+        id: 'pending',
+        comicId: 15,
+        comicTitle: '排队漫画',
+        format: 'pdf',
+        state: 'Pending',
+        outputPath: null,
+      }),
     ])
     const { wrapper } = mountPane()
     await vi.waitFor(() => {
@@ -113,7 +127,14 @@ describe('ExportProgresses', () => {
 
   it('实时任务与历史记录按漫画和格式去重，SSE 重连清理卡住的实时进度', async () => {
     mocks.listExports.mockResolvedValue([
-      makeRecord({ id: 'running', comicId: 21, comicTitle: '去重漫画', format: 'cbz', state: 'Running', outputPath: null }),
+      makeRecord({
+        id: 'running',
+        comicId: 21,
+        comicTitle: '去重漫画',
+        format: 'cbz',
+        state: 'Running',
+        outputPath: null,
+      }),
     ])
     const pinia = createPinia()
     setActivePinia(pinia)
@@ -169,9 +190,7 @@ describe('ExportProgresses', () => {
       expect(wrapper.text()).toContain('还没有导出记录')
     })
 
-    mocks.listExports.mockResolvedValue([
-      makeRecord({ id: 'record-1', comicId: 31, comicTitle: '可删除历史漫画' }),
-    ])
+    mocks.listExports.mockResolvedValue([makeRecord({ id: 'record-1', comicId: 31, comicTitle: '可删除历史漫画' })])
     window.dispatchEvent(new CustomEvent('jm:exports-changed'))
     await vi.waitFor(
       () => {

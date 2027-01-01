@@ -112,9 +112,7 @@ describe('ServerSettings 自动备份与备份下载', () => {
     expect(wrapper.text()).toContain('已保存到 backups 目录的备份（2）')
     expect(wrapper.text()).toContain('自动备份')
     expect(wrapper.text()).toContain('恢复前快照')
-    const intervalField = wrapper
-      .findAll('.setting-field')
-      .find((field) => field.text().includes('自动备份间隔小时'))
+    const intervalField = wrapper.findAll('.setting-field').find((field) => field.text().includes('自动备份间隔小时'))
     expect(intervalField).toBeDefined()
     await intervalField!.find('.setting-hint').trigger('click')
     await flushPromises()
@@ -140,9 +138,7 @@ describe('ServerSettings 自动备份与备份下载', () => {
     await switchBox.trigger('click')
     await flushPromises()
     expect(store.config?.autoBackupEnabled).toBe(true)
-    const intervalField = wrapper
-      .findAll('.setting-field')
-      .find((field) => field.text().includes('自动备份间隔小时'))
+    const intervalField = wrapper.findAll('.setting-field').find((field) => field.text().includes('自动备份间隔小时'))
     await intervalField!.find('.setting-hint').trigger('click')
     await flushPromises()
     expect(document.body.textContent).toContain('默认 24 小时，范围 1-720')

@@ -454,12 +454,14 @@ pub async fn delete_downloaded_comic(
         .map_err(AppError::internal)??;
     let _ = state
         .db
-        .delete_reading_progress_for_comic(user.id, comic_id);
-    let _ = state.db.record_audit(
-        "delete_downloaded_comic",
-        &user.username,
-        &format!("删除漫画 {comic_id}，释放 {} 字节", result.freed_bytes),
-    );
+        .run_blocking(move |db| db.delete_reading_progress_for_comic(user.id, comic_id))
+        .await;
+    let detail = format!("删除漫画 {comic_id}，释放 {} 字节", result.freed_bytes);
+    let username = user.username.clone();
+    let _ = state
+        .db
+        .run_blocking(move |db| db.record_audit("delete_downloaded_comic", &username, &detail))
+        .await;
     state.storage_cache.invalidate();
     state.inventory_cache.invalidate();
     Ok(Json(result))
@@ -480,15 +482,19 @@ pub async fn delete_downloaded_chapter(
             .map_err(AppError::internal)??;
     let _ = state
         .db
-        .delete_reading_progress_for_chapter(user.id, comic_id, chapter_id);
-    let _ = state.db.record_audit(
-        "delete_downloaded_chapter",
-        &user.username,
-        &format!(
-            "删除章节 {comic_id}/{chapter_id}，释放 {} 字节",
-            result.freed_bytes
-        ),
+        .run_blocking(move |db| {
+            db.delete_reading_progress_for_chapter(user.id, comic_id, chapter_id)
+        })
+        .await;
+    let detail = format!(
+        "删除章节 {comic_id}/{chapter_id}，释放 {} 字节",
+        result.freed_bytes
     );
+    let username = user.username.clone();
+    let _ = state
+        .db
+        .run_blocking(move |db| db.record_audit("delete_downloaded_chapter", &username, &detail))
+        .await;
     state.storage_cache.invalidate();
     state.inventory_cache.invalidate();
     Ok(Json(result))

@@ -17,6 +17,7 @@ import PaneLoading from './components/PaneLoading.vue'
 import type { CurrentTabName } from './types.ts'
 import { logout } from './auth.ts'
 import { initializeRouter, navigateToTab, openChapter, syncReaderUrl, type TabRouteName } from './router.ts'
+import { hasUnsavedConfig, resetConfigSaveBaseline, saveConfigIfChanged } from './utils/configSave.ts'
 
 // 页面和弹窗按需加载：首屏只保留外壳和全局事件桥，低配 NAS/手机不用先下载所有页面。
 // delay 设成 120ms，本地几乎无感，慢链路才出现占位，避免每次切页闪一下。
@@ -89,17 +90,19 @@ let saveConfigTimer: number | undefined
 watch(
   () => store.config,
   () => {
-    if (store.config === undefined) {
+    if (store.config === undefined || !hasUnsavedConfig(store.config)) {
       return
     }
     if (saveConfigTimer !== undefined) {
       window.clearTimeout(saveConfigTimer)
     }
     saveConfigTimer = window.setTimeout(async () => {
-      if (store.config === undefined) {
+      saveConfigTimer = undefined
+      const config = store.config
+      if (config === undefined || !hasUnsavedConfig(config)) {
         return
       }
-      const result = await commands.saveConfig(store.config)
+      const result = await saveConfigIfChanged(config)
       if (result.status === 'error') {
         console.error(result.error)
         message.error(`保存配置失败：${result.error.message}`)
@@ -185,7 +188,9 @@ function handleUserMenu(key: string | number) {
 function selectTab(tab: CurrentTabName) {
   if (tab === 'chapter') {
     if (store.pickedComic !== undefined) {
-      const from = ['search', 'recommend', 'bookshelf', 'favorite', 'weekly', 'downloaded', 'progress'].includes(store.chapterReturnTab)
+      const from = ['search', 'recommend', 'bookshelf', 'favorite', 'weekly', 'downloaded', 'progress'].includes(
+        store.chapterReturnTab,
+      )
         ? (store.chapterReturnTab as TabRouteName)
         : 'search'
       openChapter(store.pickedComic, from)
@@ -218,6 +223,8 @@ onMounted(async () => {
   window.addEventListener('jm:open-login', openLoginDialog)
   window.addEventListener('jm:route-error', onRouteError)
   store.config = await commands.getConfig()
+  // 记录初始配置基线，页面初始化本身不应触发保存和清空上游缓存。
+  resetConfigSaveBaseline(store.config)
   // 服务端可能已用保存的凭据自动登录 JM，有保存用户名时再尝试恢复前端登录态。
   if (store.config.username !== '') {
     void restoreJmProfile()

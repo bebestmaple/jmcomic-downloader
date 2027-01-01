@@ -70,9 +70,13 @@ export function loadSettings(): ReaderSettings {
   }
 }
 
-/** 把当前阅读器设置写回 localStorage。 */
+/** 把当前阅读器设置写回 localStorage；存储满或隐私模式失败时忽略，不影响阅读。 */
 export function saveSettings(settings: ReaderSettings): void {
-  window.localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings))
+  try {
+    window.localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings))
+  } catch {
+    // 设置保存失败不阻断当前阅读会话，下次修改时仍会重试写入。
+  }
 }
 
 export const themeOptions = [

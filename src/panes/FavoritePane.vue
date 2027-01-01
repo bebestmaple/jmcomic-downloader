@@ -171,7 +171,9 @@ function requestLogin() {
       <div v-else-if="store.getFavoriteResult === undefined" class="flex min-h-[44vh] items-center justify-center">
         <n-empty description="收藏夹暂时无法加载">
           <template #extra>
-            <n-button size="small" quaternary @click="getFavourite(initialFolderId, initialPage, initialSort)">重试</n-button>
+            <n-button size="small" quaternary @click="getFavourite(initialFolderId, initialPage, initialSort)">
+              重试
+            </n-button>
           </template>
         </n-empty>
       </div>

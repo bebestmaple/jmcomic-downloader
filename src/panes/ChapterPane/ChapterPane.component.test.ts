@@ -115,10 +115,7 @@ describe('ChapterPane 开始阅读入口', () => {
   })
 
   it('挂载前已有漫画详情时立即加载进度并按最近未读完章节续读', async () => {
-    mocks.getComicProgress.mockResolvedValue([
-      makeProgress(301, 4, false, 200),
-      makeProgress(302, 6, false, 300),
-    ])
+    mocks.getComicProgress.mockResolvedValue([makeProgress(301, 4, false, 200), makeProgress(302, 6, false, 300)])
     const { wrapper, store } = mountPane(makeComic(302))
     await vi.waitFor(() => {
       expect(mocks.getComicProgress).toHaveBeenCalledWith(501)

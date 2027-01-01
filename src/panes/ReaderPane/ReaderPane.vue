@@ -20,6 +20,7 @@ import {
 } from './readerSettings.ts'
 import { useReaderProgress, type ProgressOverride } from './useReaderProgress.ts'
 import { useReaderPrefetch } from './useReaderPrefetch.ts'
+import { getPageRatio, loadPageRatios, pageRatioKey, rememberPageRatio, savePageRatios } from './readerPageRatios.ts'
 import { leaveReader } from '../../router.ts'
 import ReaderHeader from './ReaderHeader.vue'
 import ReaderFooter from './ReaderFooter.vue'
@@ -62,8 +63,10 @@ const progressOverride = ref<ProgressOverride>()
 const failedPage = ref<PageInfo>()
 const pageSources = ref<Record<number, string>>({})
 const webtoonPageHeights = ref<Record<number, number>>({})
+const pageRatios = loadPageRatios()
 const pageSource = ref<PageList['source']>('directory')
 
+let pageRatiosSaveTimer: number | undefined
 let loadSeq = 0
 let loadController: AbortController | undefined
 let scrollFrame: number | undefined
@@ -158,11 +161,13 @@ const imageStyle = computed(() => {
   }
 })
 
-const { scheduleSave, persistProgress, flushProgress, markRead, markUnread, flushPendingOnUnmount } = useReaderProgress({
-  page,
-  pages,
-  progressOverride,
-})
+const { scheduleSave, persistProgress, flushProgress, markRead, markUnread, flushPendingOnUnmount } = useReaderProgress(
+  {
+    page,
+    pages,
+    progressOverride,
+  },
+)
 const { preloadAroundPage, consumePrefetchedChapter, disposePrefetch } = useReaderPrefetch({
   settings,
   page,
@@ -525,7 +530,12 @@ function onSystemThemeChange(event: MediaQueryListEvent) {
 
 /** 根据点击位置和阅读方向执行翻页或显示菜单。 */
 function handleReaderTap(event: MouseEvent) {
-  if (loading.value || performance.now() < suppressTapUntil || settingsShowing.value || isInteractiveTarget(event.target)) {
+  if (
+    loading.value ||
+    performance.now() < suppressTapUntil ||
+    settingsShowing.value ||
+    isInteractiveTarget(event.target)
+  ) {
     return
   }
   if (!settings.tapZones) {
@@ -634,10 +644,33 @@ function onImageError(item: PageInfo): void {
   }
 }
 
-/** 记录 Webtoon 页面高度，供滚动定位使用。 */
+/** 当前会话指定页码的宽高比缓存键。 */
+function currentPageRatioKey(pageNumber: number): string | undefined {
+  const activeSession = session.value
+  return activeSession === undefined
+    ? undefined
+    : pageRatioKey(activeSession.comic.id, activeSession.chapterId, pageNumber)
+}
+
+/** 合并短时间内的比例变化后再写 localStorage，避免连续加载页面时反复序列化。 */
+function schedulePageRatiosSave(): void {
+  if (pageRatiosSaveTimer !== undefined) {
+    window.clearTimeout(pageRatiosSaveTimer)
+  }
+  pageRatiosSaveTimer = window.setTimeout(() => {
+    pageRatiosSaveTimer = undefined
+    savePageRatios(pageRatios)
+  }, 500)
+}
+
+/** 记录 Webtoon 页面高度与宽高比，供滚动定位和下次进入预先占位。 */
 function updateWebtoonPageHeight(item: PageInfo, image: HTMLImageElement): void {
   if (settings.mode !== 'webtoon' || image.naturalWidth <= 0 || image.clientWidth <= 0) {
     return
+  }
+  const key = currentPageRatioKey(item.page)
+  if (key !== undefined && rememberPageRatio(pageRatios, key, image.naturalWidth, image.naturalHeight)) {
+    schedulePageRatiosSave()
   }
   webtoonPageHeights.value[item.page] = Math.round((image.naturalHeight / image.naturalWidth) * image.clientWidth)
 }
@@ -657,10 +690,19 @@ function refreshWebtoonHeights(): void {
   }
 }
 
-/** 返回 Webtoon 页面的占位尺寸样式。 */
-function webtoonPageStyle(pageNumber: number): { containIntrinsicSize?: string } {
+/** 返回 Webtoon 页面的占位尺寸样式；有缓存比例时直接按比例预留高度，减少未加载页撑开后位置漂移。 */
+function webtoonPageStyle(pageNumber: number): { containIntrinsicSize?: string; aspectRatio?: string } {
+  const style: { containIntrinsicSize?: string; aspectRatio?: string } = {}
   const height = webtoonPageHeights.value[pageNumber]
-  return height === undefined ? {} : { containIntrinsicSize: `auto ${height}px` }
+  if (height !== undefined) {
+    style.containIntrinsicSize = `auto ${height}px`
+  }
+  const key = currentPageRatioKey(pageNumber)
+  const ratio = key === undefined ? undefined : getPageRatio(pageRatios, key)
+  if (ratio !== undefined) {
+    style.aspectRatio = String(1 / ratio)
+  }
+  return style
 }
 
 /** 图片加载完成后更新页面高度和布局。 */
@@ -791,7 +833,6 @@ function retry() {
   }
 }
 
-
 onMounted(async () => {
   window.addEventListener('keydown', onKeydown)
   window.addEventListener('pagehide', onPageHide)
@@ -839,6 +880,11 @@ onBeforeUnmount(() => {
   if (resizeFrame !== undefined) {
     window.cancelAnimationFrame(resizeFrame)
   }
+  if (pageRatiosSaveTimer !== undefined) {
+    window.clearTimeout(pageRatiosSaveTimer)
+    pageRatiosSaveTimer = undefined
+    savePageRatios(pageRatios)
+  }
   loadSeq += 1
   loadController?.abort()
   loadController = undefined
@@ -850,130 +896,130 @@ onBeforeUnmount(() => {
 
 <template>
   <n-config-provider :theme="isDark ? darkTheme : null" :theme-overrides="readerThemeOverrides">
-  <div
-    ref="readerRootRef"
-    tabindex="-1"
-    class="fixed inset-0 z-[120] overflow-hidden outline-none"
-    role="dialog"
-    aria-modal="true"
-    :aria-label="comic === undefined ? '阅读器' : `阅读 ${comic.name}`"
-    :style="[readerStyle, { backgroundColor: pageBackground }]">
-    <ReaderHeader
-      :comic-name="comic?.name"
-      :chapter-title="activeChapter?.chapterTitle"
-      :page="page"
-      :page-count="pageCount"
-      :is-dark="isDark"
-      :settings-showing="settingsShowing"
-      :is-fullscreen="isFullscreen"
-      :chrome-visible="chromeVisible"
-      @close="closeReader"
-      @toggle-day-night="toggleDayNight"
-      @toggle-settings="settingsShowing = !settingsShowing"
-      @toggle-fullscreen="toggleFullscreen" />
+    <div
+      ref="readerRootRef"
+      tabindex="-1"
+      class="fixed inset-0 z-[120] overflow-hidden outline-none"
+      role="dialog"
+      aria-modal="true"
+      :aria-label="comic === undefined ? '阅读器' : `阅读 ${comic.name}`"
+      :style="[readerStyle, { backgroundColor: pageBackground }]">
+      <ReaderHeader
+        :comic-name="comic?.name"
+        :chapter-title="activeChapter?.chapterTitle"
+        :page="page"
+        :page-count="pageCount"
+        :is-dark="isDark"
+        :settings-showing="settingsShowing"
+        :is-fullscreen="isFullscreen"
+        :chrome-visible="chromeVisible"
+        @close="closeReader"
+        @toggle-day-night="toggleDayNight"
+        @toggle-settings="settingsShowing = !settingsShowing"
+        @toggle-fullscreen="toggleFullscreen" />
 
-    <main
-      class="absolute inset-0 touch-pan-y"
-      :style="{ backgroundColor: pageBackground }"
-      @click="handleReaderTap"
-      @touchstart.passive="onTouchStart"
-      @touchend.passive="onTouchEnd"
-      @touchcancel.passive="onTouchCancel">
-      <div
-        v-if="settings.mode === 'paged'"
-        ref="pagedScrollRef"
-        class="h-full w-full overflow-auto overscroll-contain">
-        <div class="flex h-full min-h-full w-full items-center justify-center p-2 md:p-4">
-          <div
-            class="reader-stage flex h-full w-full items-center justify-center gap-0"
-            :class="{ 'flex-row-reverse': settings.direction === 'rtl' && visiblePages.length > 1 }"
-            :style="stageStyle">
-            <img
-              v-for="item in visiblePages"
+      <main
+        class="absolute inset-0 touch-pan-y"
+        :style="{ backgroundColor: pageBackground }"
+        @click="handleReaderTap"
+        @touchstart.passive="onTouchStart"
+        @touchend.passive="onTouchEnd"
+        @touchcancel.passive="onTouchCancel">
+        <div
+          v-if="settings.mode === 'paged'"
+          ref="pagedScrollRef"
+          class="h-full w-full overflow-auto overscroll-contain">
+          <div class="flex h-full min-h-full w-full items-center justify-center p-2 md:p-4">
+            <div
+              class="reader-stage flex h-full w-full items-center justify-center gap-0"
+              :class="{ 'flex-row-reverse': settings.direction === 'rtl' && visiblePages.length > 1 }"
+              :style="stageStyle">
+              <img
+                v-for="item in visiblePages"
+                :key="item.page"
+                :src="pageImageUrl(item)"
+                :alt="`第 ${item.page} 页`"
+                class="block h-auto w-auto max-h-full max-w-full object-contain select-none"
+                :style="imageStyle"
+                :fetchpriority="item.page === page ? 'high' : 'auto'"
+                draggable="false"
+                decoding="async"
+                @load="onImageLoad(item, $event)"
+                @error="onImageError(item)" />
+            </div>
+          </div>
+        </div>
+
+        <div
+          v-else
+          ref="webtoonScrollRef"
+          class="h-full w-full overflow-auto overscroll-contain"
+          @scroll.passive="onWebtoonScroll">
+          <div class="mx-auto flex w-full max-w-[900px] flex-col items-center px-2 py-2 md:px-4">
+            <div
+              v-for="item in pages"
               :key="item.page"
-              :src="pageImageUrl(item)"
-              :alt="`第 ${item.page} 页`"
-              class="block h-auto w-auto max-h-full max-w-full object-contain select-none"
-              :style="imageStyle"
-              :fetchpriority="item.page === page ? 'high' : 'auto'"
-              draggable="false"
-              decoding="async"
-              @load="onImageLoad(item, $event)"
-              @error="onImageError(item)" />
+              :data-page="item.page"
+              class="webtoon-page w-full"
+              :style="webtoonPageStyle(item.page)">
+              <img
+                :src="pageImageUrl(item)"
+                :alt="`第 ${item.page} 页`"
+                class="block h-auto w-full select-none"
+                :loading="item.page <= 2 || item.page === page ? 'eager' : 'lazy'"
+                :fetchpriority="item.page === page ? 'high' : 'auto'"
+                decoding="async"
+                draggable="false"
+                @load="onImageLoad(item, $event)"
+                @error="onImageError(item)" />
+            </div>
+            <div class="h-10 w-full shrink-0" />
           </div>
         </div>
-      </div>
 
-      <div
-        v-else
-        ref="webtoonScrollRef"
-        class="h-full w-full overflow-auto overscroll-contain"
-        @scroll.passive="onWebtoonScroll">
-        <div class="mx-auto flex w-full max-w-[900px] flex-col items-center px-2 py-2 md:px-4">
-          <div
-            v-for="item in pages"
-            :key="item.page"
-            :data-page="item.page"
-            class="webtoon-page w-full"
-            :style="webtoonPageStyle(item.page)">
-            <img
-              :src="pageImageUrl(item)"
-              :alt="`第 ${item.page} 页`"
-              class="block h-auto w-full select-none"
-              :loading="item.page <= 2 || item.page === page ? 'eager' : 'lazy'"
-              :fetchpriority="item.page === page ? 'high' : 'auto'"
-              decoding="async"
-              draggable="false"
-              @load="onImageLoad(item, $event)"
-              @error="onImageError(item)" />
-          </div>
-          <div class="h-10 w-full shrink-0" />
+        <div v-if="loading" class="absolute inset-0 z-20 flex items-center justify-center bg-black/45 backdrop-blur-sm">
+          <n-spin size="large" />
         </div>
-      </div>
 
-      <div v-if="loading" class="absolute inset-0 z-20 flex items-center justify-center bg-black/45 backdrop-blur-sm">
-        <n-spin size="large" />
-      </div>
+        <div
+          v-if="error !== ''"
+          class="absolute inset-x-4 top-[calc(3.75rem+env(safe-area-inset-top))] z-30 mx-auto flex max-w-xl items-start gap-3 rounded-2xl border border-red-400/20 bg-[#2a1518]/95 p-3 text-red-100 shadow-2xl">
+          <div class="min-w-0 flex-1 text-[12px] leading-5">{{ error }}</div>
+          <button type="button" class="shrink-0 text-[11px] font-600 text-red-200 underline" @click="retry">
+            {{ failedPage === undefined ? '重试本章' : '重试本页' }}
+          </button>
+          <button
+            type="button"
+            class="shrink-0 border-0 bg-transparent text-red-200/70"
+            aria-label="关闭错误提示"
+            @click="error = ''">
+            <n-icon :size="16"><PhX /></n-icon>
+          </button>
+        </div>
+      </main>
 
-      <div
-        v-if="error !== ''"
-        class="absolute inset-x-4 top-[calc(3.75rem+env(safe-area-inset-top))] z-30 mx-auto flex max-w-xl items-start gap-3 rounded-2xl border border-red-400/20 bg-[#2a1518]/95 p-3 text-red-100 shadow-2xl">
-        <div class="min-w-0 flex-1 text-[12px] leading-5">{{ error }}</div>
-        <button type="button" class="shrink-0 text-[11px] font-600 text-red-200 underline" @click="retry">
-          {{ failedPage === undefined ? '重试本章' : '重试本页' }}
-        </button>
-        <button
-          type="button"
-          class="shrink-0 border-0 bg-transparent text-red-200/70"
-          aria-label="关闭错误提示"
-          @click="error = ''">
-          <n-icon :size="16"><PhX /></n-icon>
-        </button>
-      </div>
-    </main>
+      <ReaderFooter
+        :chrome-visible="chromeVisible"
+        :page="page"
+        :page-count="pageCount"
+        :has-previous-chapter="hasPreviousChapter"
+        :has-next-chapter="hasNextChapter"
+        :chapter-title="activeChapter?.chapterTitle"
+        :page-source="pageSource"
+        :tap-zones="settings.tapZones"
+        @previous-chapter="previousChapter"
+        @previous-page="previousPage"
+        @next-page="nextPage"
+        @next-chapter="nextChapter"
+        @change-page="onSliderChange" />
 
-    <ReaderFooter
-      :chrome-visible="chromeVisible"
-      :page="page"
-      :page-count="pageCount"
-      :has-previous-chapter="hasPreviousChapter"
-      :has-next-chapter="hasNextChapter"
-      :chapter-title="activeChapter?.chapterTitle"
-      :page-source="pageSource"
-      :tap-zones="settings.tapZones"
-      @previous-chapter="previousChapter"
-      @previous-page="previousPage"
-      @next-page="nextPage"
-      @next-chapter="nextChapter"
-      @change-page="onSliderChange" />
-
-    <ReaderSettingsPanel
-      :open="settingsShowing"
-      :settings="settings"
-      v-model:zoom="zoom"
-      @close="settingsShowing = false"
-      @mark-read="markRead"
-      @mark-unread="markUnread" />
-  </div>
+      <ReaderSettingsPanel
+        :open="settingsShowing"
+        :settings="settings"
+        v-model:zoom="zoom"
+        @close="settingsShowing = false"
+        @mark-read="markRead"
+        @mark-unread="markUnread" />
+    </div>
   </n-config-provider>
 </template>

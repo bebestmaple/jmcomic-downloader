@@ -177,9 +177,7 @@ describe('DownloadEventsBridge 全局事件同步', () => {
       expect(weeklyComic).toMatchObject({ isDownloaded: true })
     })
     expect(mocks.getSyncedComic).toHaveBeenCalledWith(picked)
-    expect(store.readerSession?.comic.chapterInfos[0]?.chapterDownloadDir).toBe(
-      '/data/downloads/在线阅读漫画/第1话',
-    )
+    expect(store.readerSession?.comic.chapterInfos[0]?.chapterDownloadDir).toBe('/data/downloads/在线阅读漫画/第1话')
     expect(libraryChanged).toHaveBeenCalledTimes(1)
     expect(libraryChanged.mock.calls[0]![0].detail).toEqual({ comicId: 901 })
     window.removeEventListener('jm:library-changed', libraryChanged)

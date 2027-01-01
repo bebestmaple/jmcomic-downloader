@@ -53,9 +53,7 @@ const readingContinue = computed(() => {
     return undefined
   }
   const chapter = props.comic.chapterInfos.find(
-    (candidate) =>
-      candidate.chapterId === props.continueItem?.chapterId &&
-      (isChapterLocallyReadable(candidate)),
+    (candidate) => candidate.chapterId === props.continueItem?.chapterId && isChapterLocallyReadable(candidate),
   )
   return chapter === undefined ? undefined : props.continueItem
 })
@@ -197,10 +195,7 @@ async function exportComic(kind: 'cbz' | 'pdf') {
               <n-icon :size="15"><PhFilePdf /></n-icon>
             </template>
           </n-button>
-          <n-popconfirm
-            positive-text="删除"
-            negative-text="取消"
-            @positive-click="handleDeleteComic(comic)">
+          <n-popconfirm positive-text="删除" negative-text="取消" @positive-click="handleDeleteComic(comic)">
             <template #trigger>
               <n-button
                 quaternary

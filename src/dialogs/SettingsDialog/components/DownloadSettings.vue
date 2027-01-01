@@ -185,7 +185,10 @@ watch(
           :max="720"
           :parse="(x: string) => Number(x)" />
       </SettingField>
-      <SettingField label="单次检查本数" hint="每次最多检查多少本，按最久未检查优先轮转，避免一次性请求过多" suffix="本">
+      <SettingField
+        label="单次检查本数"
+        hint="每次最多检查多少本，按最久未检查优先轮转，避免一次性请求过多"
+        suffix="本">
         <n-input-number
           v-model:value="store.config.comicUpdateCheckBatchSize"
           size="small"

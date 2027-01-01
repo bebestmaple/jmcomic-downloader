@@ -68,6 +68,7 @@ pub async fn bootstrap(paths: AppPaths, options: StartupOptions) -> eyre::Result
         storage_cache: Arc::new(crate::storage::StorageCache::from_default_ttl()),
         inventory_cache: crate::inventory::InventoryCache::new(),
         online_reader_cache: Arc::new(crate::online_reader::OnlineChapterCache::default()),
+        online_comic_cache: Arc::new(crate::online_reader::OnlineComicCache::default()),
         online_image_flights: Arc::new(crate::online_reader::OnlineImageFlights::default()),
     };
 

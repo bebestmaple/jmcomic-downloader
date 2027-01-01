@@ -100,11 +100,7 @@ function changeZoom(value: number | number[]) {
             <span class="tabular-nums">{{ Math.round(zoom * 100) }}%</span>
           </div>
           <div class="flex items-center gap-2">
-            <n-button
-              size="tiny"
-              secondary
-              :disabled="settings.mode === 'webtoon'"
-              @click="changeZoom(zoom - 0.1)">
+            <n-button size="tiny" secondary :disabled="settings.mode === 'webtoon'" @click="changeZoom(zoom - 0.1)">
               −
             </n-button>
             <n-slider
@@ -115,11 +111,7 @@ function changeZoom(value: number | number[]) {
               :tooltip="false"
               :disabled="settings.mode === 'webtoon'"
               @update:value="changeZoom" />
-            <n-button
-              size="tiny"
-              secondary
-              :disabled="settings.mode === 'webtoon'"
-              @click="changeZoom(zoom + 0.1)">
+            <n-button size="tiny" secondary :disabled="settings.mode === 'webtoon'" @click="changeZoom(zoom + 0.1)">
               ＋
             </n-button>
           </div>

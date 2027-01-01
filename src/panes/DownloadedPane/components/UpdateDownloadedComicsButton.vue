@@ -6,6 +6,7 @@ import type { MessageReactive } from 'naive-ui/es/message/index'
 import { computed, onMounted, ref } from 'vue'
 import { commands, events, UpdateDownloadedComicsEvent } from '../../../bindings.ts'
 import { useStore } from '../../../store.ts'
+import { saveConfigIfChanged } from '../../../utils/configSave.ts'
 
 const message = useMessage()
 
@@ -89,7 +90,7 @@ async function agree() {
   popConfirmShowing.value = false
 
   // 页面里的自动保存有 400ms 防抖，先显式保存一次，确保服务端用新的下载间隔启动任务。
-  const saveResult = await commands.saveConfig(store.config)
+  const saveResult = await saveConfigIfChanged(store.config)
   if (saveResult.status === 'error') {
     console.error(saveResult.error)
     return

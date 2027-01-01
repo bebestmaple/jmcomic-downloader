@@ -128,9 +128,7 @@ describe('DownloadedComicCard 组件交互', () => {
     const img = wrapper.find('img')
     expect(img.attributes('src')).toBe('/api/v1/library/comics/88/cover?w=320')
     await img.trigger('error')
-    expect(wrapper.find('img').attributes('src')).toBe(
-      'https://cdn-msp2.jmapiproxy2.cc/media/albums/88_3x4.jpg',
-    )
+    expect(wrapper.find('img').attributes('src')).toBe('https://cdn-msp2.jmapiproxy2.cc/media/albums/88_3x4.jpg')
   })
 
   it('导出 CBZ/PDF 创建任务并切到进度页，失败时提示错误', async () => {
@@ -208,4 +206,3 @@ describe('DownloadedComicCard 组件交互', () => {
     expect(stale.wrapper.text()).toContain('更新 +2')
   })
 })
-

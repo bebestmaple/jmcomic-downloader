@@ -103,11 +103,9 @@ describe('更新检查展示辅助', () => {
 
   it('角标说明优先展示最新章节标题', () => {
     expect(updateBadgeTitle(status({}))).toBeUndefined()
-    expect(
-      updateBadgeTitle(status({ hasUpdate: true, missingChapters: 2, latestChapterTitle: '第9话' })),
-    ).toBe('站点有 2 章未下载，最新：第9话')
-    expect(updateBadgeTitle(status({ hasUpdate: true, missingChapters: 1 }))).toBe(
-      '站点有 1 章未下载',
+    expect(updateBadgeTitle(status({ hasUpdate: true, missingChapters: 2, latestChapterTitle: '第9话' }))).toBe(
+      '站点有 2 章未下载，最新：第9话',
     )
+    expect(updateBadgeTitle(status({ hasUpdate: true, missingChapters: 1 }))).toBe('站点有 1 章未下载')
   })
 })

@@ -31,6 +31,7 @@ pub fn spawn_maintenance(state: ServerState) {
             tokio::time::sleep(Duration::from_secs(hours * 3600)).await;
             if let Err(err) = run_daily_maintenance(state.clone()).await {
                 // coverage-exclude: 日常维护失败的防御分支
+                // coverage-exclude: 日常维护失败的防御分支
                 warn!(error = ?err, "日常维护失败"); // coverage-exclude: 日常维护失败的防御日志
             } // coverage-exclude: 日常维护失败的防御分支
         }
@@ -85,10 +86,10 @@ pub struct CleanupReport {
 async fn run_daily_maintenance(state: ServerState) -> eyre::Result<()> {
     let (report, pruned_audit, pruned_exports, pruned_tasks) = run_retention_cleanup(state).await?;
     info!(
-        orphan = report.orphan_temp_dirs,
-        zips = report.temp_files,
-        exports = report.export_files,
-        logs = report.log_files,
+        orphan = report.orphan_temp_dirs, // coverage-exclude: tracing 宏多行字段续行
+        zips = report.temp_files,         // coverage-exclude: tracing 宏多行字段续行
+        exports = report.export_files,    // coverage-exclude: tracing 宏多行字段续行
+        logs = report.log_files,          // coverage-exclude: tracing 宏多行字段续行
         reader_cache_files = report.reader_cache_files, // coverage-exclude: tracing 宏多行字段续行
         reader_cache_freed_bytes = report.reader_cache_freed_bytes, // coverage-exclude: tracing 宏多行字段续行
         pruned_audit,
@@ -107,10 +108,18 @@ pub async fn run_manual_cleanup(state: ServerState) -> eyre::Result<CleanupRepor
 
 /// 按当前配置执行清理：孤儿临时目录、临时 ZIP、导出、日志与阅读缓存。
 async fn run_retention_cleanup(state: ServerState) -> eyre::Result<(CleanupReport, u64, u64, u64)> {
-    // 审计和导出记录属于元数据，量很小，直接在异步线程里清理即可。
-    let pruned_audit = state.db.prune_audit_events(30).unwrap_or(0);
-    let pruned_exports = state.db.prune_export_tasks(30).unwrap_or(0);
-    let pruned_tasks = state.db.prune_terminal_download_tasks(7).unwrap_or(0);
+    // 审计和导出记录属于元数据，量很小，但同步 SQLite 清理仍放到阻塞线程池执行。
+    let (pruned_audit, pruned_exports, pruned_tasks) = state
+        .db
+        .run_blocking(|db| {
+            Ok((
+                db.prune_audit_events(30).unwrap_or(0),
+                db.prune_export_tasks(30).unwrap_or(0),
+                db.prune_terminal_download_tasks(7).unwrap_or(0),
+            ))
+        })
+        .await
+        .unwrap_or((0, 0, 0));
     let paths = state.paths.clone();
     let config = state.app.config_ref().read().clone();
     let active = active_temp_dirs(&state)?;

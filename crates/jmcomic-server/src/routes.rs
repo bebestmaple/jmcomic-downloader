@@ -227,6 +227,17 @@ pub struct LogFileInfo {
     pub modified_at: i64,
 }
 
+/// 在阻塞线程池中写入审计日志，避免异步处理器直接占用 Tokio 工作线程。
+async fn record_audit_async(state: &ServerState, event: &str, actor: &str, detail: &str) {
+    let event = event.to_string();
+    let actor = actor.to_string();
+    let detail = detail.to_string();
+    let _ = state
+        .db
+        .run_blocking(move |db| db.record_audit(&event, &actor, &detail))
+        .await;
+}
+
 /// 清除已保存的 JM 登录凭据，并重置上游客户端会话。
 #[instrument(level = "error", skip_all)]
 pub async fn clear_jm_credentials(
@@ -241,11 +252,13 @@ pub async fn clear_jm_credentials(
     // 同时丢弃内存中的 JM Cookie，清除凭据后立即回到未登录状态。
     state.app.jm_client_ref().clear_session();
     state.clear_upstream_caches();
-    let _ = state.db.record_audit(
+    record_audit_async(
+        &state,
         "jm_credentials_clear",
         &user.username,
         "清除已保存的 JM 凭据",
-    );
+    )
+    .await;
     Ok(Json(crate::config_service::ConfigService::sanitize(
         &config,
     )))
@@ -318,9 +331,7 @@ pub async fn save_config(
         // 首次启用或调整备份策略后立即检查一次，不需要等下一个 10 分钟轮询周期。
         crate::backup::trigger_auto_backup(state.clone());
     }
-    let _ = state
-        .db
-        .record_audit("config_update", &user.username, "更新应用配置");
+    record_audit_async(&state, "config_update", &user.username, "更新应用配置").await;
     Ok(Json(crate::config_service::ConfigService::sanitize(
         &new_config,
     )))
@@ -948,7 +959,8 @@ pub async fn downloaded_update_status(
 ) -> ApiResult<Json<Vec<crate::db::ComicUpdateStatus>>> {
     let statuses = state
         .db
-        .update_status_all()
+        .run_blocking(|db| db.update_status_all())
+        .await
         .map_err(|err| AppError::internal(format!("读取更新检查结果失败：{err}")))?; // coverage-exclude: 更新检查结果读取失败的防御分支
     Ok(Json(statuses))
 }
@@ -1109,14 +1121,13 @@ pub async fn download_export(
         return Err(AppError::forbidden("只能下载导出目录中的文件"));
     }
 
-    state
-        .db
-        .record_audit(
-            "export_download",
-            &user.username,
-            &target.display().to_string(),
-        )
-        .ok();
+    record_audit_async(
+        &state,
+        "export_download",
+        &user.username,
+        &target.display().to_string(),
+    )
+    .await;
 
     if target.is_file() {
         return stream_file(&target).await;
@@ -1278,7 +1289,11 @@ fn export_output_path(
 pub async fn list_exports(
     State(state): State<ServerState>,
 ) -> ApiResult<Json<Vec<crate::db::ExportTaskRecord>>> {
-    let records = state.db.list_export_tasks(50).map_err(AppError::internal)?;
+    let records = state
+        .db
+        .run_blocking(|db| db.list_export_tasks(50))
+        .await
+        .map_err(AppError::internal)?;
     Ok(Json(records))
 }
 
@@ -1288,9 +1303,11 @@ pub async fn delete_export(
     Extension(user): Extension<CurrentUser>,
     AxumPath(export_id): AxumPath<String>,
 ) -> ApiResult<StatusCode> {
+    let lookup_id = export_id.clone();
     let record = state
         .db
-        .get_export_task(&export_id)
+        .run_blocking(move |db| db.get_export_task(&lookup_id))
+        .await
         .map_err(AppError::internal)?
         .ok_or_else(|| AppError::not_found("导出记录不存在"))?;
     if matches!(record.state.as_str(), "Running" | "Pending") {
@@ -1327,22 +1344,18 @@ pub async fn delete_export(
             .map_err(AppError::internal)??;
         }
     }
+    let delete_id = export_id.clone();
     state
         .db
-        .delete_export_task(&export_id)
+        .run_blocking(move |db| db.delete_export_task(&delete_id))
+        .await
         .map_err(AppError::internal)?;
-    state
-        .db
-        .record_audit(
-            "export_deleted",
-            &user.username,
-            &format!(
-                "{}: {}",
-                record.comic_title,
-                record.output_path.as_deref().unwrap_or("无产物路径")
-            ),
-        )
-        .ok();
+    let detail = format!(
+        "{}: {}",
+        record.comic_title,
+        record.output_path.as_deref().unwrap_or("无产物路径")
+    );
+    record_audit_async(&state, "export_deleted", &user.username, &detail).await;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -1365,9 +1378,16 @@ async fn run_export(
     let id = uuid::Uuid::new_v4().to_string();
     let format_owned = format.to_string();
     let output_path = export_output_path(&state.app, &comic, format, chapter_ids.is_some());
+    let start_id = id.clone();
+    let start_name = comic.name.clone();
+    let start_format = format_owned.clone();
+    let start_comic_id = comic.id;
     state
         .db
-        .record_export_start(&id, comic.id, &comic.name, &format_owned)
+        .run_blocking(move |db| {
+            db.record_export_start(&start_id, start_comic_id, &start_name, &start_format)
+        })
+        .await
         .map_err(AppError::internal)?;
     let export_id = id.clone();
     let app = state.app.clone();
@@ -1388,23 +1408,36 @@ async fn run_export(
 
     match result {
         Ok(()) => {
+            let end_id = export_id.clone();
+            let completed_path = output_path.clone();
             let _ = state
                 .db
-                .record_export_end(&export_id, "Completed", output_path.as_deref());
-            let _ = state.db.record_audit(
+                .run_blocking(move |db| {
+                    db.record_export_end(&end_id, "Completed", completed_path.as_deref())
+                })
+                .await;
+            record_audit_async(
+                &state,
                 "export_completed",
                 &user.username,
                 &format!("{format_owned}: {comic_title}"),
-            );
+            )
+            .await;
             Ok(StatusCode::NO_CONTENT)
         }
         Err(err) => {
-            let _ = state.db.record_export_end(&export_id, "Failed", None);
-            let _ = state.db.record_audit(
+            let end_id = export_id.clone();
+            let _ = state
+                .db
+                .run_blocking(move |db| db.record_export_end(&end_id, "Failed", None))
+                .await;
+            record_audit_async(
+                &state,
                 "export_failed",
                 &user.username,
                 &format!("{format_owned}: {comic_title}: {err:?}"),
-            );
+            )
+            .await;
             Err(AppError::from_eyre("导出失败", err))
         }
     }
@@ -1431,14 +1464,16 @@ pub async fn cleanup_storage(
         .await
         .map_err(|err| AppError::from_eyre("清理存储失败", err))?;
     state.storage_cache.invalidate();
-    let _ = state.db.record_audit(
+    record_audit_async(
+        &state,
         "storage_cleanup",
         &user.username,
         &format!(
             "清理阅读缓存 {} 个文件，释放 {} 字节",
             report.reader_cache_files, report.reader_cache_freed_bytes
         ),
-    );
+    )
+    .await;
     Ok(Json(report))
 }
 
@@ -1466,10 +1501,7 @@ pub async fn download_database_backup(
     .await
     .map_err(AppError::internal)??;
 
-    state
-        .db
-        .record_audit("database_backup", &user.username, &filename)
-        .ok();
+    record_audit_async(&state, "database_backup", &user.username, &filename).await;
 
     let cleanup_path = archive_path.clone();
     tokio::spawn(async move {
@@ -1579,10 +1611,7 @@ pub async fn download_stored_backup(
     AxumPath(name): AxumPath<String>,
 ) -> ApiResult<Response> {
     let target = resolve_stored_backup_path(&state, &name)?;
-    state
-        .db
-        .record_audit("stored_backup_download", &user.username, &name)
-        .ok();
+    record_audit_async(&state, "stored_backup_download", &user.username, &name).await;
     stream_path(&target, &name, "application/zip").await
 }
 
@@ -1708,14 +1737,13 @@ pub async fn download_log_file(
         || "jmcomic.log".to_string(), // coverage-exclude: 日志路径没有文件名时的兜底命名
         |name| name.to_string_lossy().to_string(),
     );
-    state
-        .db
-        .record_audit(
-            "log_download",
-            &user.username,
-            &canonical.display().to_string(),
-        )
-        .ok();
+    record_audit_async(
+        &state,
+        "log_download",
+        &user.username,
+        &canonical.display().to_string(),
+    )
+    .await;
     stream_path(&canonical, &filename, "text/plain; charset=utf-8").await
 }
 
@@ -1829,546 +1857,10 @@ fn _assert_event_traits() {
 mod mock_tests;
 
 #[cfg(test)]
-mod tests {
-    use axum::extract::Query;
-    use http::Uri;
-
-    use super::*;
-
-    /// 测试辅助：parse search。
-    fn parse_search(uri: &str) -> Result<SearchParams, String> {
-        let uri: Uri = uri.parse().map_err(|err| format!("URI 无效: {err}"))?;
-        Query::<SearchParams>::try_from_uri(&uri)
-            .map(|Query(params)| params)
-            .map_err(|err| err.to_string())
-    }
-
-    /// 测试辅助：parse ranking。
-    fn parse_ranking(uri: &str) -> Result<RankingParams, String> {
-        let uri: Uri = uri.parse().map_err(|err| format!("URI 无效: {err}"))?;
-        Query::<RankingParams>::try_from_uri(&uri)
-            .map(|Query(params)| params)
-            .map_err(|err| err.to_string())
-    }
-
-    /// 测试辅助：search params default to first page and no filters。
-    #[test]
-    fn search_params_default_to_first_page_and_no_filters() {
-        let params = parse_search("/api/v1/jm/search?keyword=abc").unwrap();
-
-        assert_eq!(params.keyword, "abc");
-        assert_eq!(params.page, 1);
-        assert!(params.sort.is_none());
-        assert!(params.scope.is_none());
-        assert!(params.time.is_none());
-    }
-
-    /// 测试辅助：search params parse scope time sort and page。
-    #[test]
-    fn search_params_parse_scope_time_sort_and_page() {
-        let params =
-            parse_search("/api/v1/jm/search?keyword=abc&page=2&sort=View&scope=Author&time=Month")
-                .unwrap();
-
-        assert_eq!(params.page, 2);
-        assert_eq!(params.sort, Some(SearchSort::View));
-        assert_eq!(params.scope, Some(SearchScope::Author));
-        assert_eq!(params.time, Some(SearchTime::Month));
-    }
-
-    /// 测试辅助：search params decode chinese keyword。
-    #[test]
-    fn search_params_decode_chinese_keyword() {
-        let params = parse_search("/api/v1/jm/search?keyword=%E8%8A%B1").unwrap();
-
-        assert_eq!(params.keyword, "花");
-    }
-
-    /// 测试辅助：search params reject unknown scope or time。
-    #[test]
-    fn search_params_reject_unknown_scope_or_time() {
-        assert!(parse_search("/api/v1/jm/search?keyword=abc&scope=Unknown").is_err());
-        assert!(parse_search("/api/v1/jm/search?keyword=abc&time=Year").is_err());
-        assert!(parse_search("/api/v1/jm/search?keyword=abc&sort=Hot").is_err());
-    }
-
-    /// 测试辅助：ranking params parse period page and category。
-    #[test]
-    fn ranking_params_parse_period_page_and_category() {
-        let params =
-            parse_ranking("/api/v1/jm/rankings?period=Week&page=2&category=DoujinCosplay").unwrap();
-
-        assert_eq!(params.period, RankingPeriod::Week);
-        assert_eq!(params.page, 2);
-        assert_eq!(params.category, Some(RankingCategory::DoujinCosplay));
-    }
-
-    /// 测试辅助：ranking params default to first page and all category。
-    #[test]
-    fn ranking_params_default_to_first_page_and_all_category() {
-        let params = parse_ranking("/api/v1/jm/rankings?period=Day").unwrap();
-
-        assert_eq!(params.page, 1);
-        assert_eq!(params.category, None);
-        assert_eq!(params.category.unwrap_or_default(), RankingCategory::All);
-    }
-
-    /// 测试辅助：ranking params require period and reject unknown category。
-    #[test]
-    fn ranking_params_require_period_and_reject_unknown_category() {
-        assert!(parse_ranking("/api/v1/jm/rankings?page=1").is_err());
-        assert!(parse_ranking("/api/v1/jm/rankings?period=Day&category=Unknown").is_err());
-    }
-}
+mod tests;
 
 #[cfg(test)]
-mod coverage_tests {
-    use super::*;
-    use crate::test_support::TestServer;
-    use axum::{body::Body, http::Request};
-    use jmcomic_core::{config::ApiDomainMode, types::Comic};
-
-    /// 创建一个上游地址不可达的服务端，确保所有 JM 请求快速失败。
-    fn offline_server() -> TestServer {
-        TestServer::with_config(|config| {
-            config.api_domain_mode = ApiDomainMode::Custom;
-            config.custom_api_domain = "127.0.0.1:1".to_string();
-        })
-    }
-
-    /// 发送带登录 Cookie 的 JSON 请求。
-    async fn json_request(
-        server: &TestServer,
-        method: &str,
-        path: &str,
-        cookie: &str,
-        body: serde_json::Value,
-    ) -> crate::test_support::TestResponse {
-        server
-            .send(
-                Request::builder()
-                    .method(method)
-                    .uri(path)
-                    .header("cookie", cookie)
-                    .header("content-type", "application/json")
-                    .body(Body::from(body.to_string()))
-                    .unwrap(),
-            )
-            .await
-    }
-
-    /// 测试用例：JM 代理接口在离线时返回统一错误。
-    #[tokio::test]
-    async fn jm_代理接口在离线时返回统一错误() {
-        let server = offline_server();
-        let cookie = server.login_cookie().await;
-
-        for path in [
-            "/api/v1/search?keyword=test",
-            "/api/v1/recommend",
-            "/api/v1/ranking?period=Day",
-            "/api/v1/comics/1",
-            "/api/v1/favorites/0",
-            "/api/v1/weekly/info",
-            "/api/v1/weekly?categoryId=0&typeId=0",
-            "/api/v1/user/profile",
-            "/api/v1/comics/1/download",
-            "/api/v1/download/all-favorites",
-            "/api/v1/sync/favorite-folder",
-        ] {
-            let response = server.get(path, &cookie).await;
-            assert!(
-                response.status.is_client_error() || response.status.is_server_error(),
-                "{path} 应失败，实际 {}",
-                response.status
-            );
-        }
-
-        let response = json_request(
-            &server,
-            "POST",
-            "/api/v1/jm/login",
-            &cookie,
-            serde_json::json!({"username": "u", "password": "p", "rememberCredentials": false}),
-        )
-        .await;
-        assert!(response.status.is_client_error());
-
-        let response = json_request(
-            &server,
-            "POST",
-            "/api/v1/jm/login",
-            &cookie,
-            serde_json::json!({"username": "u".repeat(129), "password": "p"}),
-        )
-        .await;
-        assert_eq!(response.status, StatusCode::BAD_REQUEST);
-    }
-
-    /// 测试用例：下载任务接口对空任务与离线请求保持幂等。
-    #[tokio::test]
-    async fn 下载任务接口对空任务与离线请求保持幂等() {
-        let server = offline_server();
-        let cookie = server.login_cookie().await;
-
-        let response = server.get("/api/v1/download-tasks", &cookie).await;
-        assert_eq!(response.status, StatusCode::OK);
-        assert!(response.json().as_array().unwrap().is_empty());
-
-        for (method, path) in [
-            ("POST", "/api/v1/download-tasks/999/pause"),
-            ("POST", "/api/v1/download-tasks/999/resume"),
-            ("DELETE", "/api/v1/download-tasks/999"),
-        ] {
-            let response = server
-                .send(
-                    Request::builder()
-                        .method(method)
-                        .uri(path)
-                        .header("cookie", &cookie)
-                        .body(Body::empty())
-                        .unwrap(),
-                )
-                .await;
-            assert!(
-                response.status == StatusCode::NO_CONTENT
-                    || response.status == StatusCode::BAD_REQUEST,
-                "{method} {path} 返回 {}",
-                response.status
-            );
-        }
-
-        let comic = Comic {
-            id: 1,
-            name: "离线漫画".to_string(),
-            ..Default::default()
-        };
-        let response = json_request(
-            &server,
-            "POST",
-            "/api/v1/download-tasks",
-            &cookie,
-            serde_json::json!({"comic": comic, "chapterId": 1}),
-        )
-        .await;
-        assert!(response.status.is_client_error() || response.status.is_server_error());
-    }
-
-    /// 测试用例：库存扫描与导出辅助函数覆盖异常文件。
-    #[tokio::test]
-    async fn 库存扫描与导出辅助函数覆盖异常文件() {
-        let server = TestServer::new();
-        let cookie = server.login_cookie().await;
-
-        let response = server.get("/api/v1/downloaded", &cookie).await;
-        assert_eq!(response.status, StatusCode::OK);
-
-        // 写一份损坏的元数据，扫描时应跳过而不是整体失败。
-        let broken = server.download_dir().join("损坏漫画");
-        std::fs::create_dir_all(&broken).unwrap();
-        std::fs::write(broken.join("元数据.json"), "{not json").unwrap();
-        let response = server.get("/api/v1/downloaded", &cookie).await;
-        assert_eq!(response.status, StatusCode::OK);
-        assert_eq!(response.json().as_array().unwrap().len(), 0);
-
-        // 同一漫画两个版本时只保留最近修改的一份。
-        let comic = crate::test_support::seed_comic_for_routes(&server, 901);
-        let duplicate = server.download_dir().join("重复漫画");
-        std::fs::create_dir_all(&duplicate).unwrap();
-        std::fs::write(
-            duplicate.join("元数据.json"),
-            serde_json::to_string(&comic).unwrap(),
-        )
-        .unwrap();
-        let response = server.get("/api/v1/downloaded", &cookie).await;
-        assert_eq!(response.status, StatusCode::OK);
-        assert_eq!(response.json().as_array().unwrap().len(), 1);
-    }
-
-    /// 测试用例：日志与导出下载接口校验路径。
-    #[tokio::test]
-    async fn 日志与导出下载接口校验路径() {
-        let server = TestServer::new();
-        let cookie = server.login_cookie().await;
-
-        let response = server.get("/api/v1/logs/size", &cookie).await;
-        assert_eq!(response.status, StatusCode::OK);
-        let response = server.get("/api/v1/logs/files", &cookie).await;
-        assert_eq!(response.status, StatusCode::OK);
-
-        for path in [
-            "/api/v1/logs/content?path=relative.log",
-            "/api/v1/logs/download?path=relative.log",
-            "/api/v1/exports/download?path=relative.zip",
-        ] {
-            let response = server.get(path, &cookie).await;
-            assert_eq!(response.status, StatusCode::NOT_FOUND, "{path}");
-        }
-    }
-
-    /// 测试用例：目录打包与已下载扫描可直接调用。
-    #[test]
-    fn 目录打包与已下载扫描可直接调用() {
-        let server = TestServer::new();
-        let source = server.download_dir().join("待打包");
-        std::fs::create_dir_all(source.join("子目录")).unwrap();
-        std::fs::write(source.join("a.txt"), b"a").unwrap();
-        std::fs::write(source.join("子目录/b.txt"), b"b").unwrap();
-        let output = server.download_dir().join("打包结果.zip");
-        zip_directory(&source, &output).unwrap();
-        assert!(output.is_file());
-        assert!(std::fs::metadata(&output).unwrap().len() > 0);
-
-        assert!(get_downloaded_comics_inner(&server.app).is_empty());
-        crate::test_support::seed_comic_for_routes(&server, 902);
-        let comics = get_downloaded_comics_inner(&server.app);
-        assert_eq!(comics.len(), 1);
-        assert_eq!(comics[0].id, 902);
-    }
-}
+mod coverage_tests;
 
 #[cfg(test)]
-mod new_feature_route_tests {
-    use super::*;
-    use crate::auth::CurrentUser;
-    use crate::backup::{AUTO_BACKUP_PREFIX, PRE_RESTORE_PREFIX};
-    use crate::test_support::{seed_comic_for_routes, TestServer};
-    use axum::body::to_bytes;
-    use axum::extract::{Extension, Path as AxumPath, State};
-
-    fn admin() -> CurrentUser {
-        CurrentUser {
-            id: 1,
-            username: "admin".to_string(),
-        }
-    }
-
-    /// 导出产物路径按 CBZ、PDF 合并、纯章节和跳过模式分别计算。
-    #[test]
-    fn 导出产物路径覆盖格式与合并配置() {
-        let server = TestServer::new();
-        let comic = seed_comic_for_routes(&server, 601);
-        let export_dir = server.paths.export_dir.canonicalize().unwrap();
-        let comic_dir_name = comic.get_comic_download_dir_name().unwrap();
-        let cbz = export_output_path(&server.app, &comic, "cbz", false).unwrap();
-        assert_eq!(cbz, export_dir.join(&comic_dir_name).join("cbz"));
-        let pdf_chapters = export_output_path(&server.app, &comic, "pdf", true).unwrap();
-        assert_eq!(pdf_chapters, export_dir.join(&comic_dir_name).join("pdf"));
-        let pdf_merged = export_output_path(&server.app, &comic, "pdf", false).unwrap();
-        assert_eq!(
-            pdf_merged,
-            export_dir
-                .join(&comic_dir_name)
-                .join(format!("{comic_dir_name}.pdf"))
-        );
-        server.app.config_ref().write().export_skip_mode = ExportSkipMode::SkipExported;
-        let pdf_skip = export_output_path(&server.app, &comic, "pdf", false).unwrap();
-        assert_eq!(pdf_skip, export_dir.join(&comic_dir_name).join("pdf"));
-        assert!(export_output_path(&server.app, &comic, "zip", false).is_none());
-        let mut no_dir = comic.clone();
-        no_dir.comic_download_dir = None;
-        assert!(export_output_path(&server.app, &no_dir, "cbz", false).is_none());
-        assert!(export_output_path(&server.app, &no_dir, "pdf", false).is_none());
-    }
-
-    /// 导出历史列表与删除覆盖运行中冲突、目录/文件产物、越界路径和缺失记录。
-    #[tokio::test]
-    async fn 导出历史列表与删除覆盖主要分支() {
-        let server = TestServer::new();
-        std::fs::create_dir_all(&server.paths.export_dir).unwrap();
-        let root = server.paths.export_dir.clone();
-        let dir_target = root.join("comicA/cbz");
-        std::fs::create_dir_all(&dir_target).unwrap();
-        std::fs::write(dir_target.join("1.cbz"), b"zip").unwrap();
-        let file_target = root.join("comicB.pdf");
-        std::fs::write(&file_target, b"pdf").unwrap();
-        let outside = server.paths.data_dir.join("outside.txt");
-        std::fs::create_dir_all(&server.paths.data_dir).unwrap();
-        std::fs::write(&outside, b"outside").unwrap();
-
-        server
-            .db
-            .record_export_start("exp-run", 1, "进行中", "cbz")
-            .unwrap();
-        server
-            .db
-            .record_export_start("exp-dir", 2, "目录产物", "cbz")
-            .unwrap();
-        server
-            .db
-            .record_export_end("exp-dir", "Completed", Some(dir_target.as_path()))
-            .unwrap();
-        server
-            .db
-            .record_export_start("exp-file", 3, "文件产物", "pdf")
-            .unwrap();
-        server
-            .db
-            .record_export_end("exp-file", "Completed", Some(file_target.as_path()))
-            .unwrap();
-        server
-            .db
-            .record_export_start("exp-missing", 4, "产物已清理", "pdf")
-            .unwrap();
-        server
-            .db
-            .record_export_end(
-                "exp-missing",
-                "Failed",
-                Some(root.join("gone.pdf").as_path()),
-            )
-            .unwrap();
-        server
-            .db
-            .record_export_start("exp-outside", 5, "越界", "pdf")
-            .unwrap();
-        server
-            .db
-            .record_export_end("exp-outside", "Completed", Some(outside.as_path()))
-            .unwrap();
-
-        let Json(list) = list_exports(State(server.state.clone())).await.unwrap();
-        assert_eq!(list.len(), 5);
-        assert!(list.iter().any(|item| item.id == "exp-outside"));
-
-        let running = delete_export(
-            State(server.state.clone()),
-            Extension(admin()),
-            AxumPath("exp-run".to_string()),
-        )
-        .await
-        .unwrap_err();
-        assert_eq!(running.status, StatusCode::CONFLICT);
-        assert_eq!(running.code, "export_in_progress");
-
-        let missing = delete_export(
-            State(server.state.clone()),
-            Extension(admin()),
-            AxumPath("not-exist".to_string()),
-        )
-        .await
-        .unwrap_err();
-        assert_eq!(missing.status, StatusCode::NOT_FOUND);
-
-        let forbidden = delete_export(
-            State(server.state.clone()),
-            Extension(admin()),
-            AxumPath("exp-outside".to_string()),
-        )
-        .await
-        .unwrap_err();
-        assert_eq!(forbidden.status, StatusCode::FORBIDDEN);
-
-        assert_eq!(
-            delete_export(
-                State(server.state.clone()),
-                Extension(admin()),
-                AxumPath("exp-dir".to_string()),
-            )
-            .await
-            .unwrap(),
-            StatusCode::NO_CONTENT
-        );
-        assert!(!dir_target.exists());
-        assert_eq!(
-            delete_export(
-                State(server.state.clone()),
-                Extension(admin()),
-                AxumPath("exp-file".to_string()),
-            )
-            .await
-            .unwrap(),
-            StatusCode::NO_CONTENT
-        );
-        assert!(!file_target.exists());
-        assert_eq!(
-            delete_export(
-                State(server.state.clone()),
-                Extension(admin()),
-                AxumPath("exp-missing".to_string()),
-            )
-            .await
-            .unwrap(),
-            StatusCode::NO_CONTENT
-        );
-        assert_eq!(server.db.count_audit_events("export_deleted").unwrap(), 3);
-    }
-
-    /// 备份目录列表、文件名校验、下载与审计覆盖主要分支。
-    #[tokio::test]
-    async fn 备份目录列表与下载覆盖校验与缺失分支() {
-        let server = TestServer::new();
-        // 目录不存在时返回空列表。
-        let Json(empty) = list_stored_backups(State(server.state.clone()))
-            .await
-            .unwrap();
-        assert!(empty.is_empty());
-
-        let dir = backup::backups_dir(&server.paths);
-        std::fs::create_dir_all(dir.join("subdir")).unwrap();
-        let auto_name = format!("{AUTO_BACKUP_PREFIX}20260101-000000-000.zip");
-        let pre_name = format!("{PRE_RESTORE_PREFIX}20260102-000000-000.zip");
-        std::fs::write(dir.join(&auto_name), b"auto").unwrap();
-        std::fs::write(dir.join(&pre_name), b"pre").unwrap();
-        std::fs::write(dir.join("other.zip"), b"other").unwrap();
-        std::fs::write(dir.join("auto-backup-notzip.txt"), b"txt").unwrap();
-
-        let Json(list) = list_stored_backups(State(server.state.clone()))
-            .await
-            .unwrap();
-        assert_eq!(list.len(), 2);
-        assert!(list
-            .iter()
-            .any(|item| item.name == auto_name && item.kind == "auto"));
-        assert!(list
-            .iter()
-            .any(|item| item.name == pre_name && item.kind == "preRestore"));
-
-        for invalid in [
-            "other.zip",
-            "auto-backup-a.txt",
-            "../auto-backup-a.zip",
-            "auto-backup-a/b.zip",
-            "auto-backup-a\\b.zip",
-        ] {
-            let err = resolve_stored_backup_path(&server.state, invalid).unwrap_err();
-            assert_eq!(err.status, StatusCode::BAD_REQUEST, "{invalid}");
-        }
-        let missing =
-            resolve_stored_backup_path(&server.state, "auto-backup-missing.zip").unwrap_err();
-        assert_eq!(missing.status, StatusCode::NOT_FOUND);
-        let subdir =
-            resolve_stored_backup_path(&server.state, "auto-backup-subdir.zip").unwrap_err();
-        assert_eq!(subdir.status, StatusCode::NOT_FOUND);
-
-        let response = download_stored_backup(
-            State(server.state.clone()),
-            Extension(admin()),
-            AxumPath(auto_name.clone()),
-        )
-        .await
-        .unwrap();
-        assert_eq!(response.status(), StatusCode::OK);
-        let body = to_bytes(response.into_body(), 1024).await.unwrap();
-        assert_eq!(&body[..], b"auto");
-        assert_eq!(
-            server
-                .db
-                .count_audit_events("stored_backup_download")
-                .unwrap(),
-            1
-        );
-
-        // 备份目录不存在时下载返回 404。
-        let empty_dir_server = TestServer::new();
-        let missing_dir = download_stored_backup(
-            State(empty_dir_server.state.clone()),
-            Extension(admin()),
-            AxumPath(auto_name),
-        )
-        .await
-        .unwrap_err();
-        assert_eq!(missing_dir.status, StatusCode::NOT_FOUND);
-        let _ = std::fs::remove_file(dir.join("subdir"));
-    }
-}
+mod new_feature_route_tests;

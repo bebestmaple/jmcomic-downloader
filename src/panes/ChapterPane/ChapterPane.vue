@@ -56,8 +56,7 @@ watch(
 const authorText = computed(() => store.pickedComic?.author.join(' / ') || '未知')
 const tags = computed(() => store.pickedComic?.tags.slice(0, 5) ?? [])
 const downloadedChapterCount = computed(
-  () =>
-    store.pickedComic?.chapterInfos.filter((chapter) => isChapterLocallyReadable(chapter)).length ?? 0,
+  () => store.pickedComic?.chapterInfos.filter((chapter) => isChapterLocallyReadable(chapter)).length ?? 0,
 )
 const coverSrc = computed(() => {
   if (store.pickedComic === undefined) {

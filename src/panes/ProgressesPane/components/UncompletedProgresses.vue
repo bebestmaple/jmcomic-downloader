@@ -423,7 +423,9 @@ const UncompletedProgress = defineComponent({
                 stopCardClick(event)
                 void retryTask(chapterId.value)
               }}>
-              <NIcon size={14}><PhArrowClockwise /></NIcon>
+              <NIcon size={14}>
+                <PhArrowClockwise />
+              </NIcon>
               重试
             </button>
           )}
@@ -436,7 +438,9 @@ const UncompletedProgress = defineComponent({
                 stopCardClick(event)
                 void resumeTask(chapterId.value)
               }}>
-              <NIcon size={14}><PhCaretRight /></NIcon>
+              <NIcon size={14}>
+                <PhCaretRight />
+              </NIcon>
               继续
             </button>
           )}
@@ -449,7 +453,9 @@ const UncompletedProgress = defineComponent({
                 stopCardClick(event)
                 void pauseTask(chapterId.value)
               }}>
-              <NIcon size={14}><PhPause /></NIcon>
+              <NIcon size={14}>
+                <PhPause />
+              </NIcon>
               暂停
             </button>
           )}
@@ -461,7 +467,9 @@ const UncompletedProgress = defineComponent({
               stopCardClick(event)
               void deleteTask(chapterId.value)
             }}>
-            <NIcon size={14}><PhTrash /></NIcon>
+            <NIcon size={14}>
+              <PhTrash />
+            </NIcon>
             删除
           </button>
         </div>

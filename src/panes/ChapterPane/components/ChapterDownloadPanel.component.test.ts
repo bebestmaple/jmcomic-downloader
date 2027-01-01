@@ -175,10 +175,16 @@ describe('ChapterDownloadPanel 在线阅读入口', () => {
     mocks.deleteDownloadedChapter.mockResolvedValue({ freedBytes: 10 })
     mocks.createDownloadTask.mockResolvedValue({ status: 'error', error: { message: '任务创建失败' } })
     const { wrapper, reload } = mountPanel()
-    await wrapper.findAll('button').find((button) => button.text().includes('检查完整性'))!.trigger('click')
+    await wrapper
+      .findAll('button')
+      .find((button) => button.text().includes('检查完整性'))!
+      .trigger('click')
     await vi.waitFor(() => expect(wrapper.text()).toContain('缺少页码：2'))
 
-    await wrapper.findAll('button').find((button) => button.text().includes('重新下载'))!.trigger('click')
+    await wrapper
+      .findAll('button')
+      .find((button) => button.text().includes('重新下载'))!
+      .trigger('click')
     await vi.waitFor(() => {
       expect(mocks.createDownloadTask).toHaveBeenCalledWith(expect.objectContaining({ id: 401 }), 102)
     })

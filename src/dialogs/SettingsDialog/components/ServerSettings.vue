@@ -271,12 +271,14 @@ async function logoutSession() {
       <div
         v-if="storage && storage.disk"
         class="mt-3 rounded border px-3 py-2"
-        :class="storage.disk.lowSpace ? 'border-red-200 bg-red-50 dark:border-red-800 dark:bg-red-950/30' : 'border-gray-200 dark:border-gray-700'">
+        :class="
+          storage.disk.lowSpace
+            ? 'border-red-200 bg-red-50 dark:border-red-800 dark:bg-red-950/30'
+            : 'border-gray-200 dark:border-gray-700'
+        ">
         <div class="flex flex-wrap items-center justify-between gap-2">
           <span class="text-xs text-gray-500">下载目录所在磁盘</span>
-          <span
-            class="text-xs font-medium"
-            :class="storage.disk.lowSpace ? 'text-red-600' : 'text-emerald-600'">
+          <span class="text-xs font-medium" :class="storage.disk.lowSpace ? 'text-red-600' : 'text-emerald-600'">
             {{ storage.disk.lowSpace ? '空间不足' : '空间充足' }}
           </span>
         </div>
@@ -295,7 +297,8 @@ async function logoutSession() {
         </div>
       </div>
       <div class="mt-1 text-xs text-gray-500">
-        “清理过期缓存”会按上方保留策略删除过期导出、临时文件、日志和阅读缓存，不影响已下载漫画；未读完的在线阅读暂存超过保留时间后会按孤儿临时目录清理。统计结果缓存 60 秒，清理缓存、删除漫画或在线阅读整章落盘后会立即刷新。
+        “清理过期缓存”会按上方保留策略删除过期导出、临时文件、日志和阅读缓存，不影响已下载漫画；未读完的在线阅读暂存超过保留时间后会按孤儿临时目录清理。统计结果缓存
+        60 秒，清理缓存、删除漫画或在线阅读整章落盘后会立即刷新。
       </div>
     </div>
 
@@ -376,12 +379,18 @@ async function logoutSession() {
     </div>
     <div class="mt-1 space-y-1 text-xs text-gray-500">
       <div>
-        ZIP 包内含 manifest.json、db/jmcomic.db 与 secrets/jm.key（包含配置、账号、会话、任务记录和 JM 凭据密钥），不包含漫画与导出文件。
+        ZIP 包内含 manifest.json、db/jmcomic.db 与 secrets/jm.key（包含配置、账号、会话、任务记录和 JM
+        凭据密钥），不包含漫画与导出文件。
       </div>
       <div>
-        恢复推荐：先停止 jmcomic 服务容器（例如 docker compose stop，只停容器，不需要关闭 Docker 服务），再到宿主机 compose 目录执行
-        <code class="rounded bg-gray-100 px-1 py-0.5 text-[11px] dark:bg-gray-800">docker compose run --rm jmcomic restore-backup /data/备份.zip</code>；
-        一次性恢复容器会校验归档、自动在 backups 目录生成一份恢复前快照（pre-restore-*.zip，最多保留 5 份），再原子替换数据。若用 NAS 界面不便执行命令，停掉 jmcomic 容器后手动把 ZIP 内的 db/、secrets/ 解压覆盖到 data 目录，再启动即可；建议操作前先下载或复制一份当前备份。
+        恢复推荐：先停止 jmcomic 服务容器（例如 docker compose stop，只停容器，不需要关闭 Docker 服务），再到宿主机
+        compose 目录执行
+        <code class="rounded bg-gray-100 px-1 py-0.5 text-[11px] dark:bg-gray-800">
+          docker compose run --rm jmcomic restore-backup /data/备份.zip
+        </code>
+        ； 一次性恢复容器会校验归档、自动在 backups 目录生成一份恢复前快照（pre-restore-*.zip，最多保留 5
+        份），再原子替换数据。若用 NAS 界面不便执行命令，停掉 jmcomic 容器后手动把 ZIP 内的 db/、secrets/ 解压覆盖到
+        data 目录，再启动即可；建议操作前先下载或复制一份当前备份。
       </div>
     </div>
     <div class="text-xs text-gray-500">下载目录、导出目录和数据库路径由部署时的环境变量决定，Web 页面不可修改。</div>

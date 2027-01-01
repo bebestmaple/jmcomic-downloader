@@ -1,4 +1,3 @@
-
 use super::{
     accepts_image, archive_entry_cache_path, archive_stem_candidates, auto_target,
     cached_chapter_source, cleanup_reader_image_cache, collect_archive_pages, collect_page_files,

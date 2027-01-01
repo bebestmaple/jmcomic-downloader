@@ -39,10 +39,7 @@ async function fetchContinuePage(cursor?: string): Promise<ContinueReadingPage> 
   let page = await commands.getContinueReading(PAGE_SIZE, cursor)
   for (
     let attempt = 0;
-    attempt < MAX_EMPTY_PAGE_ATTEMPTS &&
-    page.items.length === 0 &&
-    page.hasMore &&
-    page.nextCursor !== undefined;
+    attempt < MAX_EMPTY_PAGE_ATTEMPTS && page.items.length === 0 && page.hasMore && page.nextCursor !== undefined;
     attempt += 1
   ) {
     page = await commands.getContinueReading(PAGE_SIZE, page.nextCursor)
@@ -124,7 +121,10 @@ async function openItem(item: ContinueReadingItem) {
     if (item.online) {
       // 刚浏览或阅读过的漫画已有详情缓存，且目标章节仍在其中时直接复用，省去一次上游请求。
       const cachedComic = store.comicCache.get(item.comicId)
-      if (cachedComic !== undefined && cachedComic.chapterInfos.some((chapter) => chapter.chapterId === item.chapterId)) {
+      if (
+        cachedComic !== undefined &&
+        cachedComic.chapterInfos.some((chapter) => chapter.chapterId === item.chapterId)
+      ) {
         comic = cachedComic
       } else {
         const result = await commands.getComic(item.comicId)
@@ -268,7 +268,8 @@ onBeforeUnmount(() => {
                 class="h-full w-full object-cover transition duration-300 group-hover:scale-[1.03]"
                 loading="lazy"
                 decoding="async" />
-              <div class="pointer-events-none absolute inset-x-0 bottom-0 h-20 bg-gradient-to-t from-black/60 to-transparent" />
+              <div
+                class="pointer-events-none absolute inset-x-0 bottom-0 h-20 bg-gradient-to-t from-black/60 to-transparent" />
               <span
                 class="absolute right-2 top-2 rounded-md bg-black/45 px-1.5 py-0.5 text-[10px] font-500 tabular-nums text-white/95 backdrop-blur-sm">
                 {{ item.page }} / {{ item.pageCount }} 页
@@ -287,7 +288,8 @@ onBeforeUnmount(() => {
             </div>
 
             <div class="p-2.5">
-              <div class="line-clamp-2 min-h-[2.25rem] text-[12px] font-600 leading-[18px] text-[#1e293b] transition group-hover:text-[#ea580c]">
+              <div
+                class="line-clamp-2 min-h-[2.25rem] text-[12px] font-600 leading-[18px] text-[#1e293b] transition group-hover:text-[#ea580c]">
                 {{ item.comicName }}
               </div>
               <div class="mt-1 flex items-center justify-between gap-2 text-[10px] text-[#9aa4b2]">

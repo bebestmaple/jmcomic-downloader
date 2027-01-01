@@ -71,9 +71,7 @@ describe('BookshelfPane 在线续读', () => {
       name: '在线书架漫画',
       author: ['作者'],
       tags: [],
-      chapterInfos: [
-        { chapterId: 303, chapterTitle: '第3话', order: 3, isPdfExported: false, isCbzExported: false },
-      ],
+      chapterInfos: [{ chapterId: 303, chapterTitle: '第3话', order: 3, isPdfExported: false, isCbzExported: false }],
     } as unknown as Comic
     mocks.getComic.mockResolvedValue({ status: 'ok', data: comic })
 
@@ -147,9 +145,7 @@ describe('BookshelfPane 在线续读', () => {
       name: '在线书架漫画',
       author: ['作者'],
       tags: [],
-      chapterInfos: [
-        { chapterId: 303, chapterTitle: '第3话', order: 3, isPdfExported: false, isCbzExported: false },
-      ],
+      chapterInfos: [{ chapterId: 303, chapterTitle: '第3话', order: 3, isPdfExported: false, isCbzExported: false }],
     } as unknown as Comic
     store.cacheComic(comic)
 

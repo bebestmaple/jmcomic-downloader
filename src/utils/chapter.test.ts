@@ -42,7 +42,14 @@ describe('章节在线阅读选择', () => {
 
   it('已下载章节继续使用本地阅读接口', async () => {
     const comic = comicWith([
-      { chapterId: 11, chapterTitle: '第1话', order: 1, chapterDownloadDir: '/data/c1', isPdfExported: false, isCbzExported: false },
+      {
+        chapterId: 11,
+        chapterTitle: '第1话',
+        order: 1,
+        chapterDownloadDir: '/data/c1',
+        isPdfExported: false,
+        isCbzExported: false,
+      },
     ])
     mocks.getReaderPages.mockResolvedValue({ pages: [], pageCount: 0, source: 'directory' })
     await fetchChapterPages(comic, 11)
@@ -51,7 +58,9 @@ describe('章节在线阅读选择', () => {
   })
 
   it('未下载章节和缺失章节走在线阅读接口', async () => {
-    const comic = comicWith([{ chapterId: 12, chapterTitle: '第2话', order: 2, isPdfExported: false, isCbzExported: false }])
+    const comic = comicWith([
+      { chapterId: 12, chapterTitle: '第2话', order: 2, isPdfExported: false, isCbzExported: false },
+    ])
     mocks.getOnlineReaderPages.mockResolvedValue({ pages: [], pageCount: 0, source: 'online' })
     await fetchChapterPages(comic, 12)
     await fetchChapterPages(comic, 99)
@@ -64,7 +73,9 @@ describe('章节在线阅读选择', () => {
     vi.useFakeTimers()
     try {
       vi.setSystemTime(new Date('2026-01-01T00:00:00Z'))
-      const comic = comicWith([{ chapterId: 12, chapterTitle: '第2话', order: 2, isPdfExported: false, isCbzExported: false }])
+      const comic = comicWith([
+        { chapterId: 12, chapterTitle: '第2话', order: 2, isPdfExported: false, isCbzExported: false },
+      ])
       const pageList = {
         pages: [{ page: 1, url: '/api/v1/online/comics/321/chapters/12/pages/1' }],
         pageCount: 1,
@@ -84,7 +95,9 @@ describe('章节在线阅读选择', () => {
   })
 
   it('本地状态变化后不会命中在线阅读清单缓存，取消的请求不写缓存', async () => {
-    const comic = comicWith([{ chapterId: 12, chapterTitle: '第2话', order: 2, isPdfExported: false, isCbzExported: false }])
+    const comic = comicWith([
+      { chapterId: 12, chapterTitle: '第2话', order: 2, isPdfExported: false, isCbzExported: false },
+    ])
     const onlineList = {
       pages: [{ page: 1, url: '/api/v1/online/comics/321/chapters/12/pages/1' }],
       pageCount: 1,
@@ -99,7 +112,14 @@ describe('章节在线阅读选择', () => {
     mocks.getReaderPages.mockResolvedValue(localList)
     await fetchChapterPages(comic, 12)
     const downloadedComic = comicWith([
-      { chapterId: 12, chapterTitle: '第2话', order: 2, chapterDownloadDir: '/data/c12', isPdfExported: false, isCbzExported: false },
+      {
+        chapterId: 12,
+        chapterTitle: '第2话',
+        order: 2,
+        chapterDownloadDir: '/data/c12',
+        isPdfExported: false,
+        isCbzExported: false,
+      },
     ])
     await expect(fetchChapterPages(downloadedComic, 12)).resolves.toEqual(localList)
     expect(mocks.getReaderPages).toHaveBeenCalledTimes(1)
@@ -121,7 +141,9 @@ describe('章节在线阅读选择', () => {
   it('章节清单请求超时会中止底层请求并返回明确错误，下次仍可重试', async () => {
     vi.useFakeTimers()
     try {
-      const comic = comicWith([{ chapterId: 12, chapterTitle: '第2话', order: 2, isPdfExported: false, isCbzExported: false }])
+      const comic = comicWith([
+        { chapterId: 12, chapterTitle: '第2话', order: 2, isPdfExported: false, isCbzExported: false },
+      ])
       let internalSignal: AbortSignal | undefined
       mocks.getOnlineReaderPages.mockImplementationOnce(
         (_comicId: number, _chapterId: number, signal?: AbortSignal) => {
@@ -151,7 +173,14 @@ describe('章节在线阅读选择', () => {
     vi.useFakeTimers()
     try {
       const comic = comicWith([
-        { chapterId: 11, chapterTitle: '第1话', order: 1, chapterDownloadDir: '/data/c1', isPdfExported: false, isCbzExported: false },
+        {
+          chapterId: 11,
+          chapterTitle: '第1话',
+          order: 1,
+          chapterDownloadDir: '/data/c1',
+          isPdfExported: false,
+          isCbzExported: false,
+        },
       ])
       mocks.getReaderPages.mockReturnValue(new Promise(() => {}))
       const pending = fetchChapterPages(comic, 11)

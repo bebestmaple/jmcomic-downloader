@@ -1,11 +1,9 @@
 //! 在线阅读：从上游拉取章节图片清单并在同源接口还原分块图片，边看边保存到下载目录。
 
 use std::{
-    collections::HashMap,
     io::Cursor,
     path::{Path, PathBuf},
-    sync::{Arc, OnceLock, RwLock},
-    time::{Duration, Instant},
+    sync::{Arc, OnceLock},
 };
 
 use axum::{
@@ -37,10 +35,10 @@ use crate::{
     state::ServerState,
 };
 
-/// 在线阅读章节清单缓存时间。章节图片地址和打散参数变化很少，适当延长可减少站点请求。
-const ONLINE_CHAPTER_CACHE_TTL: Duration = Duration::from_secs(10 * 60);
-/// 在线阅读章节清单最多缓存的章节数，避免长时间运行后占用过多内存。
-const ONLINE_CHAPTER_CACHE_MAX_ENTRIES: usize = 64;
+mod cache;
+
+pub use cache::{OnlineChapterCache, OnlineComicCache};
+
 /// 同时向上游拉取在线图片的最大请求数，防止预取瞬间打满低配设备或拖垮站点。
 const ONLINE_IMAGE_MAX_CONCURRENCY: usize = 4;
 /// 在线图片版本前缀；修改图片还原或响应策略时提升。
@@ -74,109 +72,6 @@ struct OnlineChapterTarget {
     staging_dir: PathBuf,
     /// 本章总页数，用于判断是否已全部保存。
     page_count: usize,
-}
-
-struct OnlineChapterCacheEntry {
-    chapter: Arc<OnlineChapter>,
-    created_at: Instant,
-}
-
-/// 在线阅读章节清单缓存，带 TTL、容量上限和全局单飞加载。
-///
-/// 同一章节的并发预取只会触发一次上游章节信息和打散模板请求。
-pub struct OnlineChapterCache {
-    ttl: Duration,
-    max_entries: usize,
-    entries: RwLock<HashMap<i64, OnlineChapterCacheEntry>>,
-    load_lock: tokio::sync::Mutex<()>,
-}
-
-impl Default for OnlineChapterCache {
-    /// 使用默认 TTL 与容量创建缓存。
-    fn default() -> Self {
-        Self::new(ONLINE_CHAPTER_CACHE_TTL, ONLINE_CHAPTER_CACHE_MAX_ENTRIES)
-    }
-}
-
-impl OnlineChapterCache {
-    /// 创建指定 TTL 与容量的缓存；TTL 为 0 时每次都会重新拉取。
-    pub fn new(ttl: Duration, max_entries: usize) -> Self {
-        Self {
-            ttl,
-            max_entries: max_entries.max(1),
-            entries: RwLock::new(HashMap::new()),
-            load_lock: tokio::sync::Mutex::new(()),
-        }
-    }
-
-    /// 清空全部缓存条目。
-    pub fn clear(&self) {
-        self.entries
-            .write()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .clear();
-    }
-
-    /// 读取仍在有效期内的章节；过期条目按未命中处理。
-    fn get(&self, chapter_id: i64) -> Option<Arc<OnlineChapter>> {
-        let entries = self
-            .entries
-            .read()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let entry = entries.get(&chapter_id)?;
-        if entry.created_at.elapsed() < self.ttl {
-            Some(Arc::clone(&entry.chapter))
-        } else {
-            None
-        }
-    }
-
-    /// 写入章节缓存，超过容量上限时淘汰最早加载的条目。
-    fn insert(&self, chapter_id: i64, chapter: Arc<OnlineChapter>) {
-        let mut entries = self
-            .entries
-            .write()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if entries.len() >= self.max_entries && !entries.contains_key(&chapter_id) {
-            if let Some(oldest) = entries
-                .iter()
-                .min_by_key(|(_, entry)| entry.created_at)
-                .map(|(key, _)| *key)
-            {
-                entries.remove(&oldest);
-            }
-        }
-        entries.insert(
-            chapter_id,
-            OnlineChapterCacheEntry {
-                chapter,
-                created_at: Instant::now(),
-            },
-        );
-    }
-
-    /// 命中缓存时直接返回，否则在单飞锁内加载并写入缓存。
-    pub async fn get_or_load<F, Fut>(
-        &self,
-        chapter_id: i64,
-        loader: F,
-    ) -> eyre::Result<Arc<OnlineChapter>>
-    where
-        F: FnOnce() -> Fut + Send,
-        Fut: std::future::Future<Output = eyre::Result<OnlineChapter>> + Send,
-    {
-        if let Some(cached) = self.get(chapter_id) {
-            return Ok(cached);
-        }
-        // 在线章节清单很小，但预取会并发请求同一章节；全局单飞同时保护站点不被重复请求。
-        let _guard = self.load_lock.lock().await;
-        if let Some(cached) = self.get(chapter_id) {
-            return Ok(cached);
-        }
-        let chapter = Arc::new(loader().await?);
-        self.insert(chapter_id, Arc::clone(&chapter));
-        Ok(chapter)
-    }
 }
 
 /// 已还原的在线图片及其响应格式。
@@ -248,10 +143,11 @@ fn online_chapter_fingerprint(chapter_id: i64, specs: &[ChapterImageSpec]) -> St
 /// 根据已拉取的漫画详情构造当前章节的下载目标路径。
 fn build_online_chapter_target(
     app: &jmcomic_core::AppHandle,
-    mut comic: Comic,
+    comic: &Comic,
     chapter_id: i64,
     specs: &[ChapterImageSpec],
 ) -> Option<OnlineChapterTarget> {
+    let mut comic = comic.clone();
     comic.update_download_dir_fields_by_fmt(app).ok()?;
     let chapter_info = comic
         .chapter_infos
@@ -277,6 +173,29 @@ fn build_online_chapter_target(
     })
 }
 
+/// 获取并缓存漫画详情；失败时返回 `None`，只跳过在线阅读落盘。
+async fn load_online_comic(state: &ServerState, comic_id: i64) -> Option<Arc<Comic>> {
+    let client = state.app.jm_client_ref().clone();
+    let app = state.app.clone();
+    let result = state
+        .online_comic_cache
+        .get_or_load(comic_id, || async move {
+            let resp = client
+                .get_comic(comic_id)
+                .await
+                .wrap_err("获取在线漫画详情失败")?;
+            Comic::from_comic_resp_data(&app, resp).wrap_err("解析在线漫画详情失败")
+        })
+        .await;
+    match result {
+        Ok(comic) => Some(comic),
+        Err(err) => {
+            tracing::warn!(error = ?err, comic_id, "获取在线漫画详情失败，跳过保存");
+            None
+        }
+    }
+}
+
 /// 加载指定章节的在线清单，失败时统一返回业务错误。
 ///
 /// 同时获取漫画详情以计算下载目录；漫画详情失败只跳过落盘，不影响在线阅读。
@@ -286,29 +205,17 @@ async fn load_online_chapter(
     chapter_id: i64,
 ) -> ApiResult<Arc<OnlineChapter>> {
     let client = state.app.jm_client_ref().clone();
-    let app = state.app.clone();
     state
         .online_reader_cache
         .get_or_load(chapter_id, || async move {
             let (specs_result, comic_result) = tokio::join!(
                 fetch_chapter_image_specs(&client, chapter_id),
-                client.get_comic(comic_id)
+                load_online_comic(state, comic_id)
             );
             let specs = specs_result?;
-            let target = match comic_result {
-                Ok(resp) => match Comic::from_comic_resp_data(&app, resp) {
-                    Ok(comic) => build_online_chapter_target(&app, comic, chapter_id, &specs)
-                        .map(Arc::new),
-                    Err(err) => {
-                        tracing::warn!(error = ?err, chapter_id, "解析在线漫画详情失败，跳过保存");
-                        None
-                    }
-                },
-                Err(err) => {
-                    tracing::warn!(error = ?err, comic_id, chapter_id, "获取在线漫画详情失败，跳过保存");
-                    None
-                }
-            };
+            let target = comic_result.and_then(|comic| {
+                build_online_chapter_target(&state.app, &comic, chapter_id, &specs).map(Arc::new)
+            });
             Ok(OnlineChapter { specs, target })
         })
         .await
@@ -729,423 +636,4 @@ pub fn online_cover_url(comic_id: i64) -> String {
 }
 
 #[cfg(test)]
-mod tests {
-    use std::sync::{
-        atomic::{AtomicUsize, Ordering},
-        Arc,
-    };
-
-    use image::{Rgb, RgbImage};
-    use tokio::sync::Notify;
-
-    use super::*;
-
-    /// 构造一份不含真实上游依赖的章节清单。
-    fn chapter(tag: &str) -> OnlineChapter {
-        OnlineChapter {
-            specs: vec![ChapterImageSpec {
-                url: format!("https://img.test/{tag}.webp"),
-                filename: format!("{tag}.webp"),
-                block_num: 0,
-            }],
-            target: None,
-        }
-    }
-
-    /// 缓存命中、过期、容量淘汰与清空行为。
-    #[tokio::test]
-    async fn cache_handles_ttl_eviction_and_clear() {
-        let cache = OnlineChapterCache::new(Duration::from_secs(60), 1);
-        let loaded = cache
-            .get_or_load(1, || async { Ok(chapter("1")) })
-            .await
-            .expect("首次加载");
-        assert_eq!(loaded.specs[0].filename, "1.webp");
-        let cached = cache
-            .get_or_load(1, || async { panic!("命中缓存时不应重新加载") })
-            .await
-            .expect("命中缓存");
-        assert!(Arc::ptr_eq(&loaded, &cached));
-
-        // 容量为 1 时加载第二章会淘汰第一章。
-        cache
-            .get_or_load(2, || async { Ok(chapter("2")) })
-            .await
-            .expect("加载第二章");
-        assert!(cache.get(1).is_none());
-        assert!(cache.get(2).is_some());
-
-        cache.clear();
-        assert!(cache.get(2).is_none());
-
-        let zero_ttl = OnlineChapterCache::new(Duration::ZERO, 4);
-        zero_ttl
-            .get_or_load(3, || async { Ok(chapter("3")) })
-            .await
-            .expect("TTL 为零也能加载");
-        assert!(zero_ttl.get(3).is_none());
-    }
-
-    /// 同一章节并发加载只触发一次上游请求，失败结果不会写入缓存。
-    #[tokio::test]
-    async fn cache_single_flights_concurrent_loads() {
-        let cache = Arc::new(OnlineChapterCache::new(Duration::from_secs(60), 4));
-        let count = Arc::new(AtomicUsize::new(0));
-        let gate = Arc::new(Notify::new());
-        let started = Arc::new(Notify::new());
-
-        let first = {
-            let cache = Arc::clone(&cache);
-            let count = Arc::clone(&count);
-            let gate = Arc::clone(&gate);
-            let started = Arc::clone(&started);
-            tokio::spawn(async move {
-                cache
-                    .get_or_load(7, || async move {
-                        count.fetch_add(1, Ordering::SeqCst);
-                        started.notify_one();
-                        gate.notified().await;
-                        Ok(chapter("7"))
-                    })
-                    .await
-            })
-        };
-        started.notified().await;
-        let second = {
-            let cache = Arc::clone(&cache);
-            let count = Arc::clone(&count);
-            tokio::spawn(async move {
-                cache
-                    .get_or_load(7, || async move {
-                        count.fetch_add(1, Ordering::SeqCst);
-                        Ok(chapter("7"))
-                    })
-                    .await
-            })
-        };
-        gate.notify_one();
-        let first = first.await.expect("等待首个任务").expect("首个任务成功");
-        let second = second
-            .await
-            .expect("等待第二个任务")
-            .expect("第二个任务成功");
-        assert_eq!(count.load(Ordering::SeqCst), 1);
-        assert!(Arc::ptr_eq(&first, &second));
-
-        let failure = cache
-            .get_or_load(9, || async { Err(eyre!("上游失败")) })
-            .await
-            .expect_err("加载失败应透传");
-        assert!(failure.to_string().contains("上游失败"));
-        assert!(cache.get(9).is_none());
-    }
-
-    /// 缓存锁中毒后仍能继续读写，不让单次 panic 永久拖垮在线阅读。
-    #[test]
-    fn cache_recovers_from_poisoned_lock() {
-        let cache = OnlineChapterCache::new(Duration::from_secs(60), 4);
-        let poisoned = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let _guard = cache.entries.write().expect("获取写锁");
-            panic!("模拟持有缓存锁时 panic");
-        }));
-        assert!(poisoned.is_err());
-        assert!(cache.get(1).is_none());
-        cache.insert(1, Arc::new(chapter("1")));
-        assert!(cache.get(1).is_some());
-        cache.clear();
-        assert!(cache.get(1).is_none());
-    }
-
-    /// 版本号对章节、页码、文件名和分块数敏感。
-    #[test]
-    fn page_version_changes_with_inputs() {
-        let spec = ChapterImageSpec {
-            url: "https://img.test/1.webp".to_string(),
-            filename: "1.webp".to_string(),
-            block_num: 0,
-        };
-        let base = online_page_version(1, 1, &spec);
-        assert!(base.starts_with(ONLINE_PAGE_VERSION_PREFIX));
-        assert_eq!(base, online_page_version(1, 1, &spec));
-        assert_ne!(base, online_page_version(1, 2, &spec));
-        let mut moved = spec.clone();
-        moved.block_num = 2;
-        assert_ne!(base, online_page_version(1, 1, &moved));
-        assert_eq!(
-            online_page_url(9, 8, 3, "on1-x"),
-            "/api/v1/online/comics/9/chapters/8/pages/3?v=on1-x"
-        );
-        assert_eq!(
-            online_cover_url(5),
-            format!("{ONLINE_COVER_BASE}/5_3x4.jpg")
-        );
-        // 整章暂存指纹对章节 ID 和图片清单敏感，相同清单保持稳定。
-        let specs = vec![spec.clone()];
-        let fingerprint = online_chapter_fingerprint(1, &specs);
-        assert_eq!(fingerprint, online_chapter_fingerprint(1, &specs));
-        assert_ne!(fingerprint, online_chapter_fingerprint(2, &specs));
-        let changed = vec![ChapterImageSpec {
-            block_num: 2,
-            ..spec
-        }];
-        assert_ne!(fingerprint, online_chapter_fingerprint(1, &changed));
-    }
-
-    /// 还原编码覆盖 PNG/JPEG/WebP 及不支持的格式。
-    #[test]
-    fn encode_restored_image_handles_supported_formats() {
-        let mut source = RgbImage::new(2, 4);
-        for (x, y, pixel) in source.enumerate_pixels_mut() {
-            *pixel = Rgb([x as u8, y as u8, 9]);
-        }
-        let mut png = Vec::new();
-        source
-            .write_to(&mut Cursor::new(&mut png), ImageFormat::Png)
-            .expect("编码源图");
-        let restored_png = restore_and_encode_online_image(Bytes::from(png), ImageFormat::Png, 2)
-            .expect("还原 PNG");
-        assert_eq!(
-            image::guess_format(&restored_png).unwrap(),
-            ImageFormat::Png
-        );
-
-        let mut jpeg = Vec::new();
-        source
-            .write_to(&mut Cursor::new(&mut jpeg), ImageFormat::Jpeg)
-            .expect("编码 JPEG");
-        let restored_jpeg =
-            restore_and_encode_online_image(Bytes::from(jpeg), ImageFormat::Jpeg, 0)
-                .expect("还原 JPEG");
-        assert_eq!(
-            image::guess_format(&restored_jpeg).unwrap(),
-            ImageFormat::Jpeg
-        );
-
-        let webp = encode_restored_image(source.clone(), ImageFormat::WebP).expect("编码 WebP");
-        assert_eq!(image::guess_format(&webp).unwrap(), ImageFormat::WebP);
-        assert!(encode_restored_image(source, ImageFormat::Bmp).is_err());
-    }
-
-    /// 构造指定字节内容的在线图片测试对象。
-    fn cached_image(bytes: &'static [u8]) -> OnlineImage {
-        OnlineImage {
-            bytes: Bytes::from_static(bytes),
-            format: ImageFormat::Png,
-        }
-    }
-
-    /// 同一图片并发请求只回源一次，完成后不常驻内存，失败与取消后会清理单飞状态。
-    #[tokio::test]
-    async fn image_flights_single_flight_without_retaining_finished_images() {
-        let flights = Arc::new(OnlineImageFlights::new());
-        let count = Arc::new(AtomicUsize::new(0));
-        let gate = Arc::new(Notify::new());
-        let started = Arc::new(Notify::new());
-
-        let first = {
-            let flights = Arc::clone(&flights);
-            let count = Arc::clone(&count);
-            let gate = Arc::clone(&gate);
-            let started = Arc::clone(&started);
-            tokio::spawn(async move {
-                flights
-                    .get_or_load("same", || async move {
-                        count.fetch_add(1, Ordering::SeqCst);
-                        started.notify_one();
-                        gate.notified().await;
-                        Ok(cached_image(b"abcd"))
-                    })
-                    .await
-            })
-        };
-        started.notified().await;
-        let second = {
-            let flights = Arc::clone(&flights);
-            let count = Arc::clone(&count);
-            tokio::spawn(async move {
-                flights
-                    .get_or_load("same", || async move {
-                        count.fetch_add(1, Ordering::SeqCst);
-                        Err(eyre!("不应重复回源"))
-                    })
-                    .await
-            })
-        };
-        tokio::task::yield_now().await;
-        gate.notify_one();
-        let first = first.await.expect("等待首个请求").expect("首个请求成功");
-        let second = second
-            .await
-            .expect("等待第二个请求")
-            .expect("第二个请求复用结果");
-        assert!(Arc::ptr_eq(&first, &second));
-        assert_eq!(count.load(Ordering::SeqCst), 1);
-
-        // 已完成的图片不会留在内存中，下一次请求会重新执行加载器（由磁盘缓存负责命中）。
-        let again = flights
-            .get_or_load("same", || {
-                let count = Arc::clone(&count);
-                async move {
-                    count.fetch_add(1, Ordering::SeqCst);
-                    Ok(cached_image(b"next"))
-                }
-            })
-            .await
-            .expect("再次加载");
-        assert_eq!(again.bytes.as_ref(), b"next");
-        assert_eq!(count.load(Ordering::SeqCst), 2);
-
-        let failure = flights
-            .get_or_load("bad", || async { Err(eyre!("上游失败")) })
-            .await
-            .expect_err("加载失败应透传");
-        assert!(failure.to_string().contains("上游失败"));
-        let recovered = flights
-            .get_or_load("bad", || async { Ok(cached_image(b"ok")) })
-            .await
-            .expect("失败后仍可重试");
-        assert_eq!(recovered.bytes.as_ref(), b"ok");
-
-        // 领队请求被取消时应唤醒等待者并移除单飞条目，后续仍可重新发起。
-        let cancelled = tokio::time::timeout(
-            Duration::from_millis(10),
-            flights.get_or_load("slow", || async {
-                std::future::pending::<()>().await;
-                Ok(cached_image(b"slow"))
-            }),
-        )
-        .await;
-        assert!(cancelled.is_err());
-        let retried = flights
-            .get_or_load("slow", || async { Ok(cached_image(b"slow")) })
-            .await
-            .expect("取消后可重试");
-        assert_eq!(retried.bytes.as_ref(), b"slow");
-    }
-
-    /// 单页图片原子保存、查找、格式识别、完整页判断及失败清理。
-    #[tokio::test]
-    async fn online_page_files_save_find_and_validate_completion() {
-        let dir = std::env::temp_dir().join(format!(
-            "jmcomic-online-pages-{}-{}",
-            std::process::id(),
-            uuid::Uuid::new_v4()
-        ));
-        assert!(find_online_page_file(&dir, 1).is_none());
-        assert!(!online_chapter_pages_complete(&dir, 0));
-        assert!(!online_chapter_pages_complete(&dir, 1));
-        assert!(!online_chapter_pages_available(&dir, &dir, 0));
-        assert!(!online_chapter_pages_available(&dir, &dir, 1));
-
-        write_online_page_file(&dir, 1, ImageFormat::Png, b"page-one")
-            .await
-            .expect("保存第一页");
-        let (path, format) = find_online_page_file(&dir, 1).expect("应找到第一页");
-        assert_eq!(format, ImageFormat::Png);
-        assert_eq!(std::fs::read(&path).unwrap(), b"page-one");
-        assert!(find_online_page_file(&dir, 0).is_none());
-        assert!(!online_chapter_pages_complete(&dir, 2));
-        assert!(online_chapter_pages_complete(&dir, 1));
-        assert!(online_chapter_pages_available(&dir, &dir, 1));
-        assert!(!online_chapter_pages_available(&dir, &dir, 2));
-
-        // 空文件不算已保存，避免中断留下的残图被当作完整页面。
-        std::fs::write(dir.join("0002.jpg"), b"").unwrap();
-        assert!(find_online_page_file(&dir, 2).is_none());
-        write_online_page_file(&dir, 2, ImageFormat::Jpeg, b"page-two")
-            .await
-            .expect("保存第二页");
-        assert!(online_chapter_pages_complete(&dir, 2));
-        assert!(!online_chapter_pages_complete(&dir, 3));
-        let partial = std::env::temp_dir().join(format!(
-            "jmcomic-online-partial-{}-{}",
-            std::process::id(),
-            uuid::Uuid::new_v4()
-        ));
-        std::fs::create_dir_all(&partial).unwrap();
-        std::fs::write(partial.join("0001.png"), b"partial-one").unwrap();
-        std::fs::write(partial.join("0003.gif"), b"partial-three").unwrap();
-        assert!(online_chapter_pages_available(&dir, &partial, 3));
-        assert!(!online_chapter_pages_available(&dir, &partial, 4));
-        let _ = std::fs::remove_dir_all(&partial);
-
-        // 磁盘命中响应按流式 Body 返回完整页面内容与缓存头。
-        let stream_response =
-            online_disk_image_response(&path, ImageFormat::Png, "\"etag-1\"", CACHE_CONTROL_SHORT)
-                .await
-                .expect("构造磁盘响应")
-                .expect("非空页面应命中");
-        assert_eq!(
-            stream_response
-                .headers()
-                .get(header::CONTENT_LENGTH)
-                .and_then(|value| value.to_str().ok()),
-            Some("8")
-        );
-        assert_eq!(
-            stream_response
-                .headers()
-                .get(header::CONTENT_TYPE)
-                .and_then(|value| value.to_str().ok()),
-            Some("image/png")
-        );
-        let body = axum::body::to_bytes(stream_response.into_body(), usize::MAX)
-            .await
-            .expect("读取流式响应");
-        assert_eq!(body.as_ref(), b"page-one");
-
-        let empty_path = dir.join("9999.png");
-        std::fs::write(&empty_path, b"").unwrap();
-        assert!(online_disk_image_response(
-            &empty_path,
-            ImageFormat::Png,
-            "\"empty\"",
-            CACHE_CONTROL_SHORT
-        )
-        .await
-        .expect("空文件不应报错")
-        .is_none());
-        assert!(online_disk_image_response(
-            &dir.join("missing.png"),
-            ImageFormat::Png,
-            "\"missing\"",
-            CACHE_CONTROL_SHORT
-        )
-        .await
-        .expect("缺失文件不应报错")
-        .is_none());
-
-        // 其余在线阅读可产出的格式及扩展名识别。
-        for (extension, format) in [
-            ("jpg", ImageFormat::Jpeg),
-            ("jpeg", ImageFormat::Jpeg),
-            ("png", ImageFormat::Png),
-            ("webp", ImageFormat::WebP),
-            ("gif", ImageFormat::Gif),
-        ] {
-            assert_eq!(online_image_format_from_extension(extension), Some(format));
-        }
-        assert!(online_image_format_from_extension("bmp").is_none());
-        assert_eq!(online_image_extension(ImageFormat::WebP), Some("webp"));
-        assert_eq!(online_image_extension(ImageFormat::Gif), Some("gif"));
-        assert!(online_image_extension(ImageFormat::Bmp).is_none());
-
-        // 不支持保存的图片格式直接报错。
-        let unsupported = write_online_page_file(&dir, 3, ImageFormat::Bmp, b"bad").await;
-        assert!(unsupported.is_err());
-
-        // 目标路径被同名目录占用时重命名失败，应清理 `.part` 临时文件并返回错误。
-        let blocked = std::env::temp_dir().join(format!(
-            "jmcomic-online-blocked-{}-{}",
-            std::process::id(),
-            uuid::Uuid::new_v4()
-        ));
-        std::fs::create_dir_all(blocked.join("0001.png")).unwrap();
-        let failed = write_online_page_file(&blocked, 1, ImageFormat::Png, b"blocked").await;
-        assert!(failed.is_err());
-        assert!(!blocked.join("0001.png.part").exists());
-
-        let _ = std::fs::remove_dir_all(&dir);
-        let _ = std::fs::remove_dir_all(&blocked);
-    }
-}
+mod tests;
