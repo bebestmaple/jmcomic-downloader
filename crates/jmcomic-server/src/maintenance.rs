@@ -29,11 +29,11 @@ pub fn spawn_maintenance(state: ServerState) {
                 config.maintenance_interval_hours.max(1)
             };
             tokio::time::sleep(Duration::from_secs(hours * 3600)).await;
+            // coverage-exclude-start: 日常维护失败只记日志的防御分支
             if let Err(err) = run_daily_maintenance(state.clone()).await {
-                // coverage-exclude: 日常维护失败的防御分支
-                // coverage-exclude: 日常维护失败的防御分支
-                warn!(error = ?err, "日常维护失败"); // coverage-exclude: 日常维护失败的防御日志
-            } // coverage-exclude: 日常维护失败的防御分支
+                warn!(error = ?err, "日常维护失败");
+            }
+            // coverage-exclude-end
         }
     });
 }
@@ -84,7 +84,8 @@ pub struct CleanupReport {
 
 /// 执行每日维护任务。
 async fn run_daily_maintenance(state: ServerState) -> eyre::Result<()> {
-    let (report, pruned_audit, pruned_exports, pruned_tasks) = run_retention_cleanup(state).await?;
+    let (report, pruned_audit, pruned_exports, pruned_tasks, pruned_sessions) =
+        run_retention_cleanup(state).await?;
     info!(
         orphan = report.orphan_temp_dirs, // coverage-exclude: tracing 宏多行字段续行
         zips = report.temp_files,         // coverage-exclude: tracing 宏多行字段续行
@@ -95,6 +96,7 @@ async fn run_daily_maintenance(state: ServerState) -> eyre::Result<()> {
         pruned_audit,
         pruned_exports,
         pruned_tasks,
+        pruned_sessions,
         "日常维护完成" // coverage-exclude: tracing 宏多行消息续行
     );
     Ok(())
@@ -102,24 +104,27 @@ async fn run_daily_maintenance(state: ServerState) -> eyre::Result<()> {
 
 /// 供设置页手动触发一次清理，保留规则与每日维护一致。
 pub async fn run_manual_cleanup(state: ServerState) -> eyre::Result<CleanupReport> {
-    let (report, _, _, _) = run_retention_cleanup(state).await?;
+    let (report, _, _, _, _) = run_retention_cleanup(state).await?;
     Ok(report)
 }
 
-/// 按当前配置执行清理：孤儿临时目录、临时 ZIP、导出、日志与阅读缓存。
-async fn run_retention_cleanup(state: ServerState) -> eyre::Result<(CleanupReport, u64, u64, u64)> {
-    // 审计和导出记录属于元数据，量很小，但同步 SQLite 清理仍放到阻塞线程池执行。
-    let (pruned_audit, pruned_exports, pruned_tasks) = state
+/// 按当前配置执行清理：孤儿临时目录、临时 ZIP、导出、日志、阅读缓存和过期会话。
+async fn run_retention_cleanup(
+    state: ServerState,
+) -> eyre::Result<(CleanupReport, u64, u64, u64, u64)> {
+    // 审计、导出和会话记录属于元数据，量很小，但同步 SQLite 清理仍放到阻塞线程池执行。
+    let (pruned_audit, pruned_exports, pruned_tasks, pruned_sessions) = state
         .db
         .run_blocking(|db| {
             Ok((
                 db.prune_audit_events(30).unwrap_or(0),
                 db.prune_export_tasks(30).unwrap_or(0),
                 db.prune_terminal_download_tasks(7).unwrap_or(0),
+                db.prune_sessions().unwrap_or(0),
             ))
         })
         .await
-        .unwrap_or((0, 0, 0));
+        .unwrap_or((0, 0, 0, 0));
     let paths = state.paths.clone();
     let config = state.app.config_ref().read().clone();
     let active = active_temp_dirs(&state)?;
@@ -163,7 +168,13 @@ async fn run_retention_cleanup(state: ServerState) -> eyre::Result<(CleanupRepor
         })
     })
     .await??;
-    Ok((report, pruned_audit, pruned_exports, pruned_tasks))
+    Ok((
+        report,
+        pruned_audit,
+        pruned_exports,
+        pruned_tasks,
+        pruned_sessions,
+    ))
 }
 
 /// 收集仍被下载任务占用的临时目录。
@@ -876,11 +887,23 @@ mod coverage_tests {
         let cached = cache_dir.join("old.bin");
         std::fs::write(&cached, b"x").unwrap();
         backdate(&cached);
+        server
+            .state()
+            .db
+            .create_session("daily-expired-session", 1, 1)
+            .unwrap();
 
         run_daily_maintenance(server.state()).await.unwrap();
 
         assert!(!export.exists());
         assert!(fresh.exists());
+        assert!(!server
+            .state()
+            .db
+            .list_session_tokens_for_test()
+            .unwrap()
+            .iter()
+            .any(|token| token == "daily-expired-session"));
     }
     /// 测试用例：备份目录与正式路径冲突时保留备份，不覆盖文件。
     #[test]

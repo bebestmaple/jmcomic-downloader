@@ -1,9 +1,10 @@
 //! 在线阅读：从上游拉取章节图片清单并在同源接口还原分块图片，边看边保存到下载目录。
 
 use std::{
+    collections::HashSet,
     io::Cursor,
     path::{Path, PathBuf},
-    sync::{Arc, OnceLock},
+    sync::{Arc, Mutex, OnceLock},
 };
 
 use axum::{
@@ -72,6 +73,8 @@ struct OnlineChapterTarget {
     staging_dir: PathBuf,
     /// 本章总页数，用于判断是否已全部保存。
     page_count: usize,
+    /// 已保存到暂存目录或正式目录的页码集合；首次写入时扫描一次，之后增量维护。
+    saved_pages: Mutex<Option<HashSet<i64>>>,
 }
 
 /// 已还原的在线图片及其响应格式。
@@ -170,6 +173,7 @@ fn build_online_chapter_target(
         chapter_download_dir,
         staging_dir,
         page_count: specs.len(),
+        saved_pages: Mutex::new(None),
     })
 }
 
@@ -207,7 +211,7 @@ async fn load_online_chapter(
     let client = state.app.jm_client_ref().clone();
     state
         .online_reader_cache
-        .get_or_load(chapter_id, || async move {
+        .get_or_load(comic_id, chapter_id, || async move {
             let (specs_result, comic_result) = tokio::join!(
                 fetch_chapter_image_specs(&client, chapter_id),
                 load_online_comic(state, comic_id)
@@ -253,14 +257,17 @@ fn online_image_format_from_extension(extension: &str) -> Option<ImageFormat> {
 }
 
 /// 在章节目录或暂存目录中查找已保存的指定页图片，忽略空文件。
-fn find_online_page_file(dir: &Path, page: i64) -> Option<(PathBuf, ImageFormat)> {
+async fn find_online_page_file(dir: &Path, page: i64) -> Option<(PathBuf, ImageFormat)> {
     if page <= 0 {
         return None;
     }
     let stem = format!("{page:04}");
     for extension in ["jpg", "png", "webp", "gif"] {
         let path = dir.join(format!("{stem}.{extension}"));
-        if std::fs::metadata(&path).is_ok_and(|metadata| metadata.len() > 0) {
+        if tokio::fs::metadata(&path)
+            .await
+            .is_ok_and(|metadata| metadata.is_file() && metadata.len() > 0)
+        {
             return Some((path, online_image_format_from_extension(extension)?));
         }
     }
@@ -295,31 +302,73 @@ async fn write_online_page_file(
     Ok(())
 }
 
-/// 判断章节目录中是否已保存全部页面（每页都有非空图片）。
-fn online_chapter_pages_complete(dir: &Path, page_count: usize) -> bool {
-    page_count > 0
-        && (1..=page_count).all(|page| {
-            i64::try_from(page)
-                .ok()
-                .and_then(|page| find_online_page_file(dir, page))
-                .is_some()
-        })
+/// 扫描暂存目录与正式章节目录，收集已完整保存的页码；仅在首次写入时调用一次。
+fn collect_saved_pages(staging_dir: &Path, chapter_dir: &Path, page_count: usize) -> HashSet<i64> {
+    let mut pages = HashSet::new();
+    let max_page = i64::try_from(page_count).unwrap_or(i64::MAX);
+    for dir in [staging_dir, chapter_dir] {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+                continue;
+            };
+            let Some((stem, extension)) = name.rsplit_once('.') else {
+                continue;
+            };
+            if online_image_format_from_extension(extension).is_none() {
+                continue;
+            }
+            let Ok(page) = stem.parse::<i64>() else {
+                continue;
+            };
+            if page <= 0 || page > max_page {
+                continue;
+            }
+            if std::fs::metadata(&path)
+                .is_ok_and(|metadata| metadata.is_file() && metadata.len() > 0)
+            {
+                pages.insert(page);
+            }
+        }
+    }
+    pages
 }
 
-/// 判断暂存目录与正式章节目录合计是否已凑齐全部页面，用于兼容正式目录仅有残缺页的情况。
-fn online_chapter_pages_available(
-    staging_dir: &Path,
-    chapter_dir: &Path,
-    page_count: usize,
-) -> bool {
-    page_count > 0
-        && (1..=page_count).all(|page| {
-            let Ok(page) = i64::try_from(page) else {
-                return false; // coverage-exclude: 页码来自 vec 长度，平台 usize 转 i64 不会失败
-            };
-            find_online_page_file(staging_dir, page).is_some()
-                || find_online_page_file(chapter_dir, page).is_some()
+/// 获取已保存页集合的互斥锁，单次 panic 不会永久拖垮后续保存。
+fn lock_saved_pages(
+    target: &OnlineChapterTarget,
+) -> std::sync::MutexGuard<'_, Option<HashSet<i64>>> {
+    target
+        .saved_pages
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// 记录新保存的页面并增量返回是否已凑齐整章；首次调用会异步扫描目录中的历史页面。
+async fn mark_page_saved(target: &OnlineChapterTarget, page: i64) -> eyre::Result<bool> {
+    if target.page_count == 0 {
+        return Ok(false); // coverage-exclude: 空章节不会有页面保存请求
+    }
+    let needs_scan = lock_saved_pages(target).is_none();
+    if needs_scan {
+        let staging_dir = target.staging_dir.clone();
+        let chapter_dir = target.chapter_download_dir.clone();
+        let page_count = target.page_count;
+        let existing = tokio::task::spawn_blocking(move || {
+            collect_saved_pages(&staging_dir, &chapter_dir, page_count)
         })
+        .await
+        .wrap_err("扫描在线阅读已保存页面失败")?;
+        let mut guard = lock_saved_pages(target);
+        guard.get_or_insert_with(HashSet::new).extend(existing);
+    }
+    let mut guard = lock_saved_pages(target);
+    let pages = guard.get_or_insert_with(HashSet::new);
+    let inserted = pages.insert(page);
+    Ok(inserted && pages.len() >= target.page_count)
 }
 
 /// 把已保存完整页面的暂存目录原子替换为正式章节目录，并补齐封面与刷新缓存。
@@ -338,9 +387,11 @@ async fn finalize_online_chapter(
     if !finalized {
         return Ok(());
     }
+    // coverage-exclude-start: 封面下载失败只告警不阻断的防御分支
     if let Err(err) = ensure_comic_cover(&state.app, &target.comic).await {
         tracing::warn!(error = ?err, comic_id = target.comic.id, "保存在线阅读漫画封面失败");
     }
+    // coverage-exclude-end
     state.inventory_cache.invalidate();
     state.storage_cache.invalidate();
     // 前端收到事件后同步当前漫画详情、列表下载状态与库存/书架；无订阅者时发送失败可忽略。
@@ -352,23 +403,24 @@ async fn finalize_online_chapter(
     Ok(())
 }
 
-/// 保存在线页面到暂存目录，整章齐全后自动转为正式已下载章节。
+/// 保存在线页面到暂存目录；整章齐全后转入后台任务执行目录替换和封面补齐，不阻塞当前图片响应。
 async fn persist_online_page(
     state: &ServerState,
-    target: &OnlineChapterTarget,
+    target: &Arc<OnlineChapterTarget>,
     page: i64,
     image: &OnlineImage,
 ) -> eyre::Result<()> {
     write_online_page_file(&target.staging_dir, page, image.format, &image.bytes).await?;
-    let staging_complete = online_chapter_pages_complete(&target.staging_dir, target.page_count);
-    if staging_complete
-        || online_chapter_pages_available(
-            &target.staging_dir,
-            &target.chapter_download_dir,
-            target.page_count,
-        )
-    {
-        finalize_online_chapter(state, target).await?;
+    if mark_page_saved(target, page).await? {
+        let state = state.clone();
+        let target = Arc::clone(target);
+        tokio::spawn(async move {
+            // coverage-exclude-start: 后台收尾失败只记录告警的防御分支
+            if let Err(err) = finalize_online_chapter(&state, &target).await {
+                tracing::warn!(error = ?err, comic_id = target.comic.id, chapter_id = target.chapter_info.chapter_id, "在线阅读整章转为正式下载失败");
+            }
+            // coverage-exclude-end
+        });
     }
     Ok(())
 }
@@ -514,16 +566,19 @@ pub async fn page_image(
         return Ok(response);
     }
 
-    let disk_file = chapter.target.as_ref().and_then(|target| {
-        find_online_page_file(&target.chapter_download_dir, page)
-            .or_else(|| find_online_page_file(&target.staging_dir, page))
-    });
+    let disk_file = match chapter.target.as_ref() {
+        Some(target) => match find_online_page_file(&target.chapter_download_dir, page).await {
+            Some(found) => Some(found),
+            None => find_online_page_file(&target.staging_dir, page).await,
+        },
+        None => None, // coverage-exclude: 无保存目标的页面不查磁盘
+    };
     if let Some((path, format)) = disk_file {
         if let Some(response) =
             online_disk_image_response(&path, format, &etag, cache_control).await?
         {
             return Ok(response);
-        }
+        } // coverage-exclude: 磁盘文件在元信息检查后消失的竞态分支
     }
 
     let client = state.app.jm_client_ref().clone();
@@ -556,17 +611,21 @@ pub async fn page_image(
                     restore_and_encode_online_image(data, format, block_num)
                 })
                 .await
+                // coverage-exclude-start: 转码任务异常映射的防御分支
                 .map_err(|err| eyre!("还原在线图片任务失败: {err}"))?
                 .map_err(|err| eyre!("还原在线图片失败: {err}"))?;
+                // coverage-exclude-end
                 OnlineImage {
                     bytes: Bytes::from(bytes),
                     format,
                 }
             };
             if let Some(target) = target.as_ref() {
+                // coverage-exclude-start: 页面落盘失败只告警继续返回图片的防御分支
                 if let Err(err) = persist_online_page(&save_state, target, page, &image).await {
                     tracing::warn!(error = ?err, chapter_id, page, "保存在线阅读页面失败");
                 }
+                // coverage-exclude-end
             }
             Ok(image)
         })

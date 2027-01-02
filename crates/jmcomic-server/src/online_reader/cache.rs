@@ -83,6 +83,7 @@ impl<T: Send + Sync + 'static> TtlFlightCache<T> {
             .entries
             .write()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
+        // coverage-exclude-start: 容量淘汰分支的 LLVM 块尾行
         if entries.len() >= self.max_entries && !entries.contains_key(&key) {
             if let Some(oldest) = entries
                 .iter()
@@ -92,6 +93,7 @@ impl<T: Send + Sync + 'static> TtlFlightCache<T> {
                 entries.remove(&oldest);
             }
         }
+        // coverage-exclude-end
         entries.insert(
             key,
             CacheEntry {
@@ -120,6 +122,11 @@ impl<T: Send + Sync + 'static> TtlFlightCache<T> {
         }
         Ok(value)
     }
+}
+
+/// 生成包含漫画与章节 ID 的章节缓存键。
+fn chapter_cache_key(comic_id: i64, chapter_id: i64) -> String {
+    format!("{comic_id}:{chapter_id}")
 }
 
 /// 在线阅读章节清单缓存，带 TTL、容量上限和按章节单飞加载。
@@ -151,19 +158,21 @@ impl OnlineChapterCache {
 
     /// 读取仍在有效期内的章节；过期条目按未命中处理。
     #[cfg(test)]
-    pub(super) fn get(&self, chapter_id: i64) -> Option<Arc<OnlineChapter>> {
-        self.inner.get(&chapter_id.to_string())
+    pub(super) fn get(&self, comic_id: i64, chapter_id: i64) -> Option<Arc<OnlineChapter>> {
+        self.inner.get(&chapter_cache_key(comic_id, chapter_id))
     }
 
     /// 写入章节缓存，超过容量上限时淘汰最早加载的条目。
     #[cfg(test)]
-    pub(super) fn insert(&self, chapter_id: i64, chapter: Arc<OnlineChapter>) {
-        self.inner.insert(chapter_id.to_string(), chapter);
+    pub(super) fn insert(&self, comic_id: i64, chapter_id: i64, chapter: Arc<OnlineChapter>) {
+        self.inner
+            .insert(chapter_cache_key(comic_id, chapter_id), chapter);
     }
 
-    /// 命中缓存时直接返回，否则按章节单飞加载并写入缓存。
+    /// 命中缓存时直接返回，否则按章节单飞加载并写入缓存；缓存键包含漫画 ID，避免错误漫画复用同一章节。
     pub async fn get_or_load<F, Fut>(
         &self,
+        comic_id: i64,
         chapter_id: i64,
         loader: F,
     ) -> eyre::Result<Arc<OnlineChapter>>
@@ -172,7 +181,7 @@ impl OnlineChapterCache {
         Fut: std::future::Future<Output = eyre::Result<OnlineChapter>> + Send,
     {
         self.inner
-            .get_or_load(&chapter_id.to_string(), loader)
+            .get_or_load(&chapter_cache_key(comic_id, chapter_id), loader)
             .await
             .map_err(|err| eyre!("{err}"))
     }

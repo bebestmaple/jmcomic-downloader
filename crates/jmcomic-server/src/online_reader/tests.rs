@@ -28,33 +28,56 @@ fn chapter(tag: &str) -> OnlineChapter {
 async fn cache_handles_ttl_eviction_and_clear() {
     let cache = OnlineChapterCache::new(Duration::from_secs(60), 1);
     let loaded = cache
-        .get_or_load(1, || async { Ok(chapter("1")) })
+        .get_or_load(10, 1, || async { Ok(chapter("1")) })
         .await
         .expect("首次加载");
     assert_eq!(loaded.specs[0].filename, "1.webp");
     let cached = cache
-        .get_or_load(1, || async { panic!("命中缓存时不应重新加载") })
+        .get_or_load(10, 1, || async {
+            panic!("命中缓存时不应重新加载")
+        })
         .await
         .expect("命中缓存");
     assert!(Arc::ptr_eq(&loaded, &cached));
 
     // 容量为 1 时加载第二章会淘汰第一章。
     cache
-        .get_or_load(2, || async { Ok(chapter("2")) })
+        .get_or_load(10, 2, || async { Ok(chapter("2")) })
         .await
         .expect("加载第二章");
-    assert!(cache.get(1).is_none());
-    assert!(cache.get(2).is_some());
+    assert!(cache.get(10, 1).is_none());
+    assert!(cache.get(10, 2).is_some());
 
     cache.clear();
-    assert!(cache.get(2).is_none());
+    assert!(cache.get(10, 2).is_none());
 
     let zero_ttl = OnlineChapterCache::new(Duration::ZERO, 4);
     zero_ttl
-        .get_or_load(3, || async { Ok(chapter("3")) })
+        .get_or_load(10, 3, || async { Ok(chapter("3")) })
         .await
         .expect("TTL 为零也能加载");
-    assert!(zero_ttl.get(3).is_none());
+    assert!(zero_ttl.get(10, 3).is_none());
+}
+
+/// 章节缓存键包含漫画 ID，相同章节 ID 在不同漫画下不会串用缓存。
+#[tokio::test]
+async fn cache_key_includes_comic_id() {
+    let cache = OnlineChapterCache::new(Duration::from_secs(60), 4);
+    let first = cache
+        .get_or_load(10, 1, || async { Ok(chapter("comic-10")) })
+        .await
+        .expect("加载第一本漫画章节");
+    let second = cache
+        .get_or_load(11, 1, || async { Ok(chapter("comic-11")) })
+        .await
+        .expect("加载第二本漫画章节");
+    assert_eq!(first.specs[0].filename, "comic-10.webp");
+    assert_eq!(second.specs[0].filename, "comic-11.webp");
+    assert!(!Arc::ptr_eq(&first, &second));
+    assert!(cache.get(10, 1).is_some());
+    assert!(cache.get(11, 1).is_some());
+    cache.insert(12, 1, Arc::new(chapter("inserted")));
+    assert!(cache.get(12, 1).is_some());
 }
 
 /// 同一章节并发加载只触发一次上游请求，失败结果不会写入缓存。
@@ -72,7 +95,7 @@ async fn cache_single_flights_concurrent_loads() {
         let started = Arc::clone(&started);
         tokio::spawn(async move {
             cache
-                .get_or_load(7, || async move {
+                .get_or_load(10, 7, || async move {
                     count.fetch_add(1, Ordering::SeqCst);
                     started.notify_one();
                     gate.notified().await;
@@ -87,7 +110,7 @@ async fn cache_single_flights_concurrent_loads() {
         let count = Arc::clone(&count);
         tokio::spawn(async move {
             cache
-                .get_or_load(7, || async move {
+                .get_or_load(10, 7, || async move {
                     count.fetch_add(1, Ordering::SeqCst);
                     Ok(chapter("7"))
                 })
@@ -104,11 +127,11 @@ async fn cache_single_flights_concurrent_loads() {
     assert!(Arc::ptr_eq(&first, &second));
 
     let failure = cache
-        .get_or_load(9, || async { Err(eyre!("上游失败")) })
+        .get_or_load(10, 9, || async { Err(eyre!("上游失败")) })
         .await
         .expect_err("加载失败应透传");
     assert!(failure.to_string().contains("上游失败"));
-    assert!(cache.get(9).is_none());
+    assert!(cache.get(10, 9).is_none());
 }
 
 /// 缓存锁中毒后仍能继续读写，不让单次 panic 永久拖垮在线阅读。
@@ -120,11 +143,11 @@ fn cache_recovers_from_poisoned_lock() {
         panic!("模拟持有缓存锁时 panic");
     }));
     assert!(poisoned.is_err());
-    assert!(cache.get(1).is_none());
-    cache.insert(1, Arc::new(chapter("1")));
-    assert!(cache.get(1).is_some());
+    assert!(cache.get(10, 1).is_none());
+    cache.insert(10, 1, Arc::new(chapter("1")));
+    assert!(cache.get(10, 1).is_some());
     cache.clear();
-    assert!(cache.get(1).is_none());
+    assert!(cache.get(10, 1).is_none());
     let _ = OnlineChapterCache::default();
 }
 
@@ -140,7 +163,7 @@ async fn cache_loads_different_chapters_concurrently() {
         let release = Arc::clone(&release_first);
         tokio::spawn(async move {
             cache
-                .get_or_load(11, || async move {
+                .get_or_load(10, 11, || async move {
                     started.notify_one();
                     release.notified().await;
                     Ok(chapter("11"))
@@ -156,7 +179,7 @@ async fn cache_loads_different_chapters_concurrently() {
         let started = Arc::clone(&second_started);
         tokio::spawn(async move {
             cache
-                .get_or_load(12, || async move {
+                .get_or_load(10, 12, || async move {
                     started.notify_one();
                     Ok(chapter("12"))
                 })
@@ -185,7 +208,7 @@ async fn cache_clear_during_load_does_not_repopulate() {
         let release = Arc::clone(&release);
         tokio::spawn(async move {
             cache
-                .get_or_load(13, || async move {
+                .get_or_load(10, 13, || async move {
                     started.notify_one();
                     release.notified().await;
                     Ok(chapter("13"))
@@ -201,11 +224,11 @@ async fn cache_clear_during_load_does_not_repopulate() {
         .expect("等待加载任务")
         .expect("加载本身仍返回结果");
     assert_eq!(loaded.specs[0].filename, "13.webp");
-    assert!(cache.get(13).is_none());
+    assert!(cache.get(10, 13).is_none());
 
     let count = Arc::new(AtomicUsize::new(0));
     let reloaded = cache
-        .get_or_load(13, || {
+        .get_or_load(10, 13, || {
             let count = Arc::clone(&count);
             async move {
                 count.fetch_add(1, Ordering::SeqCst);
@@ -230,7 +253,7 @@ async fn cache_prefers_existing_entry_after_flight() {
         let release = Arc::clone(&release);
         tokio::spawn(async move {
             cache
-                .get_or_load(14, || async move {
+                .get_or_load(10, 14, || async move {
                     started.notify_one();
                     release.notified().await;
                     Ok(chapter("new"))
@@ -239,7 +262,7 @@ async fn cache_prefers_existing_entry_after_flight() {
         })
     };
     started.notified().await;
-    cache.insert(14, Arc::new(chapter("old")));
+    cache.insert(10, 14, Arc::new(chapter("old")));
     release.notify_one();
     let loaded = loading.await.expect("等待加载任务").expect("加载成功");
     assert_eq!(loaded.specs[0].filename, "old.webp");
@@ -474,7 +497,7 @@ async fn image_flights_single_flight_without_retaining_finished_images() {
     assert_eq!(retried.bytes.as_ref(), b"slow");
 }
 
-/// 单页图片原子保存、查找、格式识别、完整页判断及失败清理。
+/// 单页图片原子保存、查找、格式识别、增量已保存页集合及失败清理。
 #[tokio::test]
 async fn online_page_files_save_find_and_validate_completion() {
     let dir = std::env::temp_dir().join(format!(
@@ -482,43 +505,65 @@ async fn online_page_files_save_find_and_validate_completion() {
         std::process::id(),
         uuid::Uuid::new_v4()
     ));
-    assert!(find_online_page_file(&dir, 1).is_none());
-    assert!(!online_chapter_pages_complete(&dir, 0));
-    assert!(!online_chapter_pages_complete(&dir, 1));
-    assert!(!online_chapter_pages_available(&dir, &dir, 0));
-    assert!(!online_chapter_pages_available(&dir, &dir, 1));
-
-    write_online_page_file(&dir, 1, ImageFormat::Png, b"page-one")
-        .await
-        .expect("保存第一页");
-    let (path, format) = find_online_page_file(&dir, 1).expect("应找到第一页");
-    assert_eq!(format, ImageFormat::Png);
-    assert_eq!(std::fs::read(&path).unwrap(), b"page-one");
-    assert!(find_online_page_file(&dir, 0).is_none());
-    assert!(!online_chapter_pages_complete(&dir, 2));
-    assert!(online_chapter_pages_complete(&dir, 1));
-    assert!(online_chapter_pages_available(&dir, &dir, 1));
-    assert!(!online_chapter_pages_available(&dir, &dir, 2));
-
-    // 空文件不算已保存，避免中断留下的残图被当作完整页面。
-    std::fs::write(dir.join("0002.jpg"), b"").unwrap();
-    assert!(find_online_page_file(&dir, 2).is_none());
-    write_online_page_file(&dir, 2, ImageFormat::Jpeg, b"page-two")
-        .await
-        .expect("保存第二页");
-    assert!(online_chapter_pages_complete(&dir, 2));
-    assert!(!online_chapter_pages_complete(&dir, 3));
-    let partial = std::env::temp_dir().join(format!(
-        "jmcomic-online-partial-{}-{}",
+    let chapter_dir = std::env::temp_dir().join(format!(
+        "jmcomic-online-chapter-{}-{}",
         std::process::id(),
         uuid::Uuid::new_v4()
     ));
-    std::fs::create_dir_all(&partial).unwrap();
-    std::fs::write(partial.join("0001.png"), b"partial-one").unwrap();
-    std::fs::write(partial.join("0003.gif"), b"partial-three").unwrap();
-    assert!(online_chapter_pages_available(&dir, &partial, 3));
-    assert!(!online_chapter_pages_available(&dir, &partial, 4));
-    let _ = std::fs::remove_dir_all(&partial);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::create_dir_all(&chapter_dir).unwrap();
+    let missing = dir.join("missing");
+    assert!(find_online_page_file(&dir, 1).await.is_none());
+    assert!(find_online_page_file(&missing, 1).await.is_none());
+    assert!(find_online_page_file(&dir, 0).await.is_none());
+
+    // 目录扫描只统计合法页码、受支持扩展名且非空的图片文件。
+    std::fs::write(chapter_dir.join("0002.jpg"), b"chapter-two").unwrap();
+    std::fs::write(chapter_dir.join("abc.png"), b"bad-stem").unwrap();
+    std::fs::write(chapter_dir.join("0003.txt"), b"bad-ext").unwrap();
+    std::fs::write(chapter_dir.join("0001.png"), b"").unwrap();
+    std::fs::write(chapter_dir.join("0009.png"), b"out-of-range").unwrap();
+    std::fs::write(chapter_dir.join("0004"), b"no-ext").unwrap();
+    // 非 UTF-8 文件名在扫描时直接跳过，不影响其它合法页面。
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStringExt;
+        let invalid = std::ffi::OsString::from_vec(vec![0xff, b'.', b'p', b'n', b'g']);
+        std::fs::write(chapter_dir.join(invalid), b"bad-name").unwrap();
+    }
+    let scanned = collect_saved_pages(&dir, &chapter_dir, 3);
+    assert_eq!(scanned.into_iter().collect::<Vec<_>>(), vec![2]);
+    assert!(collect_saved_pages(&missing, &missing, 3).is_empty());
+    assert!(collect_saved_pages(&dir, &chapter_dir, 0).is_empty());
+
+    let target = Arc::new(OnlineChapterTarget {
+        comic: Arc::new(Comic::default()),
+        chapter_info: ChapterInfo::default(),
+        chapter_download_dir: chapter_dir.clone(),
+        staging_dir: dir.clone(),
+        page_count: 3,
+        saved_pages: Mutex::new(None),
+    });
+    write_online_page_file(&dir, 1, ImageFormat::Png, b"page-one")
+        .await
+        .expect("保存第一页");
+    let (path, format) = find_online_page_file(&dir, 1).await.expect("应找到第一页");
+    assert_eq!(format, ImageFormat::Png);
+    assert_eq!(std::fs::read(&path).unwrap(), b"page-one");
+    assert!(!mark_page_saved(&target, 1).await.expect("记录第一页"));
+    write_online_page_file(&dir, 3, ImageFormat::Gif, b"page-three")
+        .await
+        .expect("保存第三页");
+    assert!(mark_page_saved(&target, 3).await.expect("记录第三页"));
+    // 重复记录同一页不会再触发整章完成。
+    assert!(!mark_page_saved(&target, 3).await.expect("重复记录第三页"));
+    // 锁中毒后仍可继续记录页面。
+    let poisoned = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _guard = target.saved_pages.lock().unwrap();
+        panic!("模拟已保存页集合锁中毒");
+    }));
+    assert!(poisoned.is_err());
+    assert!(!mark_page_saved(&target, 2).await.expect("记录第二页"));
 
     // 磁盘命中响应按流式 Body 返回完整页面内容与缓存头。
     let stream_response =
@@ -577,6 +622,7 @@ async fn online_page_files_save_find_and_validate_completion() {
         assert_eq!(online_image_format_from_extension(extension), Some(format));
     }
     assert!(online_image_format_from_extension("bmp").is_none());
+    assert_eq!(online_image_extension(ImageFormat::Jpeg), Some("jpg"));
     assert_eq!(online_image_extension(ImageFormat::WebP), Some("webp"));
     assert_eq!(online_image_extension(ImageFormat::Gif), Some("gif"));
     assert!(online_image_extension(ImageFormat::Bmp).is_none());
@@ -597,6 +643,7 @@ async fn online_page_files_save_find_and_validate_completion() {
     assert!(!blocked.join("0001.png.part").exists());
 
     let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&chapter_dir);
     let _ = std::fs::remove_dir_all(&blocked);
 }
 
@@ -612,4 +659,35 @@ async fn load_online_comic_returns_none_on_upstream_failure() {
     });
     assert!(load_online_comic(&server.state, 12345).await.is_none());
     assert!(load_online_comic(&server.state, 12345).await.is_none());
+}
+
+/// 漫画详情缺少目标章节时不构造保存目标；后台收尾遇到已替换目录幂等返回。
+#[tokio::test]
+async fn online_target_skips_missing_chapter_and_finalize_is_idempotent() {
+    use crate::test_support::TestServer;
+
+    let server = TestServer::new();
+    let comic = Comic {
+        id: 456,
+        name: "缺少章节漫画".to_string(),
+        ..Comic::default()
+    };
+    assert!(build_online_chapter_target(&server.state.app, &comic, 99, &[]).is_none());
+
+    let missing_dir = std::env::temp_dir().join(format!(
+        "jmcomic-online-finalize-missing-{}-{}",
+        std::process::id(),
+        uuid::Uuid::new_v4()
+    ));
+    let target = OnlineChapterTarget {
+        comic: Arc::new(comic),
+        chapter_info: ChapterInfo::default(),
+        chapter_download_dir: missing_dir.join("chapter"),
+        staging_dir: missing_dir.clone(),
+        page_count: 1,
+        saved_pages: Mutex::new(Some(HashSet::from([1]))),
+    };
+    finalize_online_chapter(&server.state, &target)
+        .await
+        .expect("暂存目录已被其它任务收尾时应幂等成功");
 }

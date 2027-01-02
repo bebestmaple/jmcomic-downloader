@@ -1,5 +1,7 @@
+use super::backups::resolve_stored_backup_path;
 use super::*;
 use crate::auth::CurrentUser;
+use crate::backup;
 use crate::backup::{AUTO_BACKUP_PREFIX, PRE_RESTORE_PREFIX};
 use crate::test_support::{seed_comic_for_routes, TestServer};
 use axum::body::to_bytes;
@@ -207,6 +209,10 @@ async fn 备份目录列表与下载覆盖校验与缺失分支() {
     assert_eq!(missing.status, StatusCode::NOT_FOUND);
     let subdir = resolve_stored_backup_path(&server.state, "auto-backup-subdir.zip").unwrap_err();
     assert_eq!(subdir.status, StatusCode::NOT_FOUND);
+    // 同名目录虽然能解析路径，但不是普通文件，同样按不存在处理。
+    std::fs::create_dir_all(dir.join("auto-backup-dir.zip")).unwrap();
+    let dir_as_file = resolve_stored_backup_path(&server.state, "auto-backup-dir.zip").unwrap_err();
+    assert_eq!(dir_as_file.status, StatusCode::NOT_FOUND);
 
     let response = download_stored_backup(
         State(server.state.clone()),

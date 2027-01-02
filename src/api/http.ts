@@ -211,7 +211,11 @@ function commandSpec(command: string, args?: CommandArgs): RequestSpec {
     case 'get_log_files':
       return { method: 'GET', path: '/api/v1/logs/files' }
     case 'open_log_file':
-      return { method: 'GET', path: '/api/v1/logs/content', query: { path: textValue(a.path) } }
+      return {
+        method: 'GET',
+        path: '/api/v1/logs/content',
+        query: { path: textValue(a.path), limit: queryValue(a.limit) },
+      }
     case 'get_synced_comic':
       return { method: 'POST', path: '/api/v1/sync/comic', body: { comic: a.comic } }
     case 'get_synced_comic_in_favorite':

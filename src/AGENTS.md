@@ -24,9 +24,9 @@ Vue 3 + TypeScript + Pinia + Naive UI + UnoCSS。构建产物是纯静态文件�
 ## 约定
 
 - 不直接调用 Tauri；所有后端交互走 `bindings.ts`。章节是否走在线阅读统一用 `utils/chapter.ts` 的 `isChapterLocallyReadable` / `fetchChapterPages` 判定，不要在各页面重复写 `chapterDownloadDir`/`isCbzExported` 条件；未下载章节显示“在线读”，阅读器章节序列包含全部章节以支持本地/在线连续阅读。`fetchChapterPages` 接收可选 `AbortSignal`，单次请求 20 秒超时，成功且非空的页清单在前端缓存 5 分钟（最多 12 章，键区分本地/在线来源），测试需调用 `clearChapterPagesCache()` 隔离状态。
-- 新增接口先改后端，再同步 `src/api/types.ts` 与 `src/api/commands.ts`（或事件在 `src/api/events.ts`），对外仍通过 `bindings.ts` 导出；`commands.ts` 统一通过 `runCommand<T>` 保持命令返回值类型，不要再用 `any`/`@ts-nocheck` 绕过类型检查。
+- 新增接口先改后端，再同步 `src/api/types.ts` 与 `src/api/commands.ts`（或事件在 `src/api/events.ts`），对外仍通过 `bindings.ts` 导出；`commands.ts` 统一通过 `runCommand<T>` 保持命令返回值类型，不要再用 `any`/`@ts-nocheck` 绕过类型检查。日志读取 `openLogFile(path, limit?)` 默认只拉最近 5000 行（服务端最大 20000 行），需要完整日志时使用下载接口。
 - 配置保存统一调用 `utils/configSave.ts` 的 `saveConfigIfChanged`（`AppContent.vue` 负责记录基线、防抖保存与串行队列）；只有首次加载或外部重置后用 `resetConfigSaveBaseline` 更新基线，页面按钮不要直接调用 `save_config`。
-- SSE 事件通过 `components/DownloadEventsBridge.vue` 等桥接组件写入 store，不要在每个页面重复订阅；在线阅读整章转为正式下载事件由该桥接组件同步当前详情、阅读会话、搜索/收藏/每周列表，并派发 `window` 事件 `jm:library-changed` 通知库存页与书架页刷新。
+- SSE 事件通过 `components/DownloadEventsBridge.vue` 等桥接组件写入 store，不要在每个页面重复订阅；该桥接组件先注册全部事件监听再加载任务快照，并将同一漫画的在线阅读整章转正式、下载完成、导出完成事件按漫画 ID 合并为排队同步，统一更新当前详情、阅读会话、搜索/收藏/每周列表，并派发 `window` 事件 `jm:library-changed` 通知库存页与书架页刷新。
 - URL 是页面状态的唯一入口：每个标签页从 `getRouteQuery()` 初始化筛选/分页/子标签并回写 query（`replaceTabQuery` 避免污染历史）；详情用 `openChapter(comicId, from)`，阅读器用 `enterReaderFromChapter`/`enterReaderFromTab` 与 `syncReaderUrl`，返回用 `leaveReader`；刷新/前进后退必须能恢复，不要再用独立局部 mode 绕过 URL。直接打开 `/reader/...` 要能拉取漫画详情构建章节序列，缺失时提示并回退。
 - 列表页的筛选控件/分页变化要先更新 URL 再请求数据，watch query 时注意避免重复请求；组件单测无路由时 `router.ts` 回退 `useStore()`，不要在组件里直接访问 `window.history`。
 - 样式优先使用 Naive UI 组件与 UnoCSS 原子类；阅读器有独立手势与全屏逻辑，改动要兼顾手机/平板。
@@ -34,7 +34,7 @@ Vue 3 + TypeScript + Pinia + Naive UI + UnoCSS。构建产物是纯静态文件�
 - 导航形态：`<md` 用底部标签栏 `MobileTabBar`（推荐/书架/搜索/库存 + “更多”面板），`md`–`lg` 用 76px 图标侧栏，`lg` 起用 236px 完整侧栏；新增页面只需改 `src/components/navItems.ts`。
 - 工具栏在手机端必须换行或改成网格，不能产生横向滚动；`n-pagination` 的跳页输入框在 `sm` 以下隐藏（全局样式已处理）。
 - 顶部栏和阅读器使用 `env(safe-area-inset-*)` 适配刘海屏；`index.html` 的 viewport 已开启 `viewport-fit=cover`，新增全屏层时不要写死高度。
-- 阅读器点击分区逻辑在 `panes/ReaderPane/readerGestures.ts`，有独立 Vitest 用例；修改分区比例、RTL 或切章区域时要同步测试。Webtoon 页面比例缓存在 `panes/ReaderPane/readerPageRatios.ts`（localStorage、最多 1200 条、写入失败忽略），用于回填 `aspectRatio`/`containIntrinsicSize` 减少长图滚动条跳动。
+- 阅读器点击分区逻辑在 `panes/ReaderPane/readerGestures.ts`，有独立 Vitest 用例；修改分区比例、RTL 或切章区域时要同步测试。Webtoon 页面比例缓存在 `panes/ReaderPane/readerPageRatios.ts`（localStorage、最多 1200 条、写入失败忽略），用于回填 `aspectRatio`/`containIntrinsicSize` 减少长图滚动条跳动；Webtoon 布局与滚动测量在 `panes/ReaderPane/useReaderWebtoonLayout.ts`，只对当前页附近窗口挂载 `<img>`（窗口计算在 `readerWebtoonWindow.ts`），窗口外仅保留占位元素，长章节不会一次挂载整章图片。
 - 阅读器切换章节时保留旧页面作为加载遮罩背景，失败后“重试本章”按失败请求记录的章节和页码重试，不再跳回第一页；`PageList.source` 有三种值 `directory`/`archive`/`online`，`ReaderPane` 通过 `fetchChapterPages` 选择接口，并在底栏显示“归档”或“在线”标记；保存进度时同时传漫画名与章节标题，供书架在线续读使用。阅读器章节/页码通过 `syncReaderUrl` 写入 URL 并保留 `history.state.readerBack`，翻页后关闭仍回到原列表筛选。进度保存统一走 `ReadingProgressSaveQueue`，`onBeforeUnmount` 要用最近快照补交，不能在卸载时直接丢弃防抖中的进度。在线续读条目（`ContinueReadingItem.online=true`）在书架打开时优先复用 `store.comicCache` 中仍包含目标章节的漫画详情，未命中再调用 `commands.getComic` 并写入缓存。
 - 本地库存删除必须二次确认并提示“阅读进度同步清除，已导出 PDF/CBZ 不受影响”；删除成功后刷新库存、继续阅读与更新状态。章节删除成功后重新拉取漫画详情，避免 stale 状态残留。
 - 修改后执行 `pnpm run lint`、`pnpm run format:check`、`pnpm test`（Vitest 纯逻辑 + 组件交互测试）和 `pnpm run build`（含 `vue-tsc` 类型检查）；布局改动至少检查 320px、390px、834px、1440px 四种宽度无横向溢出。

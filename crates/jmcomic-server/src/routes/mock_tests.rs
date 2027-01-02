@@ -580,7 +580,7 @@ async fn logs_backup_and_sync_endpoints() {
     let log_path = logs_dir.join("jmcomic.log");
     std::fs::write(
         &log_path,
-        "{\"timestamp\":\"2024-01-01T00:00:00Z\",\"level\":\"INFO\",\"fields\":{\"message\":\"ok\"},\"target\":\"t\",\"filename\":\"f.rs\",\"line_number\":1}\n\nnot-json\n",
+        "{\"timestamp\":\"2024-01-01T00:00:00Z\",\"level\":\"INFO\",\"fields\":{\"message\":\"first\"},\"target\":\"t\",\"filename\":\"f.rs\",\"line_number\":1}\n\n{\"timestamp\":\"2024-01-01T00:00:01Z\",\"level\":\"INFO\",\"fields\":{\"message\":\"second\"},\"target\":\"t\",\"filename\":\"f.rs\",\"line_number\":2}\nnot-json\n",
     )
     .unwrap();
 
@@ -600,7 +600,17 @@ async fn logs_backup_and_sync_endpoints() {
         .get(&format!("/api/v1/logs/content?path={path}"), &cookie)
         .await;
     assert_eq!(content.status, StatusCode::OK);
-    assert_eq!(content.json().as_array().map(Vec::len), Some(1));
+    assert_eq!(content.json().as_array().map(Vec::len), Some(2));
+    // 只取最近一行时按时间顺序保留最后一条，避免一次返回整个大日志文件。
+    let limited = mock
+        .get(
+            &format!("/api/v1/logs/content?path={path}&limit=1"),
+            &cookie,
+        )
+        .await;
+    assert_eq!(limited.status, StatusCode::OK);
+    assert_eq!(limited.json().as_array().map(Vec::len), Some(1));
+    assert_eq!(limited.json()[0]["fields"]["message"], "second");
 
     let download = mock
         .get(&format!("/api/v1/logs/download?path={path}"), &cookie)

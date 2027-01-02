@@ -1,6 +1,5 @@
 use std::{
     convert::Infallible,
-    io::{BufRead, BufReader},
     path::{Path, PathBuf},
     sync::Arc,
     time::Duration,
@@ -20,17 +19,17 @@ use eyre::{eyre, WrapErr};
 use futures_util::{stream, StreamExt};
 use indexmap::IndexMap;
 use jmcomic_core::{
-    config::{Config, ExportSkipMode},
+    config::ExportSkipMode,
     downloader::download_task_state::DownloadTaskState,
     events::{
         DownloadAllFavoritesEvent, DownloadEvent, Event as CoreEvent, ExportCbzEvent,
         ExportPdfEvent, OnlineChapterFinalizedEvent, UpdateDownloadedComicsEvent,
     },
-    export, logger,
+    export,
     types::{
         Comic, ComicInFavorite, ComicInSearch, ComicInWeekly, FavoriteSort, GetFavoriteResult,
-        GetWeeklyResult, LogMetadata, RankingCategory, RankingPeriod, SearchResult,
-        SearchResultVariant, SearchScope, SearchSort, SearchTime,
+        GetWeeklyResult, RankingCategory, RankingPeriod, SearchResult, SearchResultVariant,
+        SearchScope, SearchSort, SearchTime,
     },
     utils,
 };
@@ -42,23 +41,21 @@ use tracing::{instrument, Instrument};
 
 use crate::{
     auth::CurrentUser,
-    backup,
     error::{ApiResult, AppError},
     state::ServerState,
 };
 
-/// JM 账号登录请求。
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct LoginRequest {
-    /// 用户名。
-    pub username: String,
-    /// 密码。
-    pub password: String,
-    #[serde(default)]
-    /// 是否记住 JM 凭据。
-    pub remember_credentials: bool,
-}
+mod backups;
+mod config;
+mod logs;
+
+pub use backups::{
+    download_database_backup, download_stored_backup, list_stored_backups, BackupArchiveInfo,
+};
+pub use config::{clear_jm_credentials, get_config, jm_login, save_config, LoginRequest};
+pub use logs::{
+    download_log_file, get_logs_dir_size, list_log_files, read_log_file, LogFileInfo, LogParams,
+};
 
 /// 漫画搜索查询参数。
 #[derive(Debug, Deserialize)]
@@ -164,14 +161,6 @@ pub struct ComicInWeeklyRequest {
     pub comic: ComicInWeekly,
 }
 
-/// 日志文件读取或下载参数。
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct LogParams {
-    /// 文件路径。
-    pub path: String,
-}
-
 /// 健康检查响应。
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -213,20 +202,6 @@ pub fn health_response(state: &ServerState) -> HealthResponse {
     }
 }
 
-/// 日志文件元信息。
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct LogFileInfo {
-    /// 名称。
-    pub name: String,
-    /// 文件路径。
-    pub path: String,
-    /// 文件大小。
-    pub size: u64,
-    /// 修改时间。
-    pub modified_at: i64,
-}
-
 /// 在阻塞线程池中写入审计日志，避免异步处理器直接占用 Tokio 工作线程。
 async fn record_audit_async(state: &ServerState, event: &str, actor: &str, detail: &str) {
     let event = event.to_string();
@@ -236,131 +211,6 @@ async fn record_audit_async(state: &ServerState, event: &str, actor: &str, detai
         .db
         .run_blocking(move |db| db.record_audit(&event, &actor, &detail))
         .await;
-}
-
-/// 清除已保存的 JM 登录凭据，并重置上游客户端会话。
-#[instrument(level = "error", skip_all)]
-pub async fn clear_jm_credentials(
-    State(state): State<ServerState>,
-    Extension(user): Extension<CurrentUser>,
-) -> ApiResult<Json<Config>> {
-    let config = state
-        .config
-        .clear_credentials()
-        .map_err(|err| AppError::from_eyre("清除 JM 凭据失败", err))?; // coverage-exclude: 数据库/配置写入失败的防御分支
-    state.app.replace_config(config.clone());
-    // 同时丢弃内存中的 JM Cookie，清除凭据后立即回到未登录状态。
-    state.app.jm_client_ref().clear_session();
-    state.clear_upstream_caches();
-    record_audit_async(
-        &state,
-        "jm_credentials_clear",
-        &user.username,
-        "清除已保存的 JM 凭据",
-    )
-    .await;
-    Ok(Json(crate::config_service::ConfigService::sanitize(
-        &config,
-    )))
-}
-
-/// 读取当前运行配置，敏感字段由配置服务脱敏后返回。
-#[instrument(level = "error", skip_all)]
-pub async fn get_config(State(state): State<ServerState>) -> Json<Config> {
-    let config = state.app.config_ref().read().clone();
-    Json(crate::config_service::ConfigService::sanitize(&config))
-}
-
-/// 校验并保存配置，同时热更新日志、并发等运行时组件。
-#[instrument(level = "error", skip_all)]
-pub async fn save_config(
-    State(state): State<ServerState>,
-    Extension(user): Extension<CurrentUser>,
-    Json(config): Json<Config>,
-) -> ApiResult<Json<Config>> {
-    let old_config = state.app.config_ref().read().clone();
-    let new_config = state
-        .config
-        .save(config)
-        .map_err(|err| AppError::from_eyre("保存配置失败", err))?; // coverage-exclude: 配置保存失败的防御分支
-
-    let proxy_changed = old_config.proxy_mode != new_config.proxy_mode
-        || old_config.proxy_host != new_config.proxy_host
-        || old_config.proxy_port != new_config.proxy_port;
-    let concurrency_changed = old_config.chapter_concurrency != new_config.chapter_concurrency
-        || old_config.img_concurrency != new_config.img_concurrency;
-    let scan_config_changed = old_config.download_dir != new_config.download_dir
-        || old_config.dir_fmt != new_config.dir_fmt
-        || old_config.dir_name_normalization != new_config.dir_name_normalization
-        || old_config.dir_scan_cache_ttl_sec != new_config.dir_scan_cache_ttl_sec;
-    let file_logger_changed = old_config.enable_file_logger != new_config.enable_file_logger;
-    let log_level_changed = old_config.log_level != new_config.log_level;
-    let auto_backup_changed = new_config.auto_backup_enabled
-        && (!old_config.auto_backup_enabled
-            || old_config.auto_backup_interval_hours != new_config.auto_backup_interval_hours
-            || old_config.auto_backup_retention_count != new_config.auto_backup_retention_count);
-
-    state.app.replace_config(new_config.clone());
-    // 代理、登录凭据等配置变化后旧响应可能不再适用，直接清空上游缓存。
-    state.clear_upstream_caches();
-
-    if concurrency_changed {
-        // 并发数不再需要重启：新任务立即按新上限排队，已下载中的任务不会被打断。
-        state
-            .app
-            .download_manager_ref()
-            .update_concurrency(new_config.chapter_concurrency, new_config.img_concurrency);
-    }
-    if scan_config_changed {
-        utils::invalidate_id_to_dir_map_cache();
-        utils::invalidate_comic_chapter_cache();
-        state.inventory_cache.invalidate();
-    }
-    if proxy_changed {
-        state.app.jm_client_ref().reload_client();
-    }
-    if file_logger_changed {
-        logger::reload_file_logger().map_err(|err| AppError::from_eyre("切换文件日志失败", err))?;
-        // coverage-exclude: 文件日志切换失败的防御分支
-    }
-    if log_level_changed {
-        logger::set_log_level(new_config.log_level)
-            .map_err(|err| AppError::from_eyre("设置日志级别失败", err))?; // coverage-exclude: 日志级别切换失败的防御分支
-    }
-    if auto_backup_changed {
-        // 首次启用或调整备份策略后立即检查一次，不需要等下一个 10 分钟轮询周期。
-        crate::backup::trigger_auto_backup(state.clone());
-    }
-    record_audit_async(&state, "config_update", &user.username, "更新应用配置").await;
-    Ok(Json(crate::config_service::ConfigService::sanitize(
-        &new_config,
-    )))
-}
-
-/// 使用 JM 用户名和密码登录上游，可选择记住凭据。
-#[instrument(level = "error", skip_all)]
-pub async fn jm_login(
-    State(state): State<ServerState>,
-    Json(payload): Json<LoginRequest>,
-) -> ApiResult<Json<serde_json::Value>> {
-    if payload.username.len() > 128 || payload.password.len() > 1024 {
-        return Err(AppError::bad_request("用户名或密码过长"));
-    }
-    let profile = state
-        .app
-        .jm_client_ref()
-        .login(&payload.username, &payload.password)
-        .await
-        .map_err(|err| AppError::from_eyre("登录 JM 失败", err))?;
-    if payload.remember_credentials {
-        let config = state
-            .config
-            .save_credentials(&payload.username, &payload.password)
-            .map_err(|err| AppError::from_eyre("保存 JM 凭据失败", err))?; // coverage-exclude: JM 凭据保存失败的防御分支
-        state.app.replace_config(config);
-    }
-    state.clear_upstream_caches();
-    Ok(Json(serde_json::to_value(profile)?))
 }
 
 /// 把序列化好的 JSON 字节包装成响应。
@@ -1477,274 +1327,30 @@ pub async fn cleanup_storage(
     Ok(Json(report))
 }
 
-/// 下载数据库与加密密钥的完整备份归档。备份文件放在临时目录，10 分钟后自动删除。
-pub async fn download_database_backup(
-    State(state): State<ServerState>,
-    Extension(user): Extension<CurrentUser>,
-) -> ApiResult<Response> {
-    let now = chrono::Local::now();
-    let stamp = now.format("%Y%m%d-%H%M%S-%3f").to_string();
-    let filename = format!("jmcomic-backup-{stamp}.zip");
-    let archive_path = state.paths.temp_dir.join(&filename);
-    if let Some(parent) = archive_path.parent() {
-        tokio::fs::create_dir_all(parent)
-            .await
-            .map_err(AppError::internal)?;
-    } // coverage-exclude: 创建备份目录的块尾
-    let db = state.db.clone();
-    let paths = state.paths.clone();
-    let created_at = now.to_rfc3339();
-    let archive_target = archive_path.clone();
-    tokio::task::spawn_blocking(move || {
-        backup::create_backup_archive(&db, &paths, &archive_target, &created_at).map(|_| ())
+/// 在阻塞线程池中扫描下载目录并回填单本漫画或列表项的本地状态。
+async fn sync_comic_blocking<T, F>(
+    state: &ServerState,
+    mut comic: T,
+    context: &'static str,
+    apply: F,
+) -> ApiResult<Json<T>>
+where
+    T: Send + 'static,
+    F: FnOnce(&mut T, &Arc<std::collections::HashMap<i64, PathBuf>>, u64) -> eyre::Result<()>
+        + Send
+        + 'static,
+{
+    let app = state.app.clone();
+    let ttl = app.config_ref().read().dir_scan_cache_ttl_sec;
+    let synced = tokio::task::spawn_blocking(move || -> eyre::Result<T> {
+        let id_to_dir_map = utils::create_id_to_dir_map(&app)?;
+        apply(&mut comic, &id_to_dir_map, ttl)?;
+        Ok(comic)
     })
     .await
-    .map_err(AppError::internal)??;
-
-    record_audit_async(&state, "database_backup", &user.username, &filename).await;
-
-    let cleanup_path = archive_path.clone();
-    tokio::spawn(async move {
-        sleep(Duration::from_secs(600)).await;
-        let _ = tokio::fs::remove_file(cleanup_path).await; // coverage-exclude: 备份归档十分钟延迟清理任务体（测试不等待）
-    }); // coverage-exclude: 备份归档十分钟延迟清理任务体（测试不等待）
-
-    stream_path(&archive_path, &filename, "application/zip").await
-}
-
-/// 备份目录中可供下载的归档信息。
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct BackupArchiveInfo {
-    /// 归档文件名。
-    pub name: String,
-    /// 归档来源：`auto` 表示定时备份，`preRestore` 表示恢复前快照。
-    pub kind: String,
-    /// 文件字节数。
-    pub size_bytes: u64,
-    /// 最近修改时间（Unix 秒）。
-    pub modified_at: i64,
-}
-
-/// 列出备份目录中的自动备份与恢复前快照，按最新修改时间倒序。
-pub async fn list_stored_backups(
-    State(state): State<ServerState>,
-) -> ApiResult<Json<Vec<BackupArchiveInfo>>> {
-    let dir = backup::backups_dir(&state.paths);
-    let files = tokio::task::spawn_blocking(move || -> eyre::Result<Vec<BackupArchiveInfo>> {
-        if !dir.is_dir() {
-            return Ok(Vec::new());
-        }
-        let mut files = Vec::new();
-        for entry in std::fs::read_dir(&dir)
-            .wrap_err("读取备份目录失败")?
-            .filter_map(Result::ok)
-        {
-            let Ok(metadata) = entry.metadata() else {
-                continue; // coverage-exclude: 遍历期间备份文件被清理的 IO 竞态
-            };
-            if !metadata.is_file() {
-                continue;
-            }
-            let name = entry.file_name().to_string_lossy().to_string();
-            let kind = if name.starts_with(backup::AUTO_BACKUP_PREFIX) && name.ends_with(".zip") {
-                "auto"
-            } else if name.starts_with(backup::PRE_RESTORE_PREFIX) && name.ends_with(".zip") {
-                "preRestore"
-            } else {
-                continue;
-            };
-            files.push(BackupArchiveInfo {
-                name,
-                kind: kind.to_string(),
-                size_bytes: metadata.len(),
-                modified_at: metadata
-                    .modified()
-                    .ok()
-                    .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
-                    .map(|duration| duration.as_secs() as i64)
-                    .unwrap_or(0),
-            });
-        }
-        files.sort_by(|left, right| {
-            right
-                .modified_at
-                .cmp(&left.modified_at)
-                .then_with(|| right.name.cmp(&left.name))
-        });
-        Ok(files)
-    })
-    .await
-    .map_err(AppError::internal)??;
-    Ok(Json(files))
-}
-
-/// 校验并解析备份文件名，只允许读取备份目录内的自动备份或恢复前快照。
-fn resolve_stored_backup_path(state: &ServerState, name: &str) -> ApiResult<PathBuf> {
-    let valid_prefix = name.starts_with(backup::AUTO_BACKUP_PREFIX)
-        || name.starts_with(backup::PRE_RESTORE_PREFIX);
-    if !valid_prefix
-        || !name.ends_with(".zip")
-        || name.contains('/')
-        || name.contains('\\')
-        || name.contains("..")
-    {
-        return Err(AppError::bad_request("备份文件名无效"));
-    }
-    let backups_dir = backup::backups_dir(&state.paths)
-        .canonicalize()
-        .map_err(|_| AppError::not_found("备份文件不存在"))?;
-    let target = backups_dir
-        .join(name)
-        .canonicalize()
-        .map_err(|_| AppError::not_found("备份文件不存在"))?;
-    if !target.starts_with(&backups_dir) || !target.is_file() {
-        return Err(AppError::not_found("备份文件不存在"));
-    }
-    Ok(target)
-}
-
-/// 下载备份目录中的自动备份或恢复前快照。
-pub async fn download_stored_backup(
-    State(state): State<ServerState>,
-    Extension(user): Extension<CurrentUser>,
-    AxumPath(name): AxumPath<String>,
-) -> ApiResult<Response> {
-    let target = resolve_stored_backup_path(&state, &name)?;
-    record_audit_async(&state, "stored_backup_download", &user.username, &name).await;
-    stream_path(&target, &name, "application/zip").await
-}
-
-/// 统计日志目录占用的字节数。
-pub async fn get_logs_dir_size(State(state): State<ServerState>) -> ApiResult<Json<u64>> {
-    let dir = state.paths.logs_dir.clone();
-    // 目录扫描是阻塞 IO，放到阻塞线程池，避免日志很多时卡住异步运行时。
-    let size = tokio::task::spawn_blocking(move || {
-        std::fs::read_dir(&dir)
-            .map(|entries| {
-                entries
-                    .filter_map(Result::ok)
-                    .filter_map(|entry| entry.metadata().ok())
-                    .filter(|metadata| metadata.is_file())
-                    .map(|metadata| metadata.len())
-                    .sum()
-            })
-            .map_err(AppError::internal)
-    })
-    .await
-    .map_err(AppError::internal)??;
-    Ok(Json(size))
-}
-
-/// 列出日志文件及其大小、修改时间等元信息。
-pub async fn list_log_files(State(state): State<ServerState>) -> ApiResult<Json<Vec<LogFileInfo>>> {
-    let dir = state.paths.logs_dir.clone();
-    let files = tokio::task::spawn_blocking(move || {
-        let mut files = std::fs::read_dir(&dir)
-            .map_err(AppError::internal)?
-            .filter_map(Result::ok)
-            .filter_map(|entry| {
-                let metadata = entry.metadata().ok()?;
-                if !metadata.is_file() {
-                    return None;
-                }
-                Some(LogFileInfo {
-                    name: entry.file_name().to_string_lossy().to_string(),
-                    path: entry.path().to_string_lossy().to_string(),
-                    size: metadata.len(),
-                    modified_at: metadata
-                        .modified()
-                        .ok()
-                        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
-                        .map(|duration| duration.as_secs() as i64)
-                        .unwrap_or(0),
-                })
-            })
-            .collect::<Vec<_>>();
-        files.sort_by_key(|file| std::cmp::Reverse(file.modified_at));
-        Ok::<_, AppError>(files)
-    })
-    .await
-    .map_err(AppError::internal)??;
-    Ok(Json(files))
-}
-
-/// 校验日志路径，只允许日志目录内的普通文件。
-fn resolve_log_path(state: &ServerState, requested: &str) -> ApiResult<PathBuf> {
-    let canonical = PathBuf::from(requested)
-        .canonicalize()
-        .map_err(|_| AppError::not_found("日志文件不存在"))?;
-    let logs_dir = state
-        .paths
-        .logs_dir
-        .canonicalize()
-        .unwrap_or_else(|_| state.paths.logs_dir.clone()); // coverage-exclude: 日志目录不存在时 canonicalize 失败的兜底
-    if !canonical.starts_with(&logs_dir) {
-        return Err(AppError::bad_request("只能读取日志目录内的文件"));
-    }
-    if !canonical.is_file() {
-        return Err(AppError::not_found("日志文件不存在"));
-    }
-    Ok(canonical)
-}
-
-/// 读取日志文件内容，支持按行分页。
-pub async fn read_log_file(
-    State(state): State<ServerState>,
-    Query(params): Query<LogParams>,
-) -> ApiResult<Json<Vec<LogMetadata>>> {
-    let canonical = resolve_log_path(&state, &params.path)?;
-    // 单个日志文件限制 32MB，避免浏览器一次拉取过大的文件导致内存暴涨。
-    let metadata = std::fs::metadata(&canonical).map_err(AppError::internal)?;
-    if metadata.len() > 32 * 1024 * 1024 {
-        return Err(AppError::bad_request(
-            "日志文件超过 32MB，请下载后查看或先清理",
-        ));
-    }
-    let path = canonical.clone();
-    let logs = tokio::task::spawn_blocking(move || {
-        let file = std::fs::File::open(&path).map_err(AppError::internal)?;
-        let reader = BufReader::new(file);
-        let mut logs = Vec::new();
-        for (index, line) in reader.lines().enumerate() {
-            let line = line.map_err(AppError::internal)?;
-            if line.trim().is_empty() {
-                continue;
-            }
-            match serde_json::from_str::<LogMetadata>(&line) {
-                Ok(log) => logs.push(log),
-                Err(err) => {
-                    tracing::warn!(line = index + 1, error = %err, "日志行解析失败，已跳过");
-                }
-            }
-        }
-        Ok::<_, AppError>(logs)
-    })
-    .await
-    .map_err(AppError::internal)??;
-    Ok(Json(logs))
-}
-
-/// 原始日志文件下载。页面里的“打开日志文件”为了解析 JSON 限制 32MB，
-/// 超过限制或想离线排查时直接下载原文件。
-pub async fn download_log_file(
-    State(state): State<ServerState>,
-    Extension(user): Extension<CurrentUser>,
-    Query(params): Query<LogParams>,
-) -> ApiResult<Response> {
-    let canonical = resolve_log_path(&state, &params.path)?;
-    let filename = canonical.file_name().map_or_else(
-        || "jmcomic.log".to_string(), // coverage-exclude: 日志路径没有文件名时的兜底命名
-        |name| name.to_string_lossy().to_string(),
-    );
-    record_audit_async(
-        &state,
-        "log_download",
-        &user.username,
-        &canonical.display().to_string(),
-    )
-    .await;
-    stream_path(&canonical, &filename, "text/plain; charset=utf-8").await
+    .map_err(AppError::internal)?
+    .map_err(|err| AppError::from_eyre(context, err))?;
+    Ok(Json(synced))
 }
 
 /// 把前端缓存的漫画与本地下载状态同步。
@@ -1752,14 +1358,13 @@ pub async fn get_synced_comic(
     State(state): State<ServerState>,
     Json(payload): Json<ComicRequest>,
 ) -> ApiResult<Json<Comic>> {
-    let mut comic = payload.comic;
-    let id_to_dir_map = utils::create_id_to_dir_map(&state.app)
-        .map_err(|err| AppError::from_eyre("同步 Comic 字段失败", err))?;
-    let ttl = state.app.config_ref().read().dir_scan_cache_ttl_sec;
-    comic
-        .update_fields(&id_to_dir_map, ttl)
-        .map_err(|err| AppError::from_eyre("同步 Comic 字段失败", err))?;
-    Ok(Json(comic))
+    sync_comic_blocking(
+        &state,
+        payload.comic,
+        "同步 Comic 字段失败",
+        |comic, id_to_dir_map, ttl| comic.update_fields(id_to_dir_map, ttl),
+    )
+    .await
 }
 
 /// 在收藏夹结果中同步指定漫画的本地状态。
@@ -1767,11 +1372,16 @@ pub async fn get_synced_comic_in_favorite(
     State(state): State<ServerState>,
     Json(payload): Json<ComicInFavoriteRequest>,
 ) -> ApiResult<Json<ComicInFavorite>> {
-    let mut comic = payload.comic;
-    let id_to_dir_map = utils::create_id_to_dir_map(&state.app)
-        .map_err(|err| AppError::from_eyre("同步收藏夹漫画字段失败", err))?;
-    comic.update_fields(&id_to_dir_map);
-    Ok(Json(comic))
+    sync_comic_blocking(
+        &state,
+        payload.comic,
+        "同步收藏夹漫画字段失败",
+        |comic, id_to_dir_map, _ttl| {
+            comic.update_fields(id_to_dir_map);
+            Ok(())
+        },
+    )
+    .await
 }
 
 /// 在搜索结果中同步指定漫画的本地状态。
@@ -1779,11 +1389,16 @@ pub async fn get_synced_comic_in_search(
     State(state): State<ServerState>,
     Json(payload): Json<ComicInSearchRequest>,
 ) -> ApiResult<Json<ComicInSearch>> {
-    let mut comic = payload.comic;
-    let id_to_dir_map = utils::create_id_to_dir_map(&state.app)
-        .map_err(|err| AppError::from_eyre("同步搜索漫画字段失败", err))?;
-    comic.update_fields(&id_to_dir_map);
-    Ok(Json(comic))
+    sync_comic_blocking(
+        &state,
+        payload.comic,
+        "同步搜索漫画字段失败",
+        |comic, id_to_dir_map, _ttl| {
+            comic.update_fields(id_to_dir_map);
+            Ok(())
+        },
+    )
+    .await
 }
 
 /// 在每周必看结果中同步指定漫画的本地状态。
@@ -1791,11 +1406,16 @@ pub async fn get_synced_comic_in_weekly(
     State(state): State<ServerState>,
     Json(payload): Json<ComicInWeeklyRequest>,
 ) -> ApiResult<Json<ComicInWeekly>> {
-    let mut comic = payload.comic;
-    let id_to_dir_map = utils::create_id_to_dir_map(&state.app)
-        .map_err(|err| AppError::from_eyre("同步每周必看漫画字段失败", err))?;
-    comic.update_fields(&id_to_dir_map);
-    Ok(Json(comic))
+    sync_comic_blocking(
+        &state,
+        payload.comic,
+        "同步每周必看漫画字段失败",
+        |comic, id_to_dir_map, _ttl| {
+            comic.update_fields(id_to_dir_map);
+            Ok(())
+        },
+    )
+    .await
 }
 
 /// SSE 事件流。断线后客户端重新拉取 `/download-tasks` 快照即可恢复进度。

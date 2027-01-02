@@ -272,7 +272,7 @@ async function openLogFile() {
     return
   }
 
-  const result = await commands.openLogFile(selectedLogPath.value)
+  const result = await commands.openLogFile(selectedLogPath.value, 5000)
   if (result.status === 'error') {
     console.error(result.error)
     return
@@ -291,7 +291,7 @@ function exitFileMode() {
   fileLogRecords.value = []
 }
 
-// 页面解析日志时限制 32MB，超过限制的文件直接下载原文件排查
+// 页面解析日志时限制 32MB，且只加载最近 5000 行；需要完整内容时直接下载原文件排查
 function downloadLogFile() {
   if (selectedLogPath.value === null) {
     return

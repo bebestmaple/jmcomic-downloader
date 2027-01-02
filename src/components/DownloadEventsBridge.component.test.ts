@@ -369,4 +369,75 @@ describe('DownloadEventsBridge 全局事件同步', () => {
     window.removeEventListener('jm:library-changed', libraryChanged)
     wrapper.unmount()
   })
+
+  it('同一本漫画连续下载完成与导出完成事件合并为排队同步', async () => {
+    const { wrapper, store } = await mountBridge()
+    const picked = makeComic('merge')
+    store.pickedComic = picked
+    const first = deferred<{ status: 'ok'; data: Comic }>()
+    const second = deferred<{ status: 'ok'; data: Comic }>()
+    mocks.getSyncedComic.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise)
+    const libraryChanged = vi.fn()
+    window.addEventListener('jm:library-changed', libraryChanged)
+    for (const chapterId of [11, 12]) {
+      store.progresses.set(chapterId, {
+        state: 'Downloading',
+        comicId: 901,
+        comicName: '合并漫画',
+        chapterInfo: {
+          chapterId,
+          chapterTitle: `第${chapterId}话`,
+          order: chapterId,
+          isPdfExported: false,
+          isCbzExported: false,
+        },
+        downloadedImgCount: 1,
+        totalImgCount: 3,
+        percentage: 33.3,
+        indicator: '下载中 1/3',
+        errorReason: null,
+      } as ProgressData)
+    }
+
+    downloadListener?.({
+      payload: {
+        event: 'TaskUpdate',
+        data: {
+          chapterId: 11,
+          state: 'Completed',
+          downloadedImgCount: 3,
+          totalImgCount: 3,
+          errorReason: null,
+        },
+      },
+    })
+    await vi.waitFor(() => expect(mocks.getSyncedComic).toHaveBeenCalledTimes(1))
+    downloadListener?.({
+      payload: {
+        event: 'TaskUpdate',
+        data: {
+          chapterId: 12,
+          state: 'Completed',
+          downloadedImgCount: 3,
+          totalImgCount: 3,
+          errorReason: null,
+        },
+      },
+    })
+    emitExportCbz({
+      event: 'End',
+      data: { uuid: 'cbz-merge', comicId: 901, chapterExportDir: '/data/exports/合并漫画/第1话.cbz' },
+    })
+    // 前一次同步未完成时，后续下载完成和导出完成事件合并等待，不重复发四组同步请求。
+    expect(mocks.getSyncedComic).toHaveBeenCalledTimes(1)
+
+    first.resolve({ status: 'ok', data: makeComic('first') })
+    await vi.waitFor(() => expect(mocks.getSyncedComic).toHaveBeenCalledTimes(2))
+    second.resolve({ status: 'ok', data: makeComic('second') })
+    await vi.waitFor(() => expect(libraryChanged).toHaveBeenCalledTimes(2))
+    expect(store.progresses.get(11)?.chapterInfo.isDownloaded).toBe(true)
+    expect(store.progresses.get(12)?.chapterInfo.isDownloaded).toBe(true)
+    window.removeEventListener('jm:library-changed', libraryChanged)
+    wrapper.unmount()
+  })
 })

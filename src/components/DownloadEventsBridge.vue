@@ -14,9 +14,9 @@ let unListenDownloadEvent: (() => void) | undefined
 let unListenOnlineChapterFinalizedEvent: (() => void) | undefined
 let unListenExportCbzEvent: (() => void) | undefined
 let unListenExportPdfEvent: (() => void) | undefined
-// 在线阅读连续落盘并转为正式下载时，同一本漫画合并为排队同步，避免旧响应覆盖新状态。
-const pendingFinalizedComicIds = new Set<number>()
-const syncingFinalizedComicIds = new Set<number>()
+// 同一本漫画的连续落盘、下载完成和导出完成事件合并为排队同步，避免旧响应覆盖新状态并减少重复请求。
+const pendingComicSyncs = new Set<number>()
+const syncingComicIds = new Set<number>()
 
 // 全局任务监听器：页面切换不会丢失下载事件，顶部导航和任务页共用同一份进度状态
 async function loadTaskSnapshot() {
@@ -33,13 +33,13 @@ async function loadTaskSnapshot() {
 }
 
 onMounted(async () => {
-  await loadTaskSnapshot()
   window.addEventListener('jm:resync', loadTaskSnapshot)
 
+  // 先注册全部事件监听再拉取任务快照，减少监听建立前发生的事件丢失窗口。
   unListenOnlineChapterFinalizedEvent = await events.onlineChapterFinalizedEvent.listen(
     ({ payload: { event, data } }) => {
       if (event === 'Finalized') {
-        scheduleOnlineChapterSync(data.comicId)
+        scheduleComicSync(data.comicId)
       }
     },
   )
@@ -52,7 +52,7 @@ onMounted(async () => {
     handleExportPdfEvent(payload)
   })
 
-  unListenDownloadEvent = await events.downloadEvent.listen(async ({ payload: { event, data } }) => {
+  unListenDownloadEvent = await events.downloadEvent.listen(({ payload: { event, data } }) => {
     if (event === 'Speed') {
       store.downloadSpeed = data.speed
       return
@@ -99,7 +99,7 @@ onMounted(async () => {
 
     if (state === 'Completed') {
       progressData.chapterInfo.isDownloaded = true
-      await syncAfterLibraryChanged(progressData.comicId)
+      scheduleComicSync(progressData.comicId)
     }
 
     progressData.percentage = totalImgCount > 0 ? (downloadedImgCount / totalImgCount) * 100 : 0
@@ -121,6 +121,8 @@ onMounted(async () => {
     }
     progressData.indicator = indicator
   })
+
+  await loadTaskSnapshot()
 })
 
 onUnmounted(() => {
@@ -128,7 +130,7 @@ onUnmounted(() => {
   unListenOnlineChapterFinalizedEvent?.()
   unListenExportCbzEvent?.()
   unListenExportPdfEvent?.()
-  pendingFinalizedComicIds.clear()
+  pendingComicSyncs.clear()
   window.removeEventListener('jm:resync', loadTaskSnapshot)
 })
 
@@ -203,7 +205,7 @@ function handleExportCbzEvent(exportEvent: ExportCbzEvent) {
   } else if (exportEvent.event === 'End') {
     const { uuid, comicId, chapterExportDir } = exportEvent.data
     finishExportProgress(uuid, 'CBZ创建完成', comicId, chapterExportDir)
-    void syncAfterLibraryChanged(comicId)
+    scheduleComicSync(comicId)
   }
 }
 
@@ -220,7 +222,7 @@ function handleExportPdfEvent(exportEvent: ExportPdfEvent) {
   } else if (exportEvent.event === 'CreateEnd') {
     const { uuid, comicId, chapterExportDir } = exportEvent.data
     finishExportProgress(uuid, 'PDF创建完成', comicId, chapterExportDir)
-    void syncAfterLibraryChanged(comicId)
+    scheduleComicSync(comicId)
   } else if (exportEvent.event === 'MergeStart') {
     const { uuid, comicTitle, total } = exportEvent.data
     startExportProgress('pdf', uuid, comicTitle, total, 'PDF合并中')
@@ -232,28 +234,28 @@ function handleExportPdfEvent(exportEvent: ExportPdfEvent) {
   } else if (exportEvent.event === 'MergeEnd') {
     const { uuid, comicId, chapterExportDir } = exportEvent.data
     finishExportProgress(uuid, 'PDF合并完成', comicId, chapterExportDir)
-    void syncAfterLibraryChanged(comicId)
+    scheduleComicSync(comicId)
   }
 }
 
-/** 合并同一本漫画的连续整章转正式事件，保证最后一次同步发生在全部落盘事件之后。 */
-function scheduleOnlineChapterSync(comicId: number) {
-  pendingFinalizedComicIds.add(comicId)
-  if (syncingFinalizedComicIds.has(comicId)) {
+/** 合并同一本漫画的连续落盘、下载完成和导出完成事件，保证最后一次同步发生在全部事件之后。 */
+function scheduleComicSync(comicId: number) {
+  pendingComicSyncs.add(comicId)
+  if (syncingComicIds.has(comicId)) {
     return
   }
-  syncingFinalizedComicIds.add(comicId)
+  syncingComicIds.add(comicId)
   void (async () => {
     try {
-      while (pendingFinalizedComicIds.delete(comicId)) {
+      while (pendingComicSyncs.delete(comicId)) {
         try {
           await syncAfterLibraryChanged(comicId)
         } catch (error) {
-          console.error('同步在线阅读整章转正式状态失败', error)
+          console.error('同步漫画下载/导出状态失败', error)
         }
       }
     } finally {
-      syncingFinalizedComicIds.delete(comicId)
+      syncingComicIds.delete(comicId)
     }
   })()
 }

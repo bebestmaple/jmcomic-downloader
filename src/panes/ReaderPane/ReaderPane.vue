@@ -20,7 +20,7 @@ import {
 } from './readerSettings.ts'
 import { useReaderProgress, type ProgressOverride } from './useReaderProgress.ts'
 import { useReaderPrefetch } from './useReaderPrefetch.ts'
-import { getPageRatio, loadPageRatios, pageRatioKey, rememberPageRatio, savePageRatios } from './readerPageRatios.ts'
+import { useReaderWebtoonLayout } from './useReaderWebtoonLayout.ts'
 import { leaveReader } from '../../router.ts'
 import ReaderHeader from './ReaderHeader.vue'
 import ReaderFooter from './ReaderFooter.vue'
@@ -62,23 +62,16 @@ const readerRootRef = ref<HTMLElement>()
 const progressOverride = ref<ProgressOverride>()
 const failedPage = ref<PageInfo>()
 const pageSources = ref<Record<number, string>>({})
-const webtoonPageHeights = ref<Record<number, number>>({})
-const pageRatios = loadPageRatios()
 const pageSource = ref<PageList['source']>('directory')
 
-let pageRatiosSaveTimer: number | undefined
 let loadSeq = 0
 let loadController: AbortController | undefined
-let scrollFrame: number | undefined
-let programmaticScroll = false
 let failedChapterRequest: { chapterId: number; page?: number } | undefined
 let retryCounts = new Map<number, number>()
-let resizeFrame: number | undefined
 let touchStartX = 0
 let touchStartY = 0
 let touchActive = false
 let previousBodyOverflow = ''
-let webtoonPageElements: HTMLElement[] = []
 let themeMediaQuery: MediaQueryList | undefined
 let suppressTapUntil = 0
 
@@ -176,6 +169,31 @@ const { preloadAroundPage, consumePrefetchedChapter, disposePrefetch } = useRead
   nextChapterInfo,
 })
 
+const {
+  clearWebtoonHeights,
+  clearWebtoonPageElements,
+  disposeWebtoonLayout,
+  onWebtoonScroll,
+  onWindowResize,
+  refreshWebtoonPageElements,
+  scrollToPage,
+  shouldMountWebtoonPage,
+  updateWebtoonPageHeight,
+  webtoonPageStyle,
+} = useReaderWebtoonLayout({
+  settings,
+  page,
+  pages,
+  session,
+  pagedScrollRef,
+  webtoonScrollRef,
+  onVisiblePageChange: (visiblePage) => {
+    store.updateReaderPage(visiblePage)
+    preloadAroundPage()
+    scheduleSave()
+  },
+})
+
 watch(
   settings,
   () => {
@@ -190,11 +208,11 @@ watch(
     if (mode === 'webtoon') {
       await nextTick()
       refreshWebtoonPageElements()
-      scrollToPage(page.value)
+      void scrollToPage(page.value)
       preloadAroundPage(true)
     } else {
       await nextTick()
-      webtoonPageElements = []
+      clearWebtoonPageElements()
       pagedScrollRef.value?.scrollTo({ top: 0 })
       preloadAroundPage(true)
     }
@@ -304,7 +322,7 @@ function setPage(value: number, options: { scroll?: boolean; save?: boolean } = 
   zoom.value = 1
   store.updateReaderPage(next)
   if (options.scroll !== false) {
-    scrollToPage(next)
+    void scrollToPage(next)
   }
   preloadAroundPage()
   if (options.save !== false) {
@@ -312,68 +330,6 @@ function setPage(value: number, options: { scroll?: boolean; save?: boolean } = 
   } else {
     void persistProgress()
   }
-}
-
-/** 刷新 Webtoon 模式下页面元素的引用。 */
-function refreshWebtoonPageElements() {
-  webtoonPageElements = Array.from(webtoonScrollRef.value?.querySelectorAll<HTMLElement>('[data-page]') ?? [])
-}
-
-/** 把指定页滚动到视口顶部。 */
-function scrollToPage(target: number) {
-  if (settings.mode === 'webtoon' && webtoonScrollRef.value !== undefined) {
-    programmaticScroll = true
-    if (webtoonPageElements.length === 0) {
-      refreshWebtoonPageElements()
-    }
-    const element = webtoonPageElements[target - 1]
-    element?.scrollIntoView({ block: 'start' })
-    window.setTimeout(() => {
-      programmaticScroll = false
-    }, 50)
-  } else {
-    pagedScrollRef.value?.scrollTo({ top: 0 })
-  }
-}
-
-/** 监听 Webtoon 滚动，更新当前页并触发预取。 */
-function onWebtoonScroll() {
-  if (programmaticScroll || scrollFrame !== undefined || webtoonScrollRef.value === undefined) {
-    return
-  }
-  scrollFrame = window.requestAnimationFrame(() => {
-    scrollFrame = undefined
-    const container = webtoonScrollRef.value
-    if (container === undefined) {
-      return
-    }
-    if (webtoonPageElements.length === 0) {
-      refreshWebtoonPageElements()
-    }
-    const containerTop = container.getBoundingClientRect().top
-    let visiblePage = 1
-    // 页面位置随滚动单调递增，用二分查找代替逐页遍历，长章节滚动时避免每帧 O(n) 布局查询。
-    let low = 0
-    let high = webtoonPageElements.length - 1
-    while (low <= high) {
-      // 二分查找当前可见页。
-      const middle = (low + high) >> 1
-      const element = webtoonPageElements[middle]
-      const top = element.getBoundingClientRect().top - containerTop
-      if (top <= 72) {
-        visiblePage = Number(element.dataset.page ?? visiblePage)
-        low = middle + 1
-      } else {
-        high = middle - 1
-      }
-    }
-    if (visiblePage !== page.value) {
-      page.value = visiblePage
-      store.updateReaderPage(visiblePage)
-      preloadAroundPage()
-      scheduleSave()
-    }
-  })
 }
 
 /** 加载指定章节的页面清单、进度和图片。 */
@@ -411,7 +367,7 @@ async function loadChapter(chapterId: number, targetPage?: number) {
     pageSource.value = pageList.source
     failedChapterRequest = undefined
     resetPageRetries()
-    webtoonPageHeights.value = {}
+    clearWebtoonHeights()
     const preferredPage =
       targetPage !== undefined && targetPage > 0 ? targetPage : progress?.page && progress.page > 0 ? progress.page : 1
     page.value = normalizePage(preferredPage)
@@ -421,7 +377,7 @@ async function loadChapter(chapterId: number, targetPage?: number) {
     store.updateReaderPage(page.value)
     await nextTick()
     refreshWebtoonPageElements()
-    scrollToPage(page.value)
+    void scrollToPage(page.value)
     preloadAroundPage(true)
     if (progress === null || progress.page === 0) {
       void persistProgress()
@@ -644,67 +600,6 @@ function onImageError(item: PageInfo): void {
   }
 }
 
-/** 当前会话指定页码的宽高比缓存键。 */
-function currentPageRatioKey(pageNumber: number): string | undefined {
-  const activeSession = session.value
-  return activeSession === undefined
-    ? undefined
-    : pageRatioKey(activeSession.comic.id, activeSession.chapterId, pageNumber)
-}
-
-/** 合并短时间内的比例变化后再写 localStorage，避免连续加载页面时反复序列化。 */
-function schedulePageRatiosSave(): void {
-  if (pageRatiosSaveTimer !== undefined) {
-    window.clearTimeout(pageRatiosSaveTimer)
-  }
-  pageRatiosSaveTimer = window.setTimeout(() => {
-    pageRatiosSaveTimer = undefined
-    savePageRatios(pageRatios)
-  }, 500)
-}
-
-/** 记录 Webtoon 页面高度与宽高比，供滚动定位和下次进入预先占位。 */
-function updateWebtoonPageHeight(item: PageInfo, image: HTMLImageElement): void {
-  if (settings.mode !== 'webtoon' || image.naturalWidth <= 0 || image.clientWidth <= 0) {
-    return
-  }
-  const key = currentPageRatioKey(item.page)
-  if (key !== undefined && rememberPageRatio(pageRatios, key, image.naturalWidth, image.naturalHeight)) {
-    schedulePageRatiosSave()
-  }
-  webtoonPageHeights.value[item.page] = Math.round((image.naturalHeight / image.naturalWidth) * image.clientWidth)
-}
-
-/** 重新计算 Webtoon 页面高度。 */
-function refreshWebtoonHeights(): void {
-  if (settings.mode !== 'webtoon' || webtoonScrollRef.value === undefined) {
-    return
-  }
-  for (const pageElement of webtoonPageElements) {
-    const image = pageElement.querySelector('img')
-    const pageNumber = Number(pageElement.dataset.page)
-    if (!(image instanceof HTMLImageElement) || !Number.isFinite(pageNumber)) {
-      continue
-    }
-    updateWebtoonPageHeight({ page: pageNumber, url: image.currentSrc }, image)
-  }
-}
-
-/** 返回 Webtoon 页面的占位尺寸样式；有缓存比例时直接按比例预留高度，减少未加载页撑开后位置漂移。 */
-function webtoonPageStyle(pageNumber: number): { containIntrinsicSize?: string; aspectRatio?: string } {
-  const style: { containIntrinsicSize?: string; aspectRatio?: string } = {}
-  const height = webtoonPageHeights.value[pageNumber]
-  if (height !== undefined) {
-    style.containIntrinsicSize = `auto ${height}px`
-  }
-  const key = currentPageRatioKey(pageNumber)
-  const ratio = key === undefined ? undefined : getPageRatio(pageRatios, key)
-  if (ratio !== undefined) {
-    style.aspectRatio = String(1 / ratio)
-  }
-  return style
-}
-
 /** 图片加载完成后更新页面高度和布局。 */
 function onImageLoad(item: PageInfo, event: Event): void {
   if (failedPage.value?.page === item.page) {
@@ -714,18 +609,6 @@ function onImageLoad(item: PageInfo, event: Event): void {
   if (event.currentTarget instanceof HTMLImageElement) {
     updateWebtoonPageHeight(item, event.currentTarget)
   }
-}
-
-/** 窗口尺寸变化时刷新阅读器布局。 */
-function onWindowResize(): void {
-  if (resizeFrame !== undefined) {
-    return
-  }
-  resizeFrame = window.requestAnimationFrame(() => {
-    resizeFrame = undefined
-    refreshWebtoonPageElements()
-    refreshWebtoonHeights()
-  })
 }
 
 /** 进入或退出浏览器全屏。 */
@@ -874,23 +757,12 @@ onBeforeUnmount(() => {
   themeMediaQuery?.removeEventListener('change', onSystemThemeChange)
   document.body.style.overflow = previousBodyOverflow
   flushPendingOnUnmount()
-  if (scrollFrame !== undefined) {
-    window.cancelAnimationFrame(scrollFrame)
-  }
-  if (resizeFrame !== undefined) {
-    window.cancelAnimationFrame(resizeFrame)
-  }
-  if (pageRatiosSaveTimer !== undefined) {
-    window.clearTimeout(pageRatiosSaveTimer)
-    pageRatiosSaveTimer = undefined
-    savePageRatios(pageRatios)
-  }
+  disposeWebtoonLayout()
   loadSeq += 1
   loadController?.abort()
   loadController = undefined
   disposePrefetch()
   failedChapterRequest = undefined
-  webtoonPageElements = []
 })
 </script>
 
@@ -963,6 +835,7 @@ onBeforeUnmount(() => {
               class="webtoon-page w-full"
               :style="webtoonPageStyle(item.page)">
               <img
+                v-if="shouldMountWebtoonPage(item.page)"
                 :src="pageImageUrl(item)"
                 :alt="`第 ${item.page} 页`"
                 class="block h-auto w-full select-none"

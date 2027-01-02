@@ -12,6 +12,17 @@ use jmcomic_core::{
 
 use crate::test_support::{MockServer, TestServer, ADMIN_PASSWORD, ADMIN_USER};
 
+/// 等待后台整章收尾写出指定文件，超时后由断言给出明确路径。
+async fn wait_for_file(path: &std::path::Path) {
+    for _ in 0..250 {
+        if path.is_file() {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    panic!("等待后台任务生成文件超时: {}", path.display());
+}
+
 /// 把文件路径编码为可放入 URL 的形式。
 fn encode_path(path: &std::path::Path) -> String {
     percent_encoding::utf8_percent_encode(
@@ -1132,9 +1143,12 @@ async fn 在线阅读边看边保存到下载目录并支持磁盘缓存() {
     let gif_url = pages[2]["url"].as_str().unwrap().to_string();
     let gif = mock.get(&gif_url, &cookie).await;
     assert_eq!(gif.status, StatusCode::OK);
-    let finalized_event = event_receiver
-        .try_recv()
-        .expect("整章转正式下载后应广播 online-chapter-finalized-event");
+    // 整章收尾已异步到后台任务执行，这里等待广播事件后再断言磁盘与库存状态。
+    let finalized_event =
+        tokio::time::timeout(std::time::Duration::from_secs(10), event_receiver.recv())
+            .await
+            .expect("等待整章转正式下载后台收尾超时")
+            .expect("整章转正式下载后应广播 online-chapter-finalized-event");
     assert_eq!(finalized_event.event, "online-chapter-finalized-event");
     assert_eq!(finalized_event.data["event"], "Finalized");
     assert_eq!(finalized_event.data["data"]["comicId"], 901);
@@ -1206,7 +1220,7 @@ async fn 在线阅读边看边保存到下载目录并支持磁盘缓存() {
         let response = mock.get(page_url, &cookie).await;
         assert_eq!(response.status, StatusCode::OK, "{page_url}");
     }
-    assert!(comic_dir.join("第2话 章2/章节元数据.json").is_file());
+    wait_for_file(&comic_dir.join("第2话 章2/章节元数据.json")).await;
 
     // 正式章节目录只剩残缺页面时，在线阅读补齐整章后应先合并旧页再原子替换，不能把旧页覆盖丢失。
     let partial_dir = comic_dir.join("第6话 章6");
@@ -1228,13 +1242,14 @@ async fn 在线阅读边看边保存到下载目录并支持磁盘缓存() {
         let response = mock.get(page["url"].as_str().unwrap(), &cookie).await;
         assert_eq!(response.status, StatusCode::OK);
     }
+    // 后台收尾会原子替换正式目录，等待元数据出现后再检查合并结果。
+    wait_for_file(&partial_dir.join("章节元数据.json")).await;
     assert_eq!(
         std::fs::read(partial_dir.join("0001.png")).unwrap(),
         image.body
     );
     assert!(partial_dir.join("0002.png").is_file());
     assert!(partial_dir.join("0003.gif").is_file());
-    assert!(partial_dir.join("章节元数据.json").is_file());
     assert_eq!(
         mock.site.count("/media/albums/901.jpg"),
         1,

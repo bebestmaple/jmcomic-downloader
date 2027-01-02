@@ -289,9 +289,9 @@ export const commands = {
   async getSyncedComicInWeekly(comic: ComicInWeekly): Promise<Result<ComicInWeekly, CommandError>> {
     return runCommand<ComicInWeekly>(() => TAURI_INVOKE<ComicInWeekly>('get_synced_comic_in_weekly', { comic }))
   },
-  /** 桌面版遗留：打开日志文件，Web 端为空实现。 */
-  async openLogFile(path: string): Promise<Result<LogMetadata[], CommandError>> {
-    return runCommand<LogMetadata[]>(() => TAURI_INVOKE<LogMetadata[]>('open_log_file', { path }))
+  /** 打开日志文件；仅加载最近 `limit` 行，默认由服务端返回最近 5000 行。 */
+  async openLogFile(path: string, limit?: number): Promise<Result<LogMetadata[], CommandError>> {
+    return runCommand<LogMetadata[]>(() => TAURI_INVOKE<LogMetadata[]>('open_log_file', { path, limit }))
   },
   /** 获取当前下载任务快照。 */
   async getDownloadTasks(): Promise<TaskSnapshot[]> {
